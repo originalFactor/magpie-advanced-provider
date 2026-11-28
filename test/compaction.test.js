@@ -156,12 +156,17 @@ test("native compaction restores dynamic tools and configuration without exposin
   assert.deepEqual(source, original);
 });
 
-test("invalid native compaction explicitly fails rather than text-packing opaque history", async () => {
+test("invalid native compaction falls back to packing around opaque history", async () => {
   for (const output of [{ status: "incomplete", output: [{ type: "compaction", encrypted_content: "partial" }] }, { status: "completed", output: [] }]) {
     const body = responsesBody();
-    await assert.rejects(compactSession(body, { maxMessages: 6 }, {
+    const result = await compactSession(body, { maxMessages: 6 }, {
       nativePost: async () => output, compactPost: async () => ({ ...output, object: "response.compaction" }),
-    }), (error) => error instanceof CompactionError && error.attempts.length === 4 && error.attempts.at(-1).code === "no_safe_cut");
+    });
+    assert.equal(result[COMPACTION_KIND], "pack");
+    assert.ok(result.input.length <= 6);
+    assert.deepEqual(result.input.slice(0, 5), body.input.slice(0, 5));
+    assert.match(result.input.at(-1).content, /original_messages_json/);
+    assert.doesNotMatch(result.input.at(-1).content, /encrypted-reasoning/);
   }
 });
 
@@ -276,11 +281,15 @@ test("pack preserves media nested in historical tool results and its position", 
   assert.equal(packed[2].output[0].text, "tool screenshot");
 });
 
-test("forced pack rejects opaque and non-text history", async () => {
+test("forced pack retains encrypted history natively and packs adjacent tool items", async () => {
   const body = toolLoop(8);
-  body.input.splice(1, 0, { type: "compaction", encrypted_content: "sealed" });
-  await assert.rejects(compactSession(body, { maxMessages: 6, maxRetainedRatio: 0.1 }, {}),
-    (error) => error instanceof CompactionError && error.attempts.at(-1).code === "opaque_pack_input");
+  const sealed = { type: "compaction", encrypted_content: "sealed" };
+  body.input.splice(1, 0, sealed);
+  const result = await compactSession(body, { maxMessages: 6, maxRetainedRatio: 0.1 }, {});
+  assert.equal(result[COMPACTION_KIND], "forced_pack");
+  assert.deepEqual(result.input.slice(0, 2), body.input.slice(0, 2));
+  assert.match(result.input[2].content, /Continue the task/);
+  assert.doesNotMatch(result.input[2].content, /encrypted_content/);
 });
 
 test("partial-turn compaction preserves parallel calls, their reasoning and all outputs", async () => {
@@ -300,15 +309,18 @@ test("partial-turn compaction preserves parallel calls, their reasoning and all 
   assert.deepEqual(result.input.slice(1), active);
 });
 
-test("partial-turn compaction cannot split pending calls or text-pack opaque history", async () => {
+test("partial-turn packing cannot split pending calls and preserves encrypted reasoning", async () => {
   const body = toolLoop(3);
   body.input.splice(1, 0, { type: "function_call", call_id: "pending", name: "read", arguments: "{}" });
   assert.equal(plan(body, "responses", { maxMessages: 4 }, true, 1), null);
   const opaque = toolLoop();
-  opaque.input.splice(1, 0, { type: "reasoning", encrypted_content: "opaque" });
-  await assert.rejects(compactSession(opaque, { maxMessages: 80 }, {
+  const reasoning = { type: "reasoning", encrypted_content: "opaque" };
+  opaque.input.splice(1, 0, reasoning);
+  const result = await compactSession(opaque, { maxMessages: 80 }, {
     nativePost: async () => { throw new Error("unavailable"); },
-  }), CompactionError);
+  });
+  assert.deepEqual(result.input[1], reasoning);
+  assert.deepEqual(result.input.slice(-2), opaque.input.slice(-2));
 });
 
 test("Responses compaction tries trigger then compact, preserving the whole endpoint output", async () => {
@@ -381,14 +393,19 @@ test("forced summary includes the final item and continuation instructions", asy
   assert.match(result.input.at(-1).content, /Continue the task/);
 });
 
-test("forced summary does not discard opaque history", async () => {
+test("forced same-provider summary consumes encrypted history as native input", async () => {
   const body = { model: "test", input: chat().messages };
   body.input.splice(2, 0, { type: "compaction", encrypted_content: "sealed-history" });
-  await assert.rejects(compactSession(body, { maxMessages: 6, maxRetainedRatio: 0.2, enablePack: false }, {
-    nativePost: async () => { throw new Error("unavailable"); },
-    compactPost: async () => { throw new Error("unavailable"); },
-    summaryPost: async () => { assert.fail("Opaque history cannot be summarized as text"); },
-  }), (error) => error instanceof CompactionError && error.attempts.at(-1).code === "opaque_summary_input");
+  const result = await compactSession(body, { maxMessages: 6, maxRetainedRatio: 0.2, enablePack: false }, {
+    summaryPost: async (payload) => {
+      assert.equal(payload.native, true);
+      assert.deepEqual(payload.messages.slice(1, -1), body.input.slice(1));
+      return { choices: [{ finish_reason: "stop", message: { content: "Keep the requirements." } }] };
+    },
+  });
+  assert.equal(result[COMPACTION_KIND], "forced_summary");
+  assert.match(result.input.at(-1).content, /Keep the requirements/);
+  assert.doesNotMatch(JSON.stringify(result.input), /sealed-history/);
 });
 
 test("Responses compaction reports all failed stages, including incomplete or invalid summaries", async () => {
@@ -442,7 +459,72 @@ test("native web search history and encrypted search state stay native during co
     return { status: "completed", output: [{ type: "compaction", encrypted_content: "sealed-search-context" }] };
   } });
   assert.equal(compacted.input[0].encrypted_content, "sealed-search-context");
-  await assert.rejects(compactSession(body, policy), (error) => {
-    assert.ok(error instanceof CompactionError); assert.equal(error.attempts.at(-1).code, "no_safe_cut"); return true;
+  const packed = await compactSession(body, policy);
+  assert.deepEqual(packed.input.slice(0, 3), body.input.slice(0, 3));
+  assert.ok(packed.input.length <= 8);
+  assert.doesNotMatch(packed.input[3].content, /opaque-search-state|web_search_call/);
+});
+
+for (const protocol of ["responses", "chat", "anthropic"]) for (const forced of [false, true]) {
+  test(`${protocol}: ${forced ? "forced" : "safe"} pack never merges across adjacent opaque items`, async () => {
+    const key = protocol === "responses" ? "input" : "messages";
+    const barrier = (n) => protocol === "responses" ? { type: "compaction", id: `cmp_${n}`, encrypted_content: `sealed-${n}` }
+      : protocol === "chat" ? { role: "assistant", content: `answer ${n}`, encrypted_content: `sealed-${n}` }
+        : { role: "assistant", content: [{ type: "thinking", thinking: `thought ${n}`, signature: `sealed-${n}` },
+          { type: "redacted_thinking", data: `sealed-data-${n}` }, { type: "text", text: `answer ${n}` }] };
+    const items = chat().messages;
+    items.splice(4, 0, barrier(1), barrier(2));
+    const body = { model: "test", [key]: items }, original = structuredClone(body);
+    const result = await compactHistory(body, protocol, { maxMessages: 6, ...(forced ? { maxRetainedRatio: 0.1 } : {}) });
+    assert.ok(result[key].length <= 6);
+    assert.deepEqual(result[key].slice(2, 4), items.slice(4, 6));
+    const before = result[key][1].content;
+    assert.deepEqual(JSON.parse(JSON.parse(before.split("\n")[1]).historical_context), items.slice(1, 4));
+    assert.doesNotMatch(before + result[key].at(-1).content, /sealed-/);
+    assert.match(result[key].at(-1).content, /question 7/);
+    assert.deepEqual(body, original);
   });
+}
+
+for (const protocol of ["responses", "chat", "anthropic"]) {
+  test(`${protocol}: pack retains an entire tool batch that crosses an opaque boundary`, async () => {
+    const key = protocol === "responses" ? "input" : "messages";
+    const batch = protocol === "responses" ? [
+      { type: "function_call", call_id: "crossing", name: "read", arguments: "{}" },
+      { type: "reasoning", encrypted_content: "sealed" },
+      { type: "function_call_output", call_id: "crossing", output: "result" },
+    ] : protocol === "chat" ? [
+      { role: "assistant", content: null, tool_calls: [{ id: "crossing", type: "function", function: { name: "read", arguments: "{}" } }] },
+      { role: "assistant", content: null, encrypted_content: "sealed" },
+      { role: "tool", tool_call_id: "crossing", content: "result" },
+    ] : [
+      { role: "assistant", content: [{ type: "tool_use", id: "crossing", name: "read", input: {} }] },
+      { role: "assistant", content: [{ type: "redacted_thinking", data: "sealed" }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "crossing", content: "result" }] },
+    ];
+    const items = chat().messages;
+    items.splice(3, 0, ...batch);
+    const result = await compactHistory({ [key]: items }, protocol, { maxMessages: 8 });
+    assert.deepEqual(result[key].slice(2, 5), batch);
+    assert.doesNotMatch(result[key][1].content + result[key].at(-1).content, /crossing|sealed/);
+  });
+}
+
+test("forced pack appends continuation after a final encrypted item without altering it", async () => {
+  const body = toolLoop(4);
+  const final = { type: "compaction", encrypted_content: "final-sealed-state" };
+  body.input.push(final);
+  const result = await compactSession(body, { maxMessages: 4, maxRetainedRatio: 0.1 });
+  assert.deepEqual(result.input.at(-2), final);
+  assert.match(result.input.at(-1).content, /^Continue the task/);
+  assert.doesNotMatch(result.input[0].content, /final-sealed-state/);
+});
+
+test("pack fails explicitly when preserved encrypted items alone exceed the limit", async () => {
+  const body = { input: [...Array.from({ length: 5 }, (_, i) => ({ type: "compaction", encrypted_content: `sealed-${i}` })),
+    { role: "user", content: "Continue." }] };
+  for (const forced of [false, true]) {
+    await assert.rejects(compactSession(body, { maxMessages: 3, ...(forced ? { maxRetainedRatio: 0.1 } : {}) }),
+      (error) => error instanceof CompactionError && error.attempts.at(-1).code === (forced ? "pack_over_limit" : "no_safe_cut"));
+  }
 });

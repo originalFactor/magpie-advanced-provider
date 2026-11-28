@@ -129,8 +129,7 @@ for (const protocol of ["chat", "anthropic"]) {
     assert.equal(packed.status, 200);
     assert.equal(protocol === "chat" ? reply.choices[0].message.content : reply.content.map((part) => part.text).join(""), `上下文已打包到 ${f.calls.at(-1).body.messages.length} 条消息。\n\nACK`);
     assert.equal(f.calls.length, 2);
-    const opaque = history().map((item) => ({ ...item }));
-    opaque[0].content = [{ type: "unknown_opaque", data: "opaque" }];
+    const opaque = history().map((item) => ({ ...item, content: [{ type: "unknown_opaque", data: "opaque" }] }));
     const failed = await f.request({ messages: opaque });
     assert.equal(failed.status, 422);
     assert.equal((await failed.json()).error.code, "compaction_failed");
@@ -223,13 +222,19 @@ for (const protocol of ["chat", "anthropic"]) {
     assert.equal(f.calls.at(-1).headers["session-id"], "client-session");
   });
 
-  test(`${protocol}: opaque history fails explicitly and native Responses routes are blocked`, async (t) => {
-    const f = await fixture(t, protocol);
-    const messages = history(); messages[1].content = [{ type: "thinking", thinking: "Opaque reasoning", signature: "opaque-signature" }];
-    const response = await f.request({ messages }); assert.equal(response.status, 422);
-    const { error } = await response.json(); assert.equal(error.code, "compaction_failed");
-    assert.deepEqual(error.attempts.map((a) => a.method), ["summary", "pack"]);
-    assert.equal(f.summaries.length, 0); assert.equal(f.calls.length, 0);
+  test(`${protocol}: encrypted history stays native in same-provider summaries; Responses routes remain blocked`, async (t) => {
+    const f = await fixture(t, protocol, { summary: { provider: "test" } });
+    const messages = history();
+    if (protocol === "anthropic") messages[1].content = [{ type: "thinking", thinking: "Opaque reasoning", signature: "opaque-signature" },
+      { type: "redacted_thinking", data: "sealed-reasoning" }, { type: "text", text: "Historical answer." }];
+    else messages[1].encrypted_content = "sealed-reasoning";
+    const response = await f.request({ messages }); assert.equal(response.status, 200); await response.json();
+    assert.deepEqual(f.summaries[0].body.messages.find((item) => item.role === "assistant"), messages[1]);
+    assert.equal(f.calls.length, 1);
+    assert.doesNotMatch(JSON.stringify(f.calls[0].body.messages), /sealed-reasoning/);
+    await f.restart();
+    const replay = await f.request({ messages }); assert.equal(replay.status, 200); await replay.json();
+    assert.equal(f.summaries.length, 1, "encrypted-history summaries reuse their durable prefix");
     for (const route of ["responses", "responses/compact"]) {
       const disabled = await f.request({ input: [{ type: "compaction_trigger" }] }, { path: f.baseURL + "/" + route });
       assert.equal(disabled.status, 400); await disabled.json();

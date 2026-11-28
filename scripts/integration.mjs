@@ -29,6 +29,7 @@ const nativeSearchRequests = [];
 let summaryCalls = 0, compactCalls = 0, rejectSummary = false, gateway, logs = "";
 let rejectTrigger = false, rejectCompact = false, rejectProviderSummary = false, rejectMessageSummary = false;
 const compactionAttempts = [];
+const providerSummaries = [];
 const messageRequests = [], messageSummaries = [];
 const storedResponses = new Map(), storedConversations = new Map([["conv_integration", []]]);
 let responseNumber = 0;
@@ -107,6 +108,7 @@ const upstream = createServer(async (req, res) => {
   }
   if (body.input?.[0]?.role === "system" && body.input[0].content?.startsWith("Summarize the historical conversation for continuation.")) {
     compactionAttempts.push("summary");
+    providerSummaries.push(body);
     if (rejectProviderSummary) { res.writeHead(503).end(JSON.stringify({ error: { message: "provider summary unavailable" } })); return; }
     res.setHeader("content-type", "text/event-stream");
     res.end(`data: ${JSON.stringify({ type: "response.completed", response: { id: "summary_internal", status: "completed", output: [
@@ -269,6 +271,32 @@ try {
   assert.deepEqual(compactionAttempts.slice(attemptStart), ["trigger", "compact", "summary"]);
   assert.match(JSON.stringify(upstreamRequests.at(-1).input), /Summary from provider model/);
   assert.doesNotMatch(JSON.stringify(upstreamRequests.at(-1).input), /original_messages_json/);
+  // Recompress a cached encrypted prefix without replaying its original history.
+  for (const fallback of ["summary", "pack"]) {
+    rejectTrigger = rejectCompact = rejectProviderSummary = false;
+    const input = fallbackInput(`encrypted cache ${fallback}`);
+    await request("responses", { model: "session/test", input, store: false, stream: false });
+    const sealed = upstreamRequests.at(-1).input.find((item) => item.type === "compaction");
+    assert.ok(sealed);
+    rejectTrigger = rejectCompact = true;
+    rejectProviderSummary = fallback === "pack";
+    const extended = [...input, ...Array.from({ length: 3 }, (_, i) => [
+      { role: "assistant", content: `follow-up answer ${i}` }, { role: "user", content: `follow-up question ${i}` },
+    ]).flat()];
+    const payload = { model: "session/test", input: extended, store: false, stream: false };
+    const start = compactionAttempts.length;
+    await request("responses", payload);
+    assert.deepEqual(compactionAttempts.slice(start), ["trigger", "compact", "summary"]);
+    assert.deepEqual(providerSummaries.at(-1).input.find((item) => item.type === "compaction"), sealed);
+    assert.doesNotMatch(JSON.stringify(providerSummaries.at(-1).input), new RegExp(`encrypted cache ${fallback}`));
+    if (fallback === "pack") assert.deepEqual(upstreamRequests.at(-1).input[0], sealed);
+    else assert.match(JSON.stringify(upstreamRequests.at(-1).input), /Summary from provider model/);
+    const attempts = compactionAttempts.length;
+    await stopGateway(); await startGateway();
+    await request("responses", payload);
+    assert.equal(compactionAttempts.length, attempts, "fallback prefix survives a real host restart");
+  }
+  rejectTrigger = rejectCompact = true;
   rejectProviderSummary = true;
   await stopGateway(); await configure({ enablePack: false }); await startGateway();
   const beforeFailure = upstreamRequests.length;

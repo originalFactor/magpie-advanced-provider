@@ -182,3 +182,41 @@ test("non-text summaries and pack fallback preserve media and the current input"
     assert.deepEqual(packed.messages.at(-1), messages.at(-1));
   }
 });
+
+for (const protocol of ["responses", "chat", "anthropic"]) {
+  test(`${protocol}: encrypted history never reaches a foreign summarizer, even with the same protocol`, async () => {
+    const key = protocol === "responses" ? "input" : "messages";
+    const items = structuredClone(history);
+    if (protocol === "responses") items[1] = { type: "reasoning", encrypted_content: "provider-bound-secret" };
+    else if (protocol === "chat") items[1].encrypted_content = "provider-bound-secret";
+    else items[1].content = [{ type: "thinking", thinking: "private reasoning", signature: "provider-bound-secret" }];
+    let calls = 0;
+    for (const forced of [false, true]) {
+      await assert.rejects(compactHistory({ model: "test", [key]: items }, protocol, {
+        maxMessages: 6, enablePack: false, summary: { provider: "helper" }, ...(forced ? { maxRetainedRatio: 0.1 } : {}),
+      }, { summaryPost: async () => { calls++; assert.fail("Foreign providers must not receive opaque history"); } }),
+      (error) => error.attempts.at(-1).code === (forced ? "opaque_summary_input" : "no_safe_cut"));
+    }
+    assert.equal(calls, 0);
+  });
+}
+
+test("only foreign summary falls back to original history; pack retains the encrypted cached prefix", async () => {
+  const original = { model: "test", input: history };
+  const sealed = { type: "compaction", encrypted_content: "provider-bound-cache" };
+  const cached = { ...original, input: [sealed, ...history.slice(2)] };
+  for (const fallback of ["summary", "pack"]) {
+    const result = await compactHistory(cached, "responses", { maxMessages: 6, summary: { provider: "helper" } }, {
+      summarySameProvider: false, fallbackBody: original,
+      summaryPost: async (payload) => {
+        assert.match(JSON.stringify(payload.messages), /turn 0/);
+        assert.doesNotMatch(JSON.stringify(payload), /provider-bound-cache/);
+        if (fallback === "pack") throw new Error("summary unavailable");
+        return { choices: [{ finish_reason: "stop", message: { content: "Keep the historical requirements." } }] };
+      },
+    });
+    if (fallback === "pack") assert.deepEqual(result.input[0], sealed);
+    else assert.match(result.input[0].content, /Keep the historical requirements/);
+    assert.ok(result.input.length <= 6);
+  }
+});

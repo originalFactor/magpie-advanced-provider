@@ -487,7 +487,7 @@ test("both native failures use a same-provider summary without changing session 
   assert.equal(f.calls.at(-1).sessionId, generation);
 });
 
-test("summary and pack fallbacks use Codex's original history after a cached Responses compaction", async (t) => {
+test("summary and pack reuse encrypted cached history after native compaction fails", async (t) => {
   for (const fallback of ["summary", "pack"]) {
     const f = await fixture(t, { maxMessages: 8 });
     const history = (length) => Array.from({ length }, (_, index) => ({
@@ -506,12 +506,19 @@ test("summary and pack fallbacks use Codex's original history after a cached Res
     assert.match(JSON.stringify(f.compactions.at(-1).input), /sealed-prefix/, "native compaction still receives the cached prefix");
     assert.equal(f.summaries.length, 1);
     const summaryInput = JSON.stringify(f.summaries[0].body.input);
-    assert.match(summaryInput, /original turn 0/);
-    assert.doesNotMatch(summaryInput, /sealed-prefix/);
+    assert.doesNotMatch(summaryInput, /original turn 0/);
+    assert.deepEqual(f.summaries[0].body.input.find((item) => item.type === "compaction"),
+      f.compactions.at(-1).input.find((item) => item.type === "compaction"));
     const inferenceInput = JSON.stringify(f.calls.at(-1).body.input);
-    assert.doesNotMatch(inferenceInput, /sealed-prefix/);
+    if (fallback === "summary") assert.doesNotMatch(inferenceInput, /sealed-prefix/);
+    else assert.deepEqual(f.calls.at(-1).body.input[0], f.summaries[0].body.input.find((item) => item.type === "compaction"));
     assert.match(inferenceInput, fallback === "summary" ? /Historical task summary/ : /original_messages_json/);
     assert.match(inferenceInput, /original turn 16/);
+    const attempts = f.compactions.length;
+    await f.restart();
+    await request(history(17));
+    assert.equal(f.compactions.length, attempts, "reuse the completed fallback prefix after restart");
+    assert.equal(f.summaries.length, 1);
   }
 });
 
@@ -995,12 +1002,13 @@ test("a failed compressed inference does not publish its tentative session mappi
   assert.equal(f.calls.at(-1).body.prompt_cache_key, f.calls.at(-1).sessionId);
 });
 
-test("failure of both native methods with opaque history errors without publishing a session mapping", async (t) => {
+test("all stages failing on irreducible opaque history do not publish a session mapping", async (t) => {
   const f = await fixture(t, { maxMessages: 8 });
   f.failCompaction();
   f.failCompactEndpoint();
-  const input = loopHistory();
-  input.splice(1, 0, { type: "reasoning", encrypted_content: "opaque" });
+  f.failSummary();
+  const input = Array.from({ length: 10 }, (_, i) => ({ type: "reasoning", encrypted_content: `opaque-${i}` }));
+  input.push({ role: "user", content: "Continue." });
   const response = await f.request({ input, prompt_cache_key: "client-original", store: false }, { headers: { "session-id": "client-original", "x-codex-turn-state": "old-route" } });
   assert.equal(response.status, 422);
   const { error } = await response.json();
@@ -1009,7 +1017,7 @@ test("failure of both native methods with opaque history errors without publishi
   assert.equal(f.compactions.at(-1).sessionId, "client-original");
   assert.equal(f.compactEndpoints.at(-1).sessionId, f.compactions.at(-1).sessionId);
   assert.equal(f.calls.length, 0);
-  assert.equal(f.summaries.length, 0, "Opaque history must never be sent for a lossy summary");
+  assert.equal(f.summaries.length, 1, "same-provider summary receives native encrypted history before failing");
   await f.turn({ input: "small retry", prompt_cache_key: "client-original", store: false }, { headers: { "session-id": "client-original" } });
   assert.equal(f.calls.at(-1).sessionId, "client-original");
 });
