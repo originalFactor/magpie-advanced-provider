@@ -43,7 +43,9 @@ magpie models
 - `maxRetainedRatio`：可选，大于 `0` 且不超过 `1`。安全切分无法将保留项数降到 `maxMessages` 的此比例时，允许强制压缩、摘要或打包到最后一项，包括当前输入和未完成的工具调用。强制摘要与打包附加继续执行的提示；打包仍保留加密项，无法保证压到此比例。省略此项则不启用强制压缩。
 - `compactionNotice`：设为 `true` 时按实际使用的压缩方式及保留消息数显示提示；默认关闭。
 - `diagnostics`：设为 `true` 时记录请求结构和压缩诊断，默认关闭。日志写入该供应商的 `stateDir/diagnostics.jsonl`；默认 `stateDir` 为 `~/.local/state/magpie-autocompact/<供应商 ID>`，也可由 `XDG_STATE_HOME` 或 `stateDir` 指定。
-- `timeoutMs`：请求超时，默认 `120000` 毫秒（2 分钟）。
+- `timeoutMs`：单事件静默超时，默认 `120000` 毫秒（2 分钟）；限制请求到首个上游事件及流式事件之间的等待时间，不限制整个请求总时长。压缩、摘要和推理分别应用其对应 timeout；`0` 表示不限。
+
+流式请求在压缩或摘要上游产生进度事件时会收到空 delta 保活；空 delta 不延长上游事件超时。连续的空文本消息会在计数和转发前移除，不占用 `maxMessages`。
 
 更多选项见[配置示例中的注释](examples/options.jsonc)。
 

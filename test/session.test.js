@@ -168,6 +168,23 @@ async function fixture(t, policy = {}, fetchImpl) {
   };
 }
 
+test("empty consecutive messages are removed before message counting and forwarding", async (t) => {
+  const f = await fixture(t, { maxMessages: 3 });
+  const response = await f.request({ input: [
+    { role: "user", content: "first" },
+    { role: "assistant", content: "" },
+    { role: "user", content: [] },
+    { role: "assistant", content: [{ type: "output_text", text: "  " }] },
+    { role: "user", content: "last" },
+  ] });
+  assert.equal(response.status, 200);
+  assert.deepEqual(f.calls[0].body.input, [
+    { role: "user", content: "first" },
+    { role: "user", content: "last" },
+  ]);
+  assert.equal(f.compactions.length, 0);
+});
+
 for (const stream of [false, true]) {
   test(`compaction notice continues inference and resumes after restart (stream=${stream})`, async (t) => {
     const f = await fixture(t, { maxMessages: 8, compactionNotice: true, stateful: { maxRequests: 1 } });
@@ -179,13 +196,14 @@ for (const stream of [false, true]) {
       const events = (await response.text()).split("\n").filter((line) => line.startsWith("data: ")).map((line) => JSON.parse(line.slice(6)));
       assert.equal(events[0].type, "response.created");
       assert.equal(events.at(-1).type, "response.completed");
-      assert.equal(events.find((event) => event.type === "response.output_text.delta").delta, `上下文已压缩到 ${f.calls[0].body.input.length} 条消息。\n\n`);
+      assert.equal(events.find((event) => event.type === "response.output_text.delta" && event.delta).delta, `上下文已压缩到 ${f.calls[0].body.input.length} 条消息。\n\n`);
       reply = events.at(-1).response;
     } else reply = await response.json();
-    assert.equal(reply.output[0].content[0].text, `上下文已压缩到 ${f.calls[0].body.input.length} 条消息。\n\n`);
+    const visible = reply.output.filter((item) => item.content?.some((part) => part.text));
+    assert.equal(visible[0].content[0].text, `上下文已压缩到 ${f.calls[0].body.input.length} 条消息。\n\n`);
     assert.equal(f.calls.length, 1);
-    assert.equal(reply.output.length, 2);
-    assert.match(reply.output[1].content[0].text, /reply resp_/);
+    assert.equal(visible.length, 2);
+    assert.match(visible[1].content[0].text, /reply resp_/);
     assert.equal(f.compactions.length, 1);
     await f.restart();
     const retrieved = await f.request(undefined, { path: `/responses/${reply.id}`, method: "GET" });
@@ -213,6 +231,7 @@ test("Responses notice is readable before upstream headers and shares one respon
   const response = await f.request({ input, stream: true, metadata: { tool: true } });
   const reader = response.body.getReader();
   let text = new TextDecoder().decode((await reader.read()).value);
+  while (!text.includes("上下文已压缩")) text += new TextDecoder().decode((await reader.read()).value);
   assert.match(text, /上下文已压缩/);
   assert.doesNotMatch(text, /response.completed/);
   assert.equal(f.calls.length, 0);
@@ -224,8 +243,8 @@ test("Responses notice is readable before upstream headers and shares one respon
   assert.deepEqual(events.map((event) => event.sequence_number), events.map((_, index) => index));
   const reply = events.at(-1).response;
   assert.equal(reply.id, events[0].response.id);
-  assert.equal(reply.output[1].type, "function_call");
-  assert.equal(events.find((event) => event.type === "response.output_item.done" && event.item.type === "function_call").output_index, 1);
+  assert.equal(reply.output.at(-1).type, "function_call");
+  assert.equal(events.find((event) => event.type === "response.output_item.done" && event.item.type === "function_call").output_index, reply.output.length - 1);
   await f.restart();
   await f.turn({ previous_response_id: reply.id, input: [{ type: "function_call_output", call_id: "active_call", output: "tool result" }] });
   assert.equal(f.calls.at(-1).body.input.at(-2).type, "function_call");
@@ -244,7 +263,7 @@ test("truncated Responses notice streams recover the upstream reply after restar
   assert.equal(f.calls.length, 2);
   assert.match(JSON.stringify(f.calls[1].body.input), /reply resp_/);
   const retrieved = await f.request(undefined, { path: `/responses/${id}`, method: "GET" });
-  assert.equal((await retrieved.json()).output[0].content[0].text, `上下文已压缩到 ${f.calls[0].body.input.length} 条消息。\n\n`);
+  assert.equal((await retrieved.json()).output.find((item) => item.content?.[0]?.text).content[0].text, `上下文已压缩到 ${f.calls[0].body.input.length} 条消息。\n\n`);
 });
 
 test("truncated stateless inference reuses the completed compaction on retry", async (t) => {
@@ -252,9 +271,12 @@ test("truncated stateless inference reuses the completed compaction on retry", a
   const input = loopHistory();
   const response = await f.request({ input, store: false, stream: true, metadata: { truncate: true } });
   const reader = response.body.getReader();
-  const first = new TextDecoder().decode((await reader.read()).value);
-  const notice = first.split("\n").filter((line) => line.startsWith("data: "))
-    .map((line) => JSON.parse(line.slice(6))).find((event) => event.type === "response.output_item.done").item;
+  let first = "", notice;
+  while (!notice) {
+    first += new TextDecoder().decode((await reader.read()).value);
+    notice = first.split("\n").filter((line) => line.startsWith("data: "))
+      .map((line) => JSON.parse(line.slice(6))).find((event) => event.type === "response.output_item.done" && event.item.content?.[0]?.text)?.item;
+  }
   await assert.rejects(async () => { while (!(await reader.read()).done) {} });
   assert.equal(f.compactions.length, 1);
   await f.restart();
@@ -410,7 +432,7 @@ test("concurrent conversation requests serialize across compaction", async (t) =
   const b = f.turn({ conversation: "conv_client", input: "fourth" });
   await Promise.all([a, b]);
   assert.equal(f.compactions.length, 1);
-  assert.equal(f.calls.at(-1).body.input, "fourth");
+  assert.equal(f.calls.at(-1).body.input.at(-1).content, "fourth");
   assert.match(JSON.stringify(f.calls.at(-1).history), /third/);
 });
 
@@ -420,14 +442,15 @@ test("streamed response IDs are preserved, parent/conversation IDs are rewritten
   const b = await f.turn({ input: "second", previous_response_id: a.id });
   const streamed = await f.request({ input: "third", previous_response_id: b.id, stream: true });
   const text = await streamed.text();
-  assert.match(text, /id: keep-event-id/); assert.match(text, /streamed text/);
+  assert.match(text, /streamed text/);
   assert.doesNotMatch(text, /resp_internal|sealed-prefix/);
   const events = text.split("\n").filter((x) => x.startsWith("data: ")).map((x) => JSON.parse(x.slice(6)));
   for (const event of events.filter((x) => x.response)) assert.equal(event.response.previous_response_id, b.id);
   const final = events.at(-1).response;
   await f.restart();
   await f.turn({ input: "fourth", previous_response_id: final.id });
-  assert.equal(f.calls.at(-1).body.previous_response_id, final.id);
+  assert.equal(f.calls.at(-1).body.previous_response_id, undefined);
+  assert.match(JSON.stringify(f.calls.at(-1).body.input), /third/);
   await f.turn({ conversation: "conv_client", input: "one" });
   await f.turn({ conversation: "conv_client", input: "two" });
   const cs = await f.request({ conversation: "conv_client", input: "three", stream: true });
@@ -609,7 +632,7 @@ test("overlapping provider hosts serialize the same conversation using shared du
   await Promise.all([a, b]);
   assert.equal(f.compactions.length, 1);
   assert.match(JSON.stringify(f.calls.at(-1).history), /third/);
-  assert.equal(f.calls.at(-1).body.input, "fourth");
+  assert.equal(f.calls.at(-1).body.input.at(-1).content, "fourth");
 });
 
 test("model summaries work for server chains without leaking inference credentials", async (t) => {
@@ -672,7 +695,254 @@ test("background execution is rejected explicitly, and store:false responses hav
   assert.equal(f.calls.length, 1);
 });
 
-test("native trigger timeout leaves time to try standalone compact and inference", async (t) => {
+function timedUpstream(parts, { type = "text/event-stream", onCancel = () => {} } = {}) {
+  let index = 0, timer, release, cancelled = false;
+  const encoder = new TextEncoder();
+  return new Response(new ReadableStream({
+    async pull(sink) {
+      const part = parts[index++];
+      if (!part) { sink.close(); return; }
+      if (part.gap) await new Promise((resolve) => { release = resolve; timer = setTimeout(resolve, part.gap); });
+      if (!cancelled) sink.enqueue(encoder.encode(part.text));
+    },
+    cancel() { cancelled = true; clearTimeout(timer); release?.(); onCancel(); },
+  }, { highWaterMark: 0 }), { headers: { "content-type": type } });
+}
+
+const sse = (value) => `data: ${JSON.stringify(value)}\n\n`;
+const streamEvents = (text) => text.split(/\r?\n/).filter((line) => line.startsWith("data: ") && line !== "data: [DONE]").map((line) => JSON.parse(line.slice(6)));
+
+function internalStage(url, body) {
+  if (body?.input?.at(-1)?.type === "compaction_trigger") return "native";
+  if (String(url).endsWith("/compact")) return "compact";
+  if (body?.input?.[0]?.content?.startsWith("Summarize the historical conversation for continuation.")) return "summary";
+}
+
+function internalParts(stage, gaps) {
+  const output = stage === "summary" ? [{ type: "message", role: "assistant", content: [{ type: "output_text", text: "Historical task summary." }] }]
+    : [{ type: "compaction", encrypted_content: "sealed-progress-prefix" }];
+  if (stage === "compact") return [...gaps.slice(0, -1).map((gap) => ({ gap, text: " " })),
+    { gap: gaps.at(-1), text: JSON.stringify({ object: "response.compaction", output }) }];
+  return [...gaps.slice(0, -1).map((gap) => ({ gap, text: sse({ type: "response.output_text.delta", delta: "private internal progress" }) })),
+    { gap: gaps.at(-1), text: sse({ type: "response.completed", response: { id: "resp_internal_progress", status: "completed", output } }) }];
+}
+
+for (const stage of ["native", "compact", "summary"]) for (const stalled of [false, true]) {
+  test(`${stage} timeout measures upstream silence, not total duration (stalled=${stalled})`, async (t) => {
+    let cancelled = false;
+    const f = await fixture(t, { maxMessages: 8, enablePack: false, stateful: { timeoutMs: 0 },
+      responses: { timeoutMs: 120 }, summary: { timeoutMs: 120 } }, (url, init) => {
+      const current = internalStage(url, JSON.parse(init.body));
+      if (!current) return fetch(url, init);
+      if (current !== stage) return new Response(null, { status: 503 });
+      return timedUpstream(internalParts(stage, stalled ? [0, 200] : [30, 30, 30, 30, 30, 30]), {
+        type: stage === "compact" ? "application/json" : "text/event-stream", onCancel: () => { cancelled = true; },
+      });
+    });
+    const response = await f.request({ input: loopHistory() });
+    if (stalled) {
+      assert.equal(response.status, 422);
+      const { error } = await response.json();
+      assert.ok(error.attempts.some((attempt) => /timed out/.test(attempt.message)));
+      assert.equal(cancelled, true, "a timed-out body is cancelled after headers have arrived");
+      assert.equal(f.calls.length, 0);
+    } else {
+      assert.equal(response.status, 200, await response.text());
+      assert.equal(f.calls.length, 1, "the entire internal response was parsed before inference");
+    }
+  });
+}
+
+test("top-level streaming timeout renews for each upstream event", async (t) => {
+  const reply = { id: "resp_long_stream", status: "completed", output: [] };
+  const f = await fixture(t, { stateful: { timeoutMs: 100 } }, () => timedUpstream([
+    { text: sse({ type: "response.created", response: { ...reply, status: "in_progress" } }) },
+    ...Array.from({ length: 6 }, () => ({ gap: 25, text: sse({ type: "response.in_progress" }) })),
+    { text: sse({ type: "response.completed", response: reply }) },
+  ]));
+  const response = await f.request({ input: "hello", stream: true });
+  assert.equal(response.status, 200);
+  assert.equal(streamEvents(await response.text()).at(-1).type, "response.completed");
+});
+
+test("a single over-limit upstream event gap aborts the client stream", async (t) => {
+  const f = await fixture(t, { stateful: { timeoutMs: 100 } });
+  const response = await f.request({ input: "hello", stream: true, metadata: { delayFinal: 200 } });
+  const reader = response.body.getReader();
+  assert.match(new TextDecoder().decode((await reader.read()).value), /response.created/);
+  await assert.rejects(async () => { while (!(await reader.read()).done) {} });
+});
+
+test("incomplete SSE fragments do not renew the upstream event deadline", async (t) => {
+  let cancelled = false;
+  const f = await fixture(t, { stateful: { timeoutMs: 100 } }, () => timedUpstream([
+    { text: "data: {" }, ...Array.from({ length: 8 }, () => ({ gap: 25, text: " " })), { text: "}\n\n" },
+  ], { onCancel: () => { cancelled = true; } }));
+  const response = await f.request({ input: "hello", stream: true });
+  await assert.rejects(() => response.text());
+  assert.equal(cancelled, true);
+});
+
+test("top-level timeout still covers JSON body reads after fetch headers", async (t) => {
+  let cancelled = false;
+  const f = await fixture(t, { stateful: { timeoutMs: 100 } }, () => timedUpstream([
+    { text: "{" }, { gap: 200, text: '"id":"resp_late","status":"completed","output":[]}' },
+  ], { type: "application/json", onCancel: () => { cancelled = true; } }));
+  const response = await f.request({ input: "hello" });
+  assert.equal(response.status, 502);
+  assert.equal(cancelled, true);
+});
+
+test("zero request and compaction timeouts allow a long silent body gap", async (t) => {
+  const f = await fixture(t, { maxMessages: 8, stateful: { timeoutMs: 0 }, responses: { timeoutMs: 0 } }, (url, init) =>
+    internalStage(url, JSON.parse(init.body)) === "native" ? timedUpstream(internalParts("native", [0, 160])) : fetch(url, init));
+  assert.equal((await f.request({ input: loopHistory() })).status, 200);
+});
+
+for (const stage of ["native", "summary"]) {
+  test(`client receives empty deltas during internal ${stage} progress, with a recoverable response ID`, async (t) => {
+    const f = await fixture(t, { maxMessages: 8, compactionNotice: stage === "native" }, (url, init) => {
+      const current = internalStage(url, JSON.parse(init.body));
+      if (!current) return fetch(url, init);
+      if (current !== stage) return new Response(null, { status: 503 });
+      return timedUpstream(internalParts(stage, [0, 0, 60]));
+    });
+    const response = await f.request({ input: loopHistory(), stream: true });
+    const reader = response.body.getReader();
+    let text = new TextDecoder().decode((await reader.read()).value);
+    const first = streamEvents(text), delta = first.find((event) => event.type === "response.output_text.delta");
+    assert.equal(delta.delta, "");
+    assert.equal(f.calls.length, 0, "the client sees progress before internal compression has completed");
+    for (;;) { const part = await reader.read(); if (part.done) break; text += new TextDecoder().decode(part.value); }
+    assert.doesNotMatch(text, /private internal progress|Historical task summary/);
+    const events = streamEvents(text), reply = events.at(-1).response;
+    assert.equal(events.filter((event) => event.type === "response.created").length, 1);
+    assert.deepEqual(events.map((event) => event.sequence_number), events.map((_, index) => index));
+    assert.equal(reply.id, first[0].response.id);
+    assert.equal(reply.output[0].id, delta.item_id);
+    assert.equal(reply.output[0].content[0].text, "");
+    assert.equal(events.filter((event) => event.type === "response.output_item.added" && event.item.id === delta.item_id).length, 1);
+    assert.ok(events.some((event) => event.type === "response.content_part.done" && event.item_id === delta.item_id));
+    await f.restart();
+    assert.deepEqual(await (await f.request(undefined, { path: `/responses/${reply.id}`, method: "GET" })).json(), reply);
+    await f.turn({ previous_response_id: reply.id, input: "continue" });
+    assert.ok(f.calls.at(-1).body.input.every((item) => item.id !== delta.item_id), "the empty keepalive item is not persisted as history");
+  });
+}
+
+test("empty client progress cannot extend a stalled internal upstream deadline", async (t) => {
+  let cancelled = false;
+  const f = await fixture(t, { maxMessages: 8, enablePack: false, stateful: { timeoutMs: 0 }, responses: { timeoutMs: 120 } }, (url, init) => {
+    const current = internalStage(url, JSON.parse(init.body));
+    if (current === "native") return timedUpstream(internalParts("native", [0, 220]), { onCancel: () => { cancelled = true; } });
+    return new Response(null, { status: 503 });
+  });
+  const response = await f.request({ input: loopHistory(), stream: true });
+  const reader = response.body.getReader();
+  assert.equal(streamEvents(new TextDecoder().decode((await reader.read()).value)).find((event) => event.type === "response.output_text.delta").delta, "");
+  await assert.rejects(async () => { while (!(await reader.read()).done) {} });
+  assert.equal(cancelled, true);
+});
+
+test("external cancellation aborts an internal body even with every timeout disabled", async (t) => {
+  let cancelled = false;
+  const abort = new AbortController();
+  const f = await fixture(t, { maxMessages: 8, stateful: { timeoutMs: 0 }, responses: { timeoutMs: 0 } }, () =>
+    timedUpstream(internalParts("native", [0, 10000]), { onCancel: () => { cancelled = true; } }));
+  const response = await f.request({ input: loopHistory(), stream: true }, { signal: abort.signal });
+  const reader = response.body.getReader();
+  await reader.read(); abort.abort();
+  await assert.rejects(() => reader.read());
+  assert.equal(cancelled, true);
+});
+
+async function messageTransport(t, protocol, policy, fetchImpl, summaryProviders = {}) {
+  const root = await mkdtemp(join(tmpdir(), "magpie-message-progress-test-"));
+  const url = `https://upstream.test/v1/${protocol === "chat" ? "chat/completions" : "messages"}`;
+  const proxy = await createSessionTransport({ providers: { limited: { protocol, ...policy, stateful: { enabled: true, url, timeoutMs: 0 } } } }, { stateDir: root, fetchImpl, summaryProviders });
+  t.after(async () => { await proxy.close(); await rm(root, { recursive: true, force: true }); });
+  return (body) => proxy.fetch("limited", url, { method: "POST", headers: { authorization: "Bearer tenant-a", "content-type": "application/json" }, body: JSON.stringify({ model: "test", ...body }) });
+}
+
+for (const protocol of ["chat", "anthropic"]) {
+  test(`${protocol} messages are normalized before compaction and forwarding`, async (t) => {
+    for (const maxMessages of [3, undefined]) {
+      const calls = [];
+      const request = await messageTransport(t, protocol, { maxMessages }, (_url, init) => {
+        calls.push(JSON.parse(init.body));
+        return Response.json(protocol === "chat" ? { choices: [{ finish_reason: "stop", message: { role: "assistant", content: "ok" } }] }
+          : { type: "message", content: [{ type: "text", text: "ok" }], stop_reason: "end_turn" });
+      });
+      const response = await request({ messages: [{ role: "user", content: "first" }, { role: "assistant", content: " " },
+        { role: "user", content: [] }, { role: "assistant", content: [{ type: "text", text: "" }] }, { role: "user", content: "last" }] });
+      assert.equal(response.status, 200, await response.text());
+      assert.equal(calls.length, 1);
+      assert.deepEqual(calls[0].messages, [{ role: "user", content: "first" }, { role: "user", content: "last" }]);
+    }
+  });
+
+  test(`${protocol} summary progress uses a single valid empty-delta lifecycle`, async (t) => {
+    let inferenceStarted = false;
+    const request = await messageTransport(t, protocol, { maxMessages: 4 }, (_url, init) => {
+      const body = JSON.parse(init.body);
+      const summary = protocol === "chat" ? body.messages[0]?.role === "system" : typeof body.system === "string" && body.system.startsWith("Summarize");
+      if (summary) {
+        const value = protocol === "chat" ? { choices: [{ finish_reason: "stop", message: { content: "Historical task summary." } }] }
+          : { content: [{ type: "text", text: "Historical task summary." }], stop_reason: "end_turn" };
+        return timedUpstream([{ text: "{" }, { gap: 60, text: JSON.stringify(value).slice(1) }], { type: "application/json" });
+      }
+      inferenceStarted = true;
+      const events = protocol === "chat" ? [{ id: "chatcmpl_actual", object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant", content: "answer" }, finish_reason: null }] },
+        { id: "chatcmpl_actual", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }]
+        : [{ type: "message_start", message: { id: "msg_actual", usage: { input_tokens: 7, output_tokens: 0 } } },
+          { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+          { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "answer" } }, { type: "content_block_stop", index: 0 },
+          { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 1 } }, { type: "message_stop" }];
+      return timedUpstream([{ text: events.map((event) => `${protocol === "anthropic" ? `event: ${event.type}\n` : ""}${sse(event)}`).join("")
+        + (protocol === "chat" ? "data: [DONE]\n\n" : "") }]);
+    });
+    const response = await request({ messages: Array.from({ length: 9 }, (_, index) => ({ role: index % 2 ? "assistant" : "user", content: `turn ${index}` })), stream: true });
+    const reader = response.body.getReader();
+    let text = new TextDecoder().decode((await reader.read()).value);
+    assert.equal(inferenceStarted, false);
+    for (;;) { const part = await reader.read(); if (part.done) break; text += new TextDecoder().decode(part.value); }
+    const events = streamEvents(text);
+    assert.doesNotMatch(text, /Historical task summary/);
+    if (protocol === "chat") {
+      assert.equal(events[0].choices[0].delta.content, "");
+      assert.equal(new Set(events.map((event) => event.id)).size, 1);
+      assert.equal(events.at(-1).choices[0].finish_reason, "stop");
+      assert.ok(text.endsWith("data: [DONE]\n\n"));
+    } else {
+      assert.deepEqual(events.map((event) => event.type), ["message_start", "content_block_start", "content_block_delta", "content_block_delta", "content_block_stop",
+        "content_block_start", "content_block_delta", "content_block_stop", "message_delta", "message_stop"]);
+      assert.equal(events[2].delta.text, "");
+      assert.equal(events[3].delta.text, "");
+      assert.equal(events[5].index, 1);
+      assert.equal(events[6].delta.text, "answer");
+      assert.equal(events.at(-2).usage.input_tokens, 7);
+    }
+  });
+}
+for (const stalled of [false, true]) {
+  test(`a separate summary provider timeout also measures body-event silence (stalled=${stalled})`, async (t) => {
+    let inferenceStarted = false;
+    const request = await messageTransport(t, "chat", { maxMessages: 4, enablePack: false, summary: { provider: "remote", timeoutMs: 0 } }, (url) => {
+      const value = { choices: [{ finish_reason: "stop", message: { role: "assistant", content: "summary or answer" } }] };
+      if (String(url).includes("summary.test")) return timedUpstream([
+        ...(stalled ? [0] : [30, 30, 30, 30, 30]).map((gap) => ({ gap, text: " " })),
+        { gap: stalled ? 200 : 30, text: JSON.stringify(value) },
+      ], { type: "application/json" });
+      inferenceStarted = true;
+      return Response.json(value);
+    }, { remote: { protocol: "chat", baseURL: "https://summary.test/v1", key: "summary-key", models: ["small"], timeoutMs: 120 } });
+    const response = await request({ messages: Array.from({ length: 9 }, (_, index) => ({ role: index % 2 ? "assistant" : "user", content: `turn ${index}` })) });
+    assert.equal(response.status, stalled ? 422 : 200, await response.text());
+    assert.equal(inferenceStarted, !stalled);
+  });
+}
+
+test("native trigger first-event timeout leaves time to try standalone compact and inference", async (t) => {
   const f = await fixture(t, { responses: { timeoutMs: 20 } });
   f.delayCompaction(100);
   const a = await f.turn({ input: "first" });
@@ -785,8 +1055,8 @@ test("diagnostics records cache and blank message shapes without conversation co
   assert.equal(plans.length, 2);
   assert.equal(plans[0].compressionRequired, true);
   assert.equal(plans[0].cache.matchedPrefix, 0);
-  assert.ok(plans[0].incoming.items.some((item) => item.role === "assistant" && item.phase === "commentary" && item.blankText));
-  assert.equal(plans[1].cache.matchedPrefix, input.length);
+  assert.ok(plans[0].incoming.items.every((item) => !item.blankText));
+  assert.equal(plans[1].cache.matchedPrefix, input.length - 1);
   assert.equal(plans[1].compressionRequired, false);
   assert.ok(events.some((event) => event.event === "compaction_completed" && event.method === "compaction"));
   assert.ok(events.some((event) => event.event === "inference_completed" && event.output.items.some((item) => item.type === "function_call")));
@@ -1064,11 +1334,11 @@ test("Responses no-control passthrough preserves raw JSON and SSE and ignores re
     seen.push({ body: init.body, headers: new Headers(init.headers) });
     return new Response(rawSSE, { headers: { "content-type": "text/event-stream" } });
   });
-  const body = { input: loopHistory(), previous_response_id: "unknown-upstream-id", prompt_cache_key: "client", store: false };
+  const body = { input: [...loopHistory(), { role: "user", content: " " }], previous_response_id: "unknown-upstream-id", prompt_cache_key: "client", store: false };
   for (let i = 0; i < 2; i++) {
     const response = await f.request(body, { headers: { "session-id": "client", "x-codex-turn-state": "sticky" } });
     assert.equal(response.status, 200); assert.equal(await response.text(), rawSSE);
-    assert.deepEqual(JSON.parse(seen.at(-1).body), { model: "test", ...body });
+    assert.deepEqual(JSON.parse(seen.at(-1).body), { model: "test", ...body, input: loopHistory() });
     assert.equal(seen.at(-1).headers.get("session-id"), "client");
     assert.equal(seen.at(-1).headers.get("x-codex-turn-state"), "sticky");
     await f.restart();

@@ -15,12 +15,12 @@
       "name": "example", // 显示名称
       "responses": {
         "maxInputChars": 10000000, // 历史前缀 JSON 的字符数上限；0 为不限。
-        "timeoutMs": 300000  // 每次原生压缩尝试的超时，单位 ms；0 为不限。
+        "timeoutMs": 300000  // 每次原生压缩尝试的单事件静默超时，单位 ms；0 为不限。
       },
       "summary": {
         "maxInputChars": 10000000, // 历史前缀 JSON 的字符数上限；0 为不限。
         "maxTokens": 16000, // 0 为不发送输出 token 上限，由上游决定。
-        "timeoutMs": 300000 // 0 为不限；整个请求及目标供应商的超时仍生效。
+        "timeoutMs": 300000 // 摘要请求的单事件静默超时；目标供应商及顶层 timeout 仍生效。
       }
     }
   }
