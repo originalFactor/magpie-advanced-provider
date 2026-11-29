@@ -185,6 +185,57 @@ test("empty consecutive messages are removed before message counting and forward
   assert.equal(f.compactions.length, 0);
 });
 
+for (const stream of [false, true]) test(`Responses window prompts preserve instructions and input counts (stream=${stream})`, async (t) => {
+  const f = await fixture(t, { maxMessages: 1, contextWindowPrompt: true });
+  const response = await f.request({ input: "Continue", instructions: "Keep constraints", stream });
+  assert.equal(response.status, 200); await response.text();
+  assert.match(f.calls[0].body.instructions, /^Keep constraints\n\n.*1 条消息/);
+  assert.deepEqual(f.calls[0].body.input, [{ role: "user", content: "Continue" }]);
+  assert.equal(f.compactions.length, 0);
+});
+
+test("Responses window prompts survive chain compaction without entering internal requests or history", async (t) => {
+  const f = await fixture(t, { contextWindowPrompt: "Window {n}; batch tools ({n})." });
+  const a = await f.turn({ input: "first", instructions: "Keep constraints" });
+  const b = await f.turn({ input: "second", previous_response_id: a.id, instructions: "Keep constraints" });
+  const c = await f.turn({ input: "third", previous_response_id: b.id, instructions: "Keep constraints" });
+  assert.equal(f.compactions.length, 1);
+  assert.equal(f.compactions[0].instructions, "Keep constraints");
+  for (const call of f.calls) {
+    assert.equal(call.body.instructions, "Keep constraints\n\nWindow 4; batch tools (4).");
+    assert.doesNotMatch(JSON.stringify(call.history), /Window 4; batch tools/);
+  }
+  await f.restart();
+  await f.turn({ input: "fourth", previous_response_id: c.id });
+  assert.equal(f.calls.at(-1).body.instructions, "Window 4; batch tools (4).");
+  assert.equal(f.calls.at(-1).body.previous_response_id, c.id);
+});
+
+test("Responses window prompts leave summary and prefix replay unchanged", async (t) => {
+  const f = await fixture(t, { maxMessages: 8, contextWindowPrompt: "Window {n}; batch tools." });
+  f.failCompaction(); f.failCompactEndpoint();
+  const input = loopHistory();
+  const body = { input, instructions: "Keep constraints", store: false };
+  await f.turn(body);
+  assert.equal(f.summaries.length, 1);
+  for (const internal of [f.compactions[0], f.compactEndpoints[0].body, f.summaries[0].body])
+    assert.doesNotMatch(JSON.stringify(internal), /Window 8; batch tools\./);
+  await f.restart();
+  await f.turn({ ...body, input: [...input, { role: "assistant", content: "ACK" }, { role: "user", content: "Continue" }] });
+  assert.equal(f.compactions.length, 1); assert.equal(f.summaries.length, 1);
+  for (const call of f.calls) assert.equal(call.body.instructions, "Keep constraints\n\nWindow 8; batch tools.");
+});
+
+test("Responses window prompt is disabled by default and without a message limit", async (t) => {
+  for (const policy of [{}, { contextWindowPrompt: false }, { maxMessages: 0, contextWindowPrompt: true }, { maxMessages: undefined, contextWindowPrompt: "Window {n}" }]) {
+    const f = await fixture(t, policy);
+    await f.turn({ input: "Continue", instructions: "Keep constraints" });
+    assert.equal(f.calls[0].body.instructions, "Keep constraints");
+    await f.turn({ input: "New request" });
+    assert.equal(f.calls[1].body.instructions, undefined);
+  }
+});
+
 for (const stream of [false, true]) {
   test(`compaction notice continues inference and resumes after restart (stream=${stream})`, async (t) => {
     const f = await fixture(t, { maxMessages: 8, compactionNotice: true, stateful: { maxRequests: 1 } });
@@ -1329,16 +1380,20 @@ test("truncated conversation recovery uses the pending generation's ID rather th
 
 test("Responses no-control passthrough preserves raw JSON and SSE and ignores retired thresholds", async (t) => {
   const seen = [];
+  const rawJSON = ' { "untouched": true }\n';
   const rawSSE = 'event: custom\ndata: {"untouched":true}\n\n';
   const f = await fixture(t, { maxMessages: undefined, mode: "responses", maxTurns: 1, keepTurns: 1, stateful: { maxRequests: 0 } }, async (_url, init) => {
     seen.push({ body: init.body, headers: new Headers(init.headers) });
-    return new Response(rawSSE, { headers: { "content-type": "text/event-stream" } });
+    // Include upstream latency so a prematurely aborted passthrough cannot pass.
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const stream = JSON.parse(init.body).stream;
+    return new Response(stream ? rawSSE : rawJSON, { headers: { "content-type": stream ? "text/event-stream" : "application/json" } });
   });
   const body = { input: [...loopHistory(), { role: "user", content: " " }], previous_response_id: "unknown-upstream-id", prompt_cache_key: "client", store: false };
-  for (let i = 0; i < 2; i++) {
-    const response = await f.request(body, { headers: { "session-id": "client", "x-codex-turn-state": "sticky" } });
-    assert.equal(response.status, 200); assert.equal(await response.text(), rawSSE);
-    assert.deepEqual(JSON.parse(seen.at(-1).body), { model: "test", ...body, input: loopHistory() });
+  for (const stream of [false, true]) {
+    const response = await f.request({ ...body, stream }, { headers: { "session-id": "client", "x-codex-turn-state": "sticky" } });
+    assert.equal(response.status, 200); assert.equal(await response.text(), stream ? rawSSE : rawJSON);
+    assert.deepEqual(JSON.parse(seen.at(-1).body), { model: "test", ...body, stream, input: loopHistory() });
     assert.equal(seen.at(-1).headers.get("session-id"), "client");
     assert.equal(seen.at(-1).headers.get("x-codex-turn-state"), "sticky");
     await f.restart();

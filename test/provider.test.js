@@ -71,8 +71,11 @@ test("configuration validates thresholds, URLs and protocol before registration"
     ...[0, -1, 1.5, null, "0.5"].map((maxRetainedRatio) => ({ maxRetainedRatio })),
     { maxRetainedMessages: 2 },
     ...["", "  ", "custom", null, 1, {}, []].map((compactionNotice) => ({ compactionNotice })),
+    ...["", "  ", null, 0, 1, {}, []].map((contextWindowPrompt) => ({ contextWindowPrompt })),
   ]) await assert.rejects(plugin.server(client, { providers: { test: { ...base, ...change } } }));
   assert.equal(providerSettings({ ...base, compactionTargetRatio: 0.25 }, "test").transportOptions.providers.test.compactionTargetRatio, 0.25);
+  for (const contextWindowPrompt of [false, true, "窗口 {n} 条；请批量调用工具。"])
+    assert.equal(providerSettings({ ...base, contextWindowPrompt }, "test").transportOptions.providers.test.contextWindowPrompt, contextWindowPrompt);
   assert.equal(apiBase("https://example.com/v1///").href, "https://example.com/v1/");
 });
 

@@ -78,33 +78,103 @@ async function fixture(t, protocol, settings = {}, fetchImpl) {
 }
 
 for (const protocol of ["chat", "anthropic"]) {
+  test(`${protocol}: window prompts preserve existing string and block system instructions`, async (t) => {
+    const f = await fixture(t, protocol, { maxMessages: 2, contextWindowPrompt: "Window {n}; batch tools ({n})." });
+    const prompt = "Window 2; batch tools (2).";
+    for (const content of [undefined, "Keep constraints", [{ type: "text", text: "Keep constraints", cache_control: { type: "ephemeral" } }]]) {
+      const user = { role: "user", content: "Continue" };
+      const messages = protocol === "chat" && content !== undefined ? [{ role: "system", name: "policy", content }, user] : [user];
+      const response = await f.request({ messages, ...(protocol === "anthropic" && content !== undefined ? { system: content } : {}) });
+      assert.equal(response.status, 200); await response.json();
+      const body = f.calls.at(-1).body;
+      const expected = Array.isArray(content) ? [...content, { type: "text", text: prompt }] : content ? `${content}\n\n${prompt}` : prompt;
+      if (protocol === "chat") {
+        assert.deepEqual(body.messages, [{ role: "system", ...(content === undefined ? {} : { name: "policy" }), content: expected }, user]);
+      } else {
+        assert.deepEqual(body.system, expected); assert.deepEqual(body.messages, messages);
+      }
+    }
+    assert.equal(f.summaries.length, 0);
+  });
+
+  for (const stream of [false, true]) test(`${protocol}: built-in window prompt does not spend the message budget (stream=${stream})`, async (t) => {
+    const f = await fixture(t, protocol, { maxMessages: 1, contextWindowPrompt: true });
+    const messages = [{ role: "user", content: "Continue" }];
+    const response = await f.request({ messages, stream });
+    assert.equal(response.status, 200); await response.text();
+    const body = f.calls[0].body;
+    assert.match(protocol === "chat" ? body.messages[0].content : body.system, /1 条消息/);
+    assert.deepEqual(protocol === "chat" ? body.messages.slice(1) : body.messages, messages);
+    assert.equal(f.summaries.length, 0);
+  });
+
+  test(`${protocol}: window prompt is not summarized or accumulated in cached prefixes`, async (t) => {
+    const f = await fixture(t, protocol, { contextWindowPrompt: "Window {n}; batch tools." });
+    const messages = history();
+    if (protocol === "chat") messages.unshift({ role: "system", content: "Keep constraints" });
+    const body = { messages, ...(protocol === "anthropic" ? { system: "Keep constraints" } : {}) };
+    const response = await f.request(body); assert.equal(response.status, 200); await response.json();
+    assert.equal(f.summaries.length, 1);
+    assert.doesNotMatch(JSON.stringify(f.summaries[0].body), /Window 6; batch tools\./);
+    await f.restart();
+    const replay = await f.request({ ...body, messages: [...messages, { role: "assistant", content: "ACK" }, { role: "user", content: "Continue" }] });
+    assert.equal(replay.status, 200); await replay.json();
+    assert.equal(f.summaries.length, 1);
+    for (const call of f.calls) {
+      assert.equal(protocol === "chat" ? call.body.messages[0].content : call.body.system, "Keep constraints\n\nWindow 6; batch tools.");
+      assert.doesNotMatch(JSON.stringify(protocol === "chat" ? call.body.messages.slice(1) : call.body.messages), /Window 6; batch tools\./);
+    }
+  });
+
+  test(`${protocol}: disabled window prompts and unlimited histories leave instructions unchanged`, async (t) => {
+    for (const settings of [{}, { contextWindowPrompt: false }, { maxMessages: 0, contextWindowPrompt: true }, { maxMessages: undefined, contextWindowPrompt: "Window {n}" }]) {
+      const f = await fixture(t, protocol, settings);
+      const messages = [{ role: "user", content: "Continue" }];
+      const body = { messages, ...(protocol === "anthropic" ? { system: "Keep constraints" } : {}) };
+      const response = await f.request(body); assert.equal(response.status, 200); await response.json();
+      assert.deepEqual(f.calls[0].body.messages, messages);
+      assert.equal(f.calls[0].body.system, body.system);
+    }
+  });
+
   test(`${protocol}: notice is readable while upstream inference is waiting`, async (t) => {
     let release;
     const waiting = new Promise((resolve) => { release = resolve; });
-    t.after(() => release());
+    const controller = new AbortController();
     const f = await fixture(t, protocol, { compactionNotice: true }, async (url, init) => {
       const body = JSON.parse(init.body);
       const summary = (protocol === "chat" ? body.messages[0].content : body.system)?.startsWith?.("Summarize the historical conversation");
       if (!summary) await waiting;
       return fetch(url, init);
     });
-    const response = await f.request({ messages: history(), stream: true });
-    const reader = response.body.getReader();
-    const first = new TextDecoder().decode((await reader.read()).value);
-    assert.match(first, /上下文已摘要/);
-    assert.doesNotMatch(first, /\[DONE\]|message_stop/);
-    assert.equal(f.calls.length, 0);
-    release();
-    let rest = "";
-    for (;;) { const part = await reader.read(); if (part.done) break; rest += new TextDecoder().decode(part.value); }
-    assert.match(rest, /ACK/);
-    assert.match(rest, protocol === "chat" ? /\[DONE\]/ : /message_stop/);
-    assert.equal(f.calls.length, 1);
-    if (protocol === "anthropic") {
-      assert.doesNotMatch(rest, /message_start/);
-      assert.match(rest, /"index":1/);
-      assert.match(rest, /"input_tokens":10/);
-    }
+    try {
+      const response = await f.request({ messages: history(), stream: true }, {
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(2000)]),
+      });
+      const reader = response.body.getReader(), decoder = new TextDecoder();
+      let first = "";
+      while (!first.includes("上下文已摘要")) {
+        const part = await reader.read();
+        assert.equal(part.done, false, "The stream ended before the compaction notice");
+        first += decoder.decode(part.value, { stream: true });
+      }
+      assert.doesNotMatch(first, /\[DONE\]|message_stop/);
+      assert.equal(f.calls.length, 0);
+      release();
+      let rest = "";
+      for (;;) { const part = await reader.read(); if (part.done) break; rest += decoder.decode(part.value, { stream: true }); }
+      assert.match(rest, /ACK/);
+      assert.match(rest, protocol === "chat" ? /\[DONE\]/ : /message_stop/);
+      assert.equal(f.calls.length, 1);
+      if (protocol === "anthropic") {
+        assert.doesNotMatch(rest, /message_start/);
+        const events = (first + rest).split(/\r?\n/).filter((line) => line.startsWith("data: ")).map((line) => JSON.parse(line.slice(6)));
+        const blocks = events.filter((event) => event.type === "content_block_start").map((event) => event.index);
+        assert.deepEqual(blocks, blocks.map((_, index) => index));
+        assert.equal(events.find((event) => event.delta?.text === "ACK").index, blocks.at(-1));
+        assert.match(rest, /"input_tokens":10/);
+      }
+    } finally { release(); controller.abort(); }
   });
 
   test(`${protocol}: notice streams fail on rejected or truncated inference while retaining compaction`, async (t) => {

@@ -25,6 +25,10 @@ function route(body, { policy, protocol }) {
 test("policy validation rejects invalid thresholds and ignores retired controls", () => {
   assert.deepEqual(policies({ providers: { a: { maxMessages: 2.5 }, b: { enablePack: null }, c: false, d: { maxMessages: 4, enabled: false }, e: { maxMessages: -1 } } }), []);
   assert.equal(policies({ providers: { limited: 6 } })[0][1].maxMessages, 6);
+  for (const contextWindowPrompt of ["", "  ", null, 0, {}, []])
+    assert.deepEqual(policies({ providers: { test: { contextWindowPrompt } } }), []);
+  for (const contextWindowPrompt of [false, true, "窗口 {n} 条。"])
+    assert.equal(policies({ providers: { test: { contextWindowPrompt } } })[0][1].contextWindowPrompt, contextWindowPrompt);
 });
 
 test("compaction target ratio controls retained history across protocols", () => {
