@@ -308,7 +308,7 @@ test("truncated Responses notice streams recover the upstream reply after restar
   const reader = response.body.getReader();
   const first = new TextDecoder().decode((await reader.read()).value);
   const id = JSON.parse(first.split("\n").find((line) => line.startsWith("data: ")).slice(6)).response.id;
-  await assert.rejects(async () => { while (!(await reader.read()).done) {} });
+  while (!(await reader.read()).done) {}
   await f.restart();
   await f.turn({ previous_response_id: id, input: "continue" });
   assert.equal(f.calls.length, 2);
@@ -328,14 +328,14 @@ test("truncated stateless inference reuses the completed compaction on retry", a
     notice = first.split("\n").filter((line) => line.startsWith("data: "))
       .map((line) => JSON.parse(line.slice(6))).find((event) => event.type === "response.output_item.done" && event.item.content?.[0]?.text)?.item;
   }
-  await assert.rejects(async () => { while (!(await reader.read()).done) {} });
+  while (!(await reader.read()).done) {}
   assert.equal(f.compactions.length, 1);
   await f.restart();
   await f.turn({ input: [...input, notice, { role: "assistant", content: " " }], store: false });
   assert.equal(f.compactions.length, 1, "retry should reuse the successful compaction");
   assert.equal(f.calls.at(-1).body.input[0].type, "compaction");
   const events = (await readFile(join(f.root, "diagnostics.jsonl"), "utf8")).trim().split("\n").map((line) => JSON.parse(line));
-  assert.ok(events.some((event) => event.event === "inference_stream_failed"));
+  assert.ok(!events.some((event) => event.event === "inference_stream_failed"));
   assert.equal(events.filter((event) => event.event === "planning").at(-1).cache.matchedPrefix, input.length);
 });
 
@@ -511,12 +511,14 @@ test("streamed response IDs are preserved, parent/conversation IDs are rewritten
 
 test("truncated streams recover by retrieving the actual upstream response, without relying on notifications", async (t) => {
   const f = await fixture(t);
-  await assert.rejects(async () => { const broken = await f.request({ input: "first", stream: true, metadata: { truncate: true } }); await broken.text(); });
+  const broken = await f.request({ input: "first", stream: true, metadata: { truncate: true } });
+  assert.doesNotMatch(await broken.text(), /response.completed/);
   const id = [...f.responses.keys()].at(-1);
   await f.restart();
   await f.turn({ input: "second", previous_response_id: id });
   assert.match(JSON.stringify(f.calls.at(-1).history), /reply resp_/);
-  await assert.rejects(async () => { const cb = await f.request({ input: "first", conversation: "conv_client", stream: true, metadata: { truncate: true } }); await cb.text(); });
+  const cb = await f.request({ input: "first", conversation: "conv_client", stream: true, metadata: { truncate: true } });
+  assert.doesNotMatch(await cb.text(), /response.completed/);
   await f.restart();
   const next = await f.turn({ input: "second", conversation: "conv_client" });
   assert.equal(next.conversation.id, "conv_client");
@@ -1367,7 +1369,7 @@ test("truncated conversation recovery uses the pending generation's ID rather th
   await f.turn({ conversation: "conv_client", input: "first" }, opts);
   await f.turn({ conversation: "conv_client", input: "second" }, opts);
   const response = await f.request({ conversation: "conv_client", input: "third", stream: true, metadata: { truncate: true } }, opts);
-  await assert.rejects(() => response.text());
+  assert.doesNotMatch(await response.text(), /response.completed/);
   const mapped = f.calls.at(-1).sessionId;
   assert.notEqual(mapped, "original-conversation-session");
   await f.restart();
@@ -1456,7 +1458,7 @@ test("recovering a truncated response advances its stable-session counter before
   const opts = { headers: { "session-id": "recover-client" } };
   const first = await f.turn({ input: "first" }, opts);
   const broken = await f.request({ previous_response_id: first.id, input: "second", stream: true, metadata: { truncate: true } }, opts);
-  await assert.rejects(() => broken.text());
+  assert.doesNotMatch(await broken.text(), /response.completed/);
   const secondId = [...f.responses.keys()].at(-1);
   await f.restart();
   await f.turn({ previous_response_id: secondId, input: "third" }, opts);

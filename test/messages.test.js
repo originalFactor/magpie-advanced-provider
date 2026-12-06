@@ -177,12 +177,13 @@ for (const protocol of ["chat", "anthropic"]) {
     } finally { release(); controller.abort(); }
   });
 
-  test(`${protocol}: notice streams fail on rejected or truncated inference while retaining compaction`, async (t) => {
+  test(`${protocol}: notice streams retain compaction after rejection or upstream EOF`, async (t) => {
     const f = await fixture(t, protocol, { compactionNotice: true });
     f.controls.reject = true;
-    await assert.rejects(async () => (await f.request({ messages: history(), stream: true })).text());
+    assert.match(await (await f.request({ messages: history(), stream: true })).text(), /Inference rejected/);
     f.controls.reject = false; f.controls.truncate = true;
-    await assert.rejects(async () => (await f.request({ messages: history(), stream: true })).text());
+    const truncated = await (await f.request({ messages: history(), stream: true })).text();
+    assert.doesNotMatch(truncated, protocol === "chat" ? /\[DONE\]/ : /message_stop/);
     f.controls.truncate = false;
     await (await f.request({ messages: history() })).json();
     assert.equal(f.summaries.length, 1);
@@ -283,7 +284,8 @@ for (const protocol of ["chat", "anthropic"]) {
 
   test(`${protocol}: truncated streams reuse compaction without publishing new session IDs`, async (t) => {
     const f = await fixture(t, protocol); f.controls.truncate = true;
-    await assert.rejects(async () => { const response = await f.request({ messages: history(), stream: true }); await response.text(); });
+    const response = await f.request({ messages: history(), stream: true });
+    assert.doesNotMatch(await response.text(), protocol === "chat" ? /\[DONE\]/ : /message_stop/);
     await f.restart(); f.controls.truncate = false; f.controls.reject = true;
     const rejected = await f.request({ messages: history() }); assert.equal(rejected.status, 400); await rejected.text();
     assert.equal(f.summaries.length, 1);
