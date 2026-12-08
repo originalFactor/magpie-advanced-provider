@@ -1,6 +1,6 @@
 {
   "name": "magpie-autocompact",
-  "version": "0.5.1",
+  "version": "1.0.0",
   "description": "Provider-specific, transparent conversation compaction for the Magpie gateway",
   "type": "module",
   "main": "./autocompact.provider.js",
