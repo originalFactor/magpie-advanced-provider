@@ -32,7 +32,7 @@ magpie models
 
 ## 配置
 
-示例默认启用 `responses-main`，其他供应商按需启用。所有供应商都放在 `providers` 中。
+示例默认启用 `responses-main`，其他供应商按需启用。供应商配置放在 `providers` 中；可选的顶层 `global` 对象设置所有供应商共用选项，`templates` 对象定义可复用的配置模板。provider 可通过 `templates: ["模板 ID", ...]` 按顺序引用模板。合并优先级为插件默认值 < `global` < `templates[0]` < `templates[1]` < ... < provider 自身；对象字段递归合并，数组和其他值由高优先级整项替换。`global` 和模板适合放置压缩策略、超时及传输等共用设置；密钥等敏感字段建议只配置在 provider 自身。
 
 常用选项：
 
@@ -44,6 +44,9 @@ magpie models
 - `enableAlphaSearch`：设为 `true` 时启用 Codex 原生的 `/alpha/search` 端点；默认 `false`，仅支持 Responses 协议。上游须实现原生接口。
 - `enableSearch`：设为 `true` 时启用联网搜索支持；默认 `false`，支持 Responses 和 Anthropic Messages 协议。对于 Responses，与 `enableAlphaSearch` 效果相同；对于 Anthropic，声明搜索能力，实际搜索通过工具调用实现。
 - `models`：模型列表和别名。省略时尝试从接口获取。
+- `responses.enabled`：默认 `true`；设为 `false` 时跳过 Responses 原生 trigger 和 `/responses/compact` 两种压缩方法。仅适用于 Responses 协议。
+- `summary.enabled`：默认 `true`；设为 `false` 时跳过摘要阶段。
+- `enablePack`：默认 `true`；设为 `false` 时跳过打包阶段。压缩链按 Responses 原生压缩 → Summary → Pack 顺序尝试；所有阶段都禁用或不可用/失败时，请求以 `compaction_failed` 错误结束。
 - `maxMessages`：历史超过多少条时压缩。省略或设为 `0` 时不压缩。
 - `contextWindowPrompt`：可选的节约上下文提示词，默认关闭。设为 `true` 使用内置提示词，也可填写非空字符串自定义内容，其中所有 `{n}` 会替换为当前供应商的 `maxMessages`。仅在 `maxMessages > 0` 时生效。
 - `compactionTargetRatio`：压缩后希望保留的消息数占 `maxMessages` 的比例，大于 `0` 且不超过 `1`，默认 `0.5`。安全边界或必须保留的内容可能使实际结果高于目标。

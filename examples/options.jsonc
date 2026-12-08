@@ -4,11 +4,25 @@
 // 首先修改 responses-main 的地址、密钥和模型；其他条目默认禁用，按需启用或删除。
 // 仅支持这里展示的配置结构；不使用旧的顶层 provider 或图形化登录。
 {
+  // 可选：所有供应商共用的设置。单个供应商中的同名选项优先于此处；未设置时使用插件默认值。
+  // 适合放置压缩策略、超时、诊断等通用选项；不要在此配置 baseURL、key/apiKey、models、name 或 icon。
+  "global": {
+    // "maxMessages": 80,
+    // "compactionTargetRatio": 0.5,
+    // "timeoutMs": 120000,
+    // "enablePack": true
+  },
+  // 可选：按用途复用配置片段。provider.templates 中从左到右依次覆盖；provider 自身配置优先级最高。
+  "templates": {
+    // "compact-conservatively": { "maxMessages": 80, "compactionTargetRatio": 0.5 },
+    // "short-timeouts": { "timeoutMs": 30000 }
+  },
   "providers": {
     // 对象键就是供应商 ID；仅使用小写字母、数字、下划线或连字符。
     // 最多 64 个条目。即使只配置一个供应商，也保留 providers 这一层。
     "responses-main": {
       "enabled": true, // 可省略，默认启用；false 只停止注册，不删除账号或历史。
+      // 可选："templates": ["compact-conservatively", "short-timeouts"]；多个模板按数组顺序覆盖。
       "name": "Responses 上游 · 自动压缩", // 可省略，默认使用供应商 ID。
       "icon": "", // 可选：供应商图标 URL 或路径；省略时自动从 baseURL/favicon.ico 推断并缓存，失败则不设置。
       "protocol": "responses", // 可省略，默认 responses；另支持 chat、anthropic。
@@ -112,6 +126,7 @@
 
       // 两次原生压缩尝试分别使用的限制；整个 responses 对象均可省略。
       "responses": {
+        "enabled": true, // 可选；默认 true。false 跳过 Responses 原生 trigger 和 /responses/compact。
         "timeoutMs": 25000, // 每次原生尝试的单事件静默超时，单位 ms；0 为不限。
         "maxInputChars": 2000000 // 历史前缀 JSON 的字符数上限；0 为不限。
       },
@@ -123,6 +138,7 @@
       // 同供应商摘要遇到加密/签名项时，以原生历史发送；摘要模型须支持这些输入。
       // 不向其他供应商传递加密项；跨供应商摘要可回用客户端重放的原始明文历史。
       "summary": {
+        "enabled": true, // 可选；默认 true。false 跳过摘要阶段。
         // 可仅添加 model，指定同一供应商上的另一个摘要模型。
         // "model": "your-summary-model-id",
         // 如需独立摘要服务，引用同一 providers 中已启用的供应商 ID。

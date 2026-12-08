@@ -1,27 +1,38 @@
 {
+  "global": {
+    "enableWebsocket": false,
+    "maxMessages": 200,
+    "maxRequests": 100,
+    "compactionTargetRatio": 0.2,
+    "maxRetainedRatio": 0.8,
+    "compactionNotice": true,
+    "contextWindowPrompt": true,
+    "enableSearch": true,
+    "enablePack": false,
+    "timeoutMs": 0,
+    "headers": {
+      "User-Agent": "codex_cli_rs/0.172.0 (Windows; x86_64) WindowsTerminal"
+    },
+    "responses": {
+      "maxInputChars": 0,
+      "timeoutMs": 0
+    },
+    "summary": {
+      "maxInputChars": 0,
+      "maxTokens": 0,
+      "timeoutMs": 0
+    }
+  },
   "providers": {
-    "example": { // magpie 的供应商 id, 比如本配置模型 id 为 example-provider/example-model
-      "baseURL": "https://example.com/v1",
-      "compactionNotice": true, // 开启压缩成功提示
-      "enableAlphaSearch": true, // 开启 Codex 原生搜索
-      "enablePack": false, // 关闭打包(没有缓存)
-      "headers": {
-        "User-Agent": "codex_cli_rs/0.172.0 (Windows; x86_64) WindowsTerminal" // 绕过中转站客户端限制
-      },
-      "key": "sk-xxx",
-      "maxMessages": 98, // 80 条消息后压缩, 用户消息/agent消息/工具调用都算一条
-      "compactionTargetRatio": 0.2, // 压缩后尽量保留的比例，范围 (0, 1]，默认 0.5
-      "maxRetainedRatio": 0.8, // 显式启用：安全切分超过比例时强制压缩整个历史
-      "name": "example", // 显示名称
-      "responses": {
-        "maxInputChars": 10000000, // 历史前缀 JSON 的字符数上限；0 为不限。
-        "timeoutMs": 300000  // 每次原生压缩尝试的单事件静默超时，单位 ms；0 为不限。
-      },
-      "summary": {
-        "maxInputChars": 10000000, // 历史前缀 JSON 的字符数上限；0 为不限。
-        "maxTokens": 16000, // 0 为不发送输出 token 上限，由上游决定。
-        "timeoutMs": 300000 // 摘要请求的单事件静默超时；目标供应商及顶层 timeout 仍生效。
-      }
+    "omni": {
+      "baseURL": "https://sub.omniai.cc/v1",
+      "key": "sk-00558fc4ea490c5a251e2ebe327a7b4cdcc8d49f882682b5bc6f874884d03ea3",
+      "name": "OmniAI"
+    },
+    "xc": {
+      "baseURL": "https://api.xingchiapi.com/v1",
+      "key": "sk-fddd9750301e2332cdaff614ff36462655aa2b927bf2f62d69e3855302aab1a9",
+      "name": "星驰"
     }
   }
 }

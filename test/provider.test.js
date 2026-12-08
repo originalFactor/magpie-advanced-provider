@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { before, after, test } from "node:test";
 import plugin, { Provider02, clearFaviconCache } from "../autocompact.provider.js";
 import { apiBase, providerSettings, accountHeaders } from "../lib/provider-config.js";
+import { configurations } from "../lib/provider-plugin.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,6 +19,17 @@ before(() => {
     if (urlStr.endsWith("/favicon.ico") && urlStr.includes(".example")) return new Response(null, { status: 404 });
     return networkFetch(url, init);
   };
+});
+
+test("global and ordered templates merge before provider overrides", () => {
+  const options = { global: { maxMessages: 10, summary: { enabled: true, maxTokens: 100 } },
+    templates: { base: { maxMessages: 20, summary: { maxInputChars: 500 } }, strict: { maxMessages: 30, summary: { enabled: false } } },
+    providers: { test: { templates: ["base", "strict"], maxMessages: 40, summary: { maxTokens: 200 } } } };
+  assert.deepEqual(configurations(options), [{ id: "test", maxMessages: 40,
+    summary: { enabled: false, maxTokens: 200, maxInputChars: 500 } }]);
+  assert.throws(() => configurations({ templates: [], providers: {} }), /templates/);
+  assert.throws(() => configurations({ templates: { bad: [] }, providers: {} }), /模板/);
+  assert.throws(() => configurations({ templates: {}, providers: { test: { templates: ["missing"] } } }), /引用/);
 });
 
 test("unconfigured installation registers no providers or login entry", async () => {
