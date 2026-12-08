@@ -23,7 +23,8 @@ test("summary references and legacy fields are validated before credential write
   assert.equal(writes, 0);
   assert.equal(resolveSummaryProvider({ provider: "source" }, "source", {}), null);
   assert.equal(resolveSummaryProvider({}, "source", {}), null);
-  assert.equal(resolveSummaryProvider({ provider: "helper" }, "source", { helper: base }).model, "small-actual");
+  assert.equal(resolveSummaryProvider({ provider: "helper" }, "source", { helper: { ...base, rejectUnauthorized: false } }).model, "small-actual");
+  assert.equal(resolveSummaryProvider({ provider: "helper" }, "source", { helper: { ...base, rejectUnauthorized: false } }).rejectUnauthorized, false);
   assert.equal(resolveSummaryProvider({ provider: "helper", model: "small-actual" }, "source", { helper: base }).headers["x-model"], "selected");
   assert.throws(() => resolveSummaryProvider({ provider: "helper" }, "source", { helper: { ...base, models: undefined } }), /summary.model/);
   assert.equal(resolveSummaryProvider({ provider: "helper", model: "explicit" }, "source", { helper: { ...base, models: undefined } }).model, "explicit");
@@ -39,11 +40,14 @@ for (const source of ["responses", "chat", "anthropic"]) for (const target of ["
     const input = structuredClone(history);
     input[0].content = [{ type: source === "responses" ? "input_text" : "text", text: history[0].content }, image];
     let prompt = "  自定义摘要：保留目标与待办。\n只输出摘要。  ";
-    const registry = { helper: { ...base, protocol: target, maxMessages: 1, maxRequests: 1, timeoutMs: 0,
+    const registry = { helper: { ...base, protocol: target, http1Only: target === "chat", rejectUnauthorized: false, maxMessages: 1, maxRequests: 1, timeoutMs: 0,
       summary: { provider: "source" }, headers: { "x-provider": "helper", authorization: "stale" } } };
     let transport;
     t.after(async () => { await transport?.close(); await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
     const fetchImpl = async (url, init) => {
+      const isSummary = String(url).startsWith(base.baseURL);
+      assert.equal(init.protocol, (isSummary ? registry.helper.http1Only : source === "responses") ? "http1.1" : undefined);
+      assert.deepEqual(init.tls, isSummary ? { rejectUnauthorized: false } : undefined);
       const body = JSON.parse(init.body), headers = new Headers(init.headers);
       if (String(url).startsWith(base.baseURL)) {
         await delay(10);
@@ -61,7 +65,7 @@ for (const source of ["responses", "chat", "anthropic"]) for (const target of ["
     };
     const start = async () => {
       const settings = providerSettings({ baseURL: "https://source.example/v1", protocol: source, maxMessages: 6,
-        maxRequests: 2, timeoutMs: 0, responses: { timeoutMs: 0, maxInputChars: 0 }, enablePack: false,
+        maxRequests: 2, timeoutMs: 0, http1Only: source === "responses", responses: { timeoutMs: 0, maxInputChars: 0 }, enablePack: false,
         summary: { provider: "helper", timeoutMs: 0, maxTokens: 0, maxInputChars: 0, ...(prompt === undefined ? {} : { prompt }) } }, "source");
       transport = await createSessionTransport(settings.transportOptions, { stateDir: root, summaryProviders: registry, fetchImpl });
       return settings.transportOptions.providers.source.stateful.url;

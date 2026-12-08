@@ -15,8 +15,9 @@ for (const protocol of ["responses", "chat", "anthropic"]) {
     const url = `https://upstream.example/v1/${endpoint}`;
     let payload, contentType, status;
     const transport = await createSessionTransport({ providers: { probe: {
-      protocol, maxMessages: 80, stateful: { enabled: true, url },
-    } } }, { stateDir: root, fetchImpl: async () => {
+      protocol, http1Only: true, maxMessages: 80, stateful: { enabled: true, url },
+    } } }, { stateDir: root, fetchImpl: async (_url, init) => {
+      assert.equal(init.protocol, "http1.1");
       const bytes = new TextEncoder().encode(payload);
       return new Response(new ReadableStream({ start(sink) {
         sink.enqueue(bytes.subarray(0, 17)); sink.enqueue(bytes.subarray(17)); sink.close();

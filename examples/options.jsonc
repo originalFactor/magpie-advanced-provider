@@ -10,10 +10,12 @@
     "responses-main": {
       "enabled": true, // 可省略，默认启用；false 只停止注册，不删除账号或历史。
       "name": "Responses 上游 · 自动压缩", // 可省略，默认使用供应商 ID。
+      "icon": "", // 可选：供应商图标 URL 或路径；省略时自动从 baseURL/favicon.ico 推断并缓存，失败则不设置。
       "protocol": "responses", // 可省略，默认 responses；另支持 chat、anthropic。
       "baseURL": "https://your-upstream.example/v1", // API 根地址，不带 /responses。
+      "http1Only": false, // true 强制本供应商的上游请求使用 HTTP/1.1；false / 省略沿用运行时默认。
+      "rejectUnauthorized": true, // false 跳过 HTTPS 证书校验；默认 true 验证证书；仅用于自签名证书的开发环境。
       "key": "replace-with-provider-key", // 启用的供应商必须填写非空密钥。
-      // "apiKey": "replace-with-provider-key", // key 的别名，选一个即可；同时填须相同。
 
       // models 可用下面的对象格式设置客户端别名，也可写成 ["实际模型 ID"]。
       // 删去整个 models 字段，会用本供应商的密钥和 headers 请求 GET /models。
@@ -83,6 +85,16 @@
       // 详见 README 的宿主限制；仅打开此项不代表端到端搜索已经可用。
       "enableAlphaSearch": false,
 
+      // 可选的通用搜索支持，默认 false，支持 Responses 和 Anthropic Messages。
+      // Responses：与 enableAlphaSearch 效果相同，启用 /alpha/search 路由。
+      // Anthropic：声明搜索能力，注册 searches: true；实际搜索通过工具调用实现。
+      "enableSearch": false,
+
+      // 可选的 WebSocket 传输支持，默认 false，仅支持 Responses。
+      // true 时向 Magpie 注册 webSocket: true，声明本供应商支持 WebSocket 传输。
+      // 实际传输协议由 Magpie 客户端和上游协商；启用此项不影响现有的 HTTP/SSE 传输。
+      "enableWebSocket": false,
+
       "timeoutMs": 120000, // 可省略；单事件静默超时：首个上游事件及流式事件之间的最长等待，单位 ms；0 为不限。
       // 持久状态包括对话内容、摘要和加密上下文，请为每个供应商使用独立目录。
       // 省略时使用 XDG_STATE_HOME 或用户默认状态目录下的 magpie-autocompact/<ID>。
@@ -138,6 +150,7 @@
       "models": { "small": { "id": "your-summary-model-id" } },
       "timeoutMs": 30000
       // 摘要请求直接使用此处的地址、协议、密钥和模型/供应商 headers。
+      // 如需强制摘要请求使用 HTTP/1.1，在此供应商配置 http1Only: true；不继承源供应商此项。
       // 不携带源供应商的认证、session 或缓存标识，也不递归压缩或累计请求数。
     },
 
@@ -151,7 +164,7 @@
       "maxMessages": 40,
       "maxRequests": 0,
       "enablePack": false // 仅尝试 summary；失败即返回 422。
-      // 不可设置 enableAlphaSearch: true；该选项仅支持 Responses。
+      // 不可设置 enableAlphaSearch、enableSearch 或 enableWebSocket；这些选项不支持 Chat Completions 协议。
     },
 
     "anthropic-example": {
@@ -164,7 +177,8 @@
       // "headers": { "anthropic-version": "2023-06-01" },
       "models": ["your-anthropic-model-id"],
       "maxMessages": 80,
-      "enablePack": true
+      "enablePack": true,
+      "enableSearch": false // 可选：启用后向 Magpie 注册搜索能力；实际搜索通过工具调用实现。
     },
 
     "passthrough-example": {

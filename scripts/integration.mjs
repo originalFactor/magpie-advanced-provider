@@ -203,10 +203,10 @@ async function request(path, body, headers = {}, expectedStatus = 200) {
 
 async function configure(overrides = {}) {
   await command(["plugin", "options", "magpie-autocompact", JSON.stringify({ providers: { session: {
-    key: "local-session-key", baseURL: `${upstreamURL}/v1`, models: ["test"], stateDir: join(sandbox, "session-state"),
+    key: "local-session-key", baseURL: `${upstreamURL}/v1`, models: ["test"], stateDir: join(sandbox, "session-state"), http1Only: true,
     maxMessages: 4, enablePack: true, headers: { "session-id": "codex-integration-client", "thread-id": "codex-integration-client" }, ...overrides,
   }, ...(overrides.summary?.provider === "summary-helper" ? { "summary-helper": {
-    protocol: "chat", baseURL: `${upstreamURL}/summary-api/v1`, key: "local-summary-key", models: { small: { id: "small-actual" } },
+    protocol: "chat", baseURL: `${upstreamURL}/summary-api/v1`, key: "local-summary-key", models: { small: { id: "small-actual" } }, http1Only: true,
   } } : {}) } })]);
 }
 

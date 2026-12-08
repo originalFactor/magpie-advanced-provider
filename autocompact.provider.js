@@ -1,4 +1,4 @@
-import { providerSlot } from "./lib/provider-plugin.js";
+import { providerSlot, clearFaviconCache } from "./lib/provider-plugin.js";
 
 // Use function exports: default {server} makes Magpie ignore all other exports.
 // Each distinct exported function registers one native Magpie Provider.
@@ -69,3 +69,6 @@ export const Provider61 = (input, options) => providerSlot(60, input, options);
 export const Provider62 = (input, options) => providerSlot(61, input, options);
 export const Provider63 = (input, options) => providerSlot(62, input, options);
 export const Provider64 = (input, options) => providerSlot(63, input, options);
+
+// Export for testing
+export { clearFaviconCache };
