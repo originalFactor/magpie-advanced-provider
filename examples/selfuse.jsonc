@@ -24,15 +24,10 @@
     }
   },
   "providers": {
-    "omni": {
-      "baseURL": "https://sub.omniai.cc/v1",
-      "key": "sk-00558fc4ea490c5a251e2ebe327a7b4cdcc8d49f882682b5bc6f874884d03ea3",
-      "name": "OmniAI"
+    "example": {
+      "baseURL": "https://api.example.com/v1",
+      "key": "sk-example",
+      "name": "Example Provider"
     },
-    "xc": {
-      "baseURL": "https://api.xingchiapi.com/v1",
-      "key": "sk-fddd9750301e2332cdaff614ff36462655aa2b927bf2f62d69e3855302aab1a9",
-      "name": "星驰"
-    }
   }
 }
