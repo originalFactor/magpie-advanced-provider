@@ -25,6 +25,7 @@ test("Pi metadata follows supported thinking levels and preserves upstream model
   assert.equal(models["openai/reasoner"].name, "Reasoner");
   assert.deepEqual(models.unknown, { name: "unknown", tool_call: true });
   assert.equal(enrichModels(modelMap(["reasoner"]), { baseURL: "https://relay.example/v1" }, catalog).reasoner.name, "Resold");
+  assert.equal(enrichModels(modelMap(["reasoner"]), { baseURL: ["https://custom.example/v1", "https://relay.example/v1"] }, catalog).reasoner.name, "Resold");
   assert.equal(enrichModels(modelMap(["reasoner"]), { id: "reseller" }, catalog).reasoner.name, "Resold");
 });
 

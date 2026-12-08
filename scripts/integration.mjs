@@ -35,6 +35,7 @@ const storedResponses = new Map(), storedConversations = new Map([["conv_integra
 let responseNumber = 0;
 const upstream = createServer(async (req, res) => {
   let raw = ""; for await (const chunk of req) raw += chunk;
+  if (req.method === "HEAD") { res.writeHead(404).end(); return; }
   if (req.method === "GET") {
     res.setHeader("content-type", "application/json");
     const path = new URL(req.url, "http://localhost").pathname;
@@ -144,6 +145,41 @@ const upstream = createServer(async (req, res) => {
 });
 upstream.listen(0, "127.0.0.1"); await once(upstream, "listening");
 const upstreamURL = `http://127.0.0.1:${upstream.address().port}`;
+const fallbackAttempts = [];
+let fallbackSuccess = "b:local-fallback-key-2";
+const fallbackUpstreams = [];
+for (const base of ["a", "b"]) {
+  const server = createServer(async (req, res) => {
+    let raw = ""; for await (const chunk of req) raw += chunk;
+    // Favicon probes are not model requests and must not affect routing checks.
+    if (req.method === "HEAD") { res.writeHead(404).end(); return; }
+    const key = req.headers.authorization?.replace(/^Bearer /, "");
+    const pair = `${base}:${key}`;
+    fallbackAttempts.push({ pair, method: req.method, path: req.url });
+    res.setHeader("content-type", "application/json");
+    if (pair !== fallbackSuccess) {
+      const status = key === "local-fallback-key-1" ? (base === "a" ? 401 : 403) : 503;
+      res.writeHead(status).end(JSON.stringify({ error: { message: "Local fallback candidate unavailable" } })); return;
+    }
+    if (req.method === "GET" && req.url === "/v1/models") {
+      res.end(JSON.stringify({ object: "list", data: [{ id: "test", object: "model" }] })); return;
+    }
+    if (req.method !== "POST" || req.url !== "/v1/responses") { res.writeHead(404).end("{}"); return; }
+    const body = JSON.parse(raw);
+    const reply = { id: `resp_fallback_${++responseNumber}`, object: "response", status: "completed", model: "test",
+      output: [{ type: "message", id: `msg_fallback_${responseNumber}`, role: "assistant", status: "completed", content: [{ type: "output_text", text: "fallback reply", annotations: [] }] }],
+      usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 } };
+    if (body.stream) {
+      res.setHeader("content-type", "text/event-stream");
+      res.write(`event: response.created\ndata: ${JSON.stringify({ type: "response.created", response: { ...reply, status: "in_progress", output: [] } })}\n\n`);
+      res.write(`event: response.output_text.delta\ndata: ${JSON.stringify({ type: "response.output_text.delta", item_id: reply.output[0].id, output_index: 0, content_index: 0, delta: "fallback reply" })}\n\n`);
+      res.end(`event: response.completed\ndata: ${JSON.stringify({ type: "response.completed", response: reply })}\n\n`);
+    } else res.end(JSON.stringify(reply));
+  });
+  server.listen(0, "127.0.0.1"); await once(server, "listening");
+  fallbackUpstreams.push(server);
+}
+const fallbackURLs = fallbackUpstreams.map((server) => `http://127.0.0.1:${server.address().port}/v1`);
 const portProbe = createServer(); portProbe.listen(0, "127.0.0.1"); await once(portProbe, "listening");
 const addr = `127.0.0.1:${portProbe.address().port}`; await new Promise((r) => portProbe.close(r));
 // The Windows .com launcher starts a separate .exe. Killing that launcher
@@ -152,6 +188,7 @@ const magpie = process.env.MAGPIE_BIN ?? (process.platform === "win32"
   ? join(process.env.LOCALAPPDATA ?? join(homedir(), "AppData", "Local"), "Programs", "magpie", "magpie.exe") : "magpie");
 const env = { ...process.env, ...(process.platform === "win32" ? { MAGPIE_COM: "1" } : {}), HOME: sandbox, XDG_CONFIG_HOME: join(sandbox, ".config"), XDG_CACHE_HOME: join(sandbox, ".cache"), XDG_STATE_HOME: join(sandbox, ".state"), XDG_DATA_HOME: join(sandbox, ".local/share"), MAGPIE_ADDR: addr, MAGPIE_NO_ACCOUNTS: "0" };
 
+let expectedProviders = [];
 function command(args, input = "") {
   return new Promise((resolveCommand, reject) => {
     const child = spawn(magpie, args, { env, stdio: ["pipe", "pipe", "pipe"] });
@@ -166,7 +203,11 @@ function command(args, input = "") {
       // Plugin hosts may inherit a CLI pipe after the CLI itself exits. Keep
       // collecting output without letting those inherited handles pin Node.
       child.stdout.unref?.(); child.stderr.unref?.();
-      if (code === 0) resolveCommand(out); else reject(new Error(`magpie ${args.slice(0, 2).join(" ")} failed: ${errors}${out}`));
+      if (code === 0) {
+        if (args[0] === "plugin" && args[1] === "options") expectedProviders = Object.entries(JSON.parse(args[3]).providers ?? {})
+          .filter(([, config]) => config.enabled !== false).map(([id]) => id);
+        resolveCommand(out);
+      } else reject(new Error(`magpie ${args.slice(0, 2).join(" ")} failed: ${errors}${out}`));
     });
   });
 }
@@ -184,7 +225,14 @@ async function startGateway() {
   let ready = false;
   for (let i = 0; i < 100; i++) {
     if (gateway.exitCode !== null) throw new Error(`gateway exited: ${logs}`);
-    try { const res = await fetch(`http://${addr}/v1/models`, { headers: { authorization: "Bearer magpie" }, signal: AbortSignal.timeout(500) }); if (res.ok) { ready = true; break; } } catch {}
+    try {
+      const res = await fetch(`http://${addr}/v1/models`, { headers: { authorization: "Bearer magpie" }, signal: AbortSignal.timeout(500) });
+      // The built-in provider can be ready before the asynchronous plugin host.
+      if (res.ok) {
+        const models = (await res.json()).data ?? [];
+        if (expectedProviders.every((id) => models.some((model) => model.id.startsWith(id + "/")))) { ready = true; break; }
+      }
+    } catch {}
     await new Promise((r) => setTimeout(r, 100));
   }
   assert.ok(ready, logs);
@@ -210,11 +258,7 @@ async function configure(overrides = {}) {
   } } : {}) } })]);
 }
 
-try {
-  await command(["plugin", "add", resolve(".")]);
-  const fresh = JSON.parse(await command(["plugin", "list", "--json"]));
-  assert.deepEqual(fresh.loaded.find((p) => p.spec === resolve(".")).provides ?? [], []);
-  await command(["provider", "add", "Plain", "id=plain", `url=${upstreamURL}/v1`, "key=local-plain-key", "models=test", "list=off"]);
+async function testSessions() {
   await configure();
   // The package registers only its Provider; no gateway request hooks or
   // JavaScript middleware should be loaded alongside it.
@@ -223,7 +267,7 @@ try {
   assert.equal(Object.keys(installed.middleware ?? {}).length, 0);
   await startGateway();
   const native = JSON.parse(await request("responses", { model: "session/test", input: messages, stream: false, instructions: "keep system" }));
-  assert.equal(native.output[0].content[0].text, "native reply");
+  assert.equal(native.output.flatMap((item) => item.content ?? []).map((part) => part.text ?? "").join(""), "native reply");
   assert.equal(compactCalls, 1, logs);
   assert.equal(upstreamRequests.at(-1).input[0].type, "compaction");
   assert.ok(upstreamRequests.at(-1).input.length <= 4);
@@ -315,7 +359,7 @@ try {
   const third = JSON.parse(await request("responses", { model: "session/test", input: "third", previous_response_id: second.id, stream: false }));
   // Magpie expands known response IDs before invoking Provider plugins.
   // The client continues by ID; the Provider receives and compacts history.
-  assert.equal(third.output[0].content[0].text, "native reply");
+  assert.equal(third.output.flatMap((item) => item.content ?? []).map((part) => part.text ?? "").join(""), "native reply");
   assert.equal(compactCalls, beforeSession + 1);
   assert.equal(compactCredentials.at(-1), "Bearer local-session-key");
   assert.equal(upstreamRequests.at(-1).previous_response_id, undefined);
@@ -335,7 +379,7 @@ try {
   await stopGateway();
   await startGateway();
   const resumed = JSON.parse(await request("responses", { model: "session/test", previous_response_id: third.id, input: "after gateway restart", stream: false }));
-  assert.equal(resumed.output[0].content[0].text, "native reply");
+  assert.equal(resumed.output.flatMap((item) => item.content ?? []).map((part) => part.text ?? "").join(""), "native reply");
   const resumedConversation = JSON.parse(await request("responses", { model: "session/test", conversation: "conv_integration", input: "after restart", stream: false }));
   assert.equal(resumedConversation.conversation.id, "conv_integration");
 
@@ -344,7 +388,7 @@ try {
   rejectTrigger = rejectCompact = true;
   await startGateway();
   const summarized = JSON.parse(await request("responses", { model: "session/test", input: messages, stream: false }));
-  assert.equal(summarized.output[0].content[0].text, "native reply");
+  assert.equal(summarized.output.flatMap((item) => item.content ?? []).map((part) => part.text ?? "").join(""), "native reply");
   assert.ok(upstreamRequests.at(-1).input.length <= 6);
   assert.match(JSON.stringify(upstreamRequests.at(-1).input), /Summary from internal model/);
   assert.equal(summaryCalls, 1);
@@ -476,6 +520,75 @@ try {
   assert.equal(upstreamCredentials.at(-1), "Bearer rotated-key-a");
   await request("responses", { model: "compact_b/test", input: "other key unchanged", stream: false });
   assert.equal(upstreamCredentials.at(-1), "Bearer configured-key-b");
+}
+
+async function testFallback() {
+  // Same-provider fallback runs inside the real Bun host, not Magpie's
+  // cross-provider retries. Exhaust every URL for a key before moving that key.
+  await stopGateway();
+  const fallbackConfig = { baseURL: fallbackURLs, key: ["local-fallback-key-1", "local-fallback-key-2"],
+    models: { test: { name: "Local fallback model" } }, http1Only: true, icon: `${upstreamURL}/favicon.ico` };
+  const initialPairs = ["a:local-fallback-key-1", "b:local-fallback-key-1", "a:local-fallback-key-2", "b:local-fallback-key-2"];
+  const assertFallbackAttempts = (start, pairs, method = "POST", path = "/v1/responses") => {
+    assert.deepEqual(fallbackAttempts.slice(start), pairs.map((pair) => ({ pair, method, path })));
+  };
+  await command(["plugin", "options", "magpie-autocompact", JSON.stringify({ providers: { fallback: fallbackConfig } })]);
+  let fallbackStart = fallbackAttempts.length;
+  await startGateway();
+  assertFallbackAttempts(fallbackStart, []);
+  const fallbackReply = JSON.parse(await request("responses", { model: "fallback/test", input: "try every URL before rotating key", store: false, stream: false }));
+  assert.equal(fallbackReply.output.flatMap((item) => item.content ?? []).map((part) => part.text ?? "").join(""), "fallback reply");
+  assertFallbackAttempts(fallbackStart, initialPairs);
+  fallbackStart = fallbackAttempts.length;
+  const fallbackStream = await request("responses", { model: "fallback/test", input: "retain successful URL and key", store: false, stream: true });
+  assert.match(fallbackStream, /fallback reply/); assert.match(fallbackStream, /response.completed/);
+  assertFallbackAttempts(fallbackStart, [initialPairs[3]]);
+  const fallbackAuth = JSON.parse(await readFile(join(sandbox, ".config/magpie/plugin-auth.json"), "utf8"));
+  assert.ok(Object.values(fallbackAuth).some((account) => account.key === "local-fallback-key-1"), "Host credentials remain the first configured key, independent of routing");
+  assert.ok(!Object.values(fallbackAuth).some((account) => account.key === "local-fallback-key-2"), "Successful fallback keys must not replace host credentials");
+  // A process restart must restore configuration order, not persist queue state.
+  await stopGateway();
+  fallbackStart = fallbackAttempts.length;
+  await startGateway();
+  await request("responses", { model: "fallback/test", input: "fallback state resets on host reload", store: false, stream: false });
+  assertFallbackAttempts(fallbackStart, initialPairs);
+  // The retained pair can fail later: start with it, rotate its base first,
+  // then exhaust the other key using the updated URL order.
+  fallbackSuccess = initialPairs[0];
+  fallbackStart = fallbackAttempts.length;
+  await request("responses", { model: "fallback/test", input: "recover from a previously successful pair", store: false, stream: false });
+  assertFallbackAttempts(fallbackStart, [initialPairs[3], initialPairs[2], initialPairs[1], initialPairs[0]]);
+  fallbackStart = fallbackAttempts.length;
+  await request("responses", { model: "fallback/test", input: "retain newly successful pair", store: false, stream: false });
+  assertFallbackAttempts(fallbackStart, [initialPairs[0]]);
+
+  // Omitted models exercises startup discovery with the apiKey alias. Its
+  // winning pair must also be the first inference attempt in that same host.
+  await stopGateway();
+  fallbackSuccess = initialPairs[3];
+  const { key: fallbackKeys, models: fallbackModels, ...discoveryConfig } = fallbackConfig;
+  await command(["plugin", "options", "magpie-autocompact", JSON.stringify({ providers: { fallback_discovery: { ...discoveryConfig, apiKey: fallbackKeys } } })]);
+  // The options CLI may launch its own plugin host; only observe the serving
+  // process below, since each process deliberately starts with fresh queues.
+  fallbackStart = fallbackAttempts.length;
+  await startGateway();
+  assertFallbackAttempts(fallbackStart, initialPairs, "GET", "/v1/models");
+  fallbackStart = fallbackAttempts.length;
+  const discoveredReply = await request("responses", { model: "fallback_discovery/test", input: "discovery and inference share routing state", store: false, stream: false });
+  assert.match(discoveredReply, /fallback reply/);
+  assertFallbackAttempts(fallbackStart, [initialPairs[3]]);
+  console.log("PASS: same-provider 2 URLs x 2 keys: URL-before-key attempt order, JSON/SSE, sticky successful pairs, recovery, host reload reset, and discovery-to-inference routing state.");
+  await stopGateway();
+}
+
+try {
+  await command(["plugin", "add", resolve(".")]);
+  const fresh = JSON.parse(await command(["plugin", "list", "--json"]));
+  assert.deepEqual(fresh.loaded.find((p) => p.spec === resolve(".")).provides ?? [], []);
+  await command(["provider", "add", "Plain", "id=plain", `url=${upstreamURL}/v1`, "key=local-plain-key", "models=test", "list=off"]);
+  await testFallback();
+  if (!process.argv.includes("--fallback-only")) await testSessions();
+
   // Empty configuration removes all registrations without reviving the old
   // form/account metadata path. Previously saved credentials are retained.
   await stopGateway();
@@ -483,7 +596,8 @@ try {
   const empty = JSON.parse(await command(["plugin", "list", "--json"]));
   assert.deepEqual(empty.loaded.find((p) => p.spec === resolve(".")).provides ?? [], []);
   const retainedCredentials = JSON.parse(await readFile(join(sandbox, ".config/magpie/plugin-auth.json"), "utf8"));
-  assert.ok(Object.values(retainedCredentials).some((a) => a.key === "rotated-key-a"));
+  assert.ok(Object.values(retainedCredentials).some((a) => a.key === "local-fallback-key-1"));
+  if (!process.argv.includes("--fallback-only")) assert.ok(Object.values(retainedCredentials).some((a) => a.key === "rotated-key-a"));
   await startGateway();
   const remaining = await fetch(`http://${addr}/v1/models`, { headers: { authorization: "Bearer magpie" }, signal: AbortSignal.timeout(5000) });
   assert.equal(remaining.status, 200);
@@ -492,12 +606,14 @@ try {
   // Magpie retains historical model listings independently of plugin hooks;
   // the empty `provides` above verifies this plugin no longer registers any.
   assert.doesNotMatch(logs, /SyntaxError|ReferenceError/i);
-  console.log("PASS: real Magpie Provider + Bun: Responses, Chat Completions and Anthropic Messages upstreams via providers-only configuration without login, isolated credentials, summary/pack, disabled native compression for message upstreams, trigger > compact > summary > optional pack, stable IDs on compaction, independent request-count rotation, no-threshold passthrough, exhausted-policy errors without host retries, tool calls, previous_response_id, conversations, JSON/SSE, and restart.");
+  if (!process.argv.includes("--fallback-only")) console.log("PASS: real Magpie Provider + Bun: Responses, Chat Completions and Anthropic Messages upstreams via providers-only configuration without login, isolated credentials, summary/pack, disabled native compression for message upstreams, trigger > compact > summary > optional pack, stable IDs on compaction, independent request-count rotation, no-threshold passthrough, exhausted-policy errors without host retries, tool calls, previous_response_id, conversations, JSON/SSE, and restart.");
 } catch (error) { console.error(logs); console.error(error); throw error; }
 finally {
   await stopGateway();
-  upstream.closeAllConnections();
-  await new Promise((r) => upstream.close(r));
+  for (const server of [upstream, ...fallbackUpstreams]) {
+    server.closeAllConnections();
+    await new Promise((r) => server.close(r));
+  }
   if (process.env.KEEP_INTEGRATION_SANDBOX) console.error("sandbox:", sandbox);
   // Windows can retain the exiting plugin host's directory handles briefly.
   else await rm(sandbox, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
