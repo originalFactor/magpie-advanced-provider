@@ -108,8 +108,22 @@ details textarea { margin-top: 8px; }
 }
 
 .model-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.model-toolbar.add input { flex: 1; min-width: 200px; width: auto; }
-.model-toolbar .grow { flex: 1; min-width: 200px; }
+.model-toolbar.add input { flex: 1 1 180px; min-width: 0; width: auto; }
+.model-toolbar .grow { flex: 1; min-width: 0; }
+
+@media (max-width: 420px) {
+  .top-actions { flex-wrap: wrap; width: 100%; }
+  .top-actions output { order: 3; flex-basis: 100%; }
+  .top-actions button { flex: 1; }
+  .card { padding: 14px; }
+  .grid { grid-template-columns: minmax(0, 1fr); }
+  .row:not(.checks) { flex-wrap: wrap; }
+  .row:not(.checks) > input,
+  .row:not(.checks) > .inline { flex: 1 1 160px; min-width: 0; width: auto; }
+  .row:not(.checks) > button { flex: 0 0 auto; }
+  .model-toolbar.add { align-items: stretch; }
+  .model-toolbar.add input { flex-basis: 100%; }
+}
 .model-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px 12px; }
 .model-grid.wide-chips { grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
 .model-actions { justify-content: flex-end; }
