@@ -358,14 +358,12 @@
   }
 
   // ---------- pi catalog ----------
-  // 点击按钮时才请求公开目录；请求不携带任何配置、密钥或请求头。
-  let catalogPromise;
-  function loadCatalog() {
-    catalogPromise ??= fetch(L.CATALOG_URL, { redirect: "error", signal: AbortSignal.timeout(15000) })
-      .then((response) => { if (!response.ok) throw new Error(`HTTP ${response.status}`); return response.json(); })
-      .then((catalog) => { if (!isObj(catalog)) throw new Error("目录格式无效"); return catalog; })
-      .catch((error) => { catalogPromise = undefined; throw error; });
-    return catalogPromise;
+  // 页面运行在 connect-src 'none' 的沙箱里不能联网，所以读取随包发布的离线快照 catalog.js
+  // （由 scripts/update-catalog.mjs 从公开目录生成）。保持 async，调用处无需改动。
+  async function loadCatalog() {
+    const snapshot = globalThis.PiCatalog;
+    if (!isObj(snapshot?.data)) throw new Error("离线快照缺失，请运行 node scripts/update-catalog.mjs");
+    return snapshot.data;
   }
   const catalogIds = (catalog) => [...new Set(Object.values(catalog).flatMap((models) => (isObj(models) ? Object.keys(models) : [])))].sort();
   const MODALITIES = { input: ["text", "image", "audio", "video", "pdf"], output: ["text", "image", "audio", "video"] };
@@ -409,7 +407,7 @@
             });
           } }, "补全全部"),
           h("label", { class: "check" }, h("input", { type: "checkbox", checked: settings.overwrite, onchange: (e) => { settings.overwrite = e.target.checked; } }), "覆盖已有值"),
-          h("span", { class: "hint grow" }, "默认只补空白字段，数据来自 pi catalog。")),
+          h("span", { class: "hint grow" }, `默认只补空白字段，数据为 pi catalog ${globalThis.PiCatalog?.generatedAt ?? ""} 快照。`)),
         ...Object.entries(models()).map(([alias, model]) => modelCard(alias, model)),
         h("div", { class: "model-toolbar add" },
           h("button", { type: "button", class: "ghost", onclick() {

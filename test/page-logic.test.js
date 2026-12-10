@@ -212,6 +212,27 @@ test("手动模型字段类型校验", () => {
   assert.equal(bad({ id: "" }).length, 1);
 });
 
+test("离线快照：结构有效，并与完整目录的补全结果一致", async () => {
+  const code = readFileSync(new URL("../page/catalog.js", import.meta.url), "utf8");
+  const sandbox = {}; new Function("globalThis", code)(sandbox);
+  const snap = sandbox.PiCatalog;
+  assert.match(snap.generatedAt, /^\d{4}-\d{2}-\d{2}$/);
+  assert.ok(Object.keys(snap.data).length > 10);
+  // 快照只保留补全用到的字段：对同一模型，用快照与用完整条目得到的元数据必须相同。
+  const full = { ...catalog.openai["gpt-5"], id: "gpt-5" };
+  const slim = snap.data.openai?.["gpt-5"];
+  assert.ok(slim, "快照应包含 openai/gpt-5");
+  const fromSlim = L.catalogMetadata(L.findCatalogModel(snap.data, "gpt-5", { baseURL: "https://api.openai.com/v1" }), "gpt-5");
+  assert.equal(fromSlim.name, "GPT-5");
+  assert.equal(fromSlim.reasoning, true);
+  assert.ok(fromSlim.limit.context > 0 && fromSlim.limit.output > 0);
+  assert.ok(Object.keys(fromSlim.variants).length > 0);
+  assert.equal(L.catalogMetadata(full, "gpt-5").cost.input, L.catalogMetadata(L.findCatalogModel({ openai: { "gpt-5": { ...full, ...slim } } }, "gpt-5", {}), "gpt-5").cost.input);
+  assert.equal(L.findCatalogModel(snap.data, "gpt-5", { baseURL: "https://api.openai.com/v1" }).provider, "openai", "页面用 provider 显示补全来源");
+  for (const [provider, models] of Object.entries(snap.data)) for (const m of Object.values(models)) assert.equal(m.provider, provider);
+  for (const models of Object.values(snap.data)) for (const m of Object.values(models)) assert.ok(!("type" in m) && !("api" in m) && !("inputLimits" in m), "快照不应保留无关字段");
+});
+
 test("页面使用的 catalog 地址与服务端一致", () => {
   const source = readFileSync(new URL("../lib/model-metadata.js", import.meta.url), "utf8");
   assert.ok(source.includes(`CATALOG_URL = "${L.CATALOG_URL}"`));

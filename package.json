@@ -18,7 +18,8 @@
   ],
   "scripts": {
     "test": "node --test test/*.test.js",
-    "test:integration": "node scripts/integration.mjs"
+    "test:integration": "node scripts/integration.mjs",
+    "update:catalog": "node scripts/update-catalog.mjs"
   },
   "engines": {
     "node": ">=22.13"
