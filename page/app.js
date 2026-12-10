@@ -564,6 +564,7 @@
       { type: "int", path: ["responses", "maxInputChars"], label: "历史前缀字符上限", min: 0, def: 2000000, hint: "0 为不限。" },
     ] });
     out.push({ title: "能力", fields: [
+      B(["balance"], "余额显示", "在首个地址汇总去重密钥池；部分失败时标记为部分余额，不影响推理或路由。同钱包多密钥可能重复计数，单位由上游决定，不保证美元。", { def: true }),
       B(["enableSearch"], "通用搜索", "向 Magpie 注册搜索能力，支持 responses 和 anthropic。", { def: false, disabled: protocol === "chat" }),
       B(["enableAlphaSearch"], "Alpha 搜索", "仅 responses；宿主可能不转发，详见 README。", { def: false, disabled: responsesOnly() }),
       B(["enableWebSocket"], "WebSocket 传输", "仅 responses；声明支持 WebSocket 传输。", { def: false, disabled: responsesOnly() }),

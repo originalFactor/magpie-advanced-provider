@@ -16,7 +16,7 @@ before(() => {
     const urlStr = String(url);
     if (urlStr === "https://pi.dev/api/models") return Response.json({});
     // Default: reject favicon requests for test domains to avoid real network calls
-    if (urlStr.endsWith("/favicon.ico") && urlStr.includes(".example")) return new Response(null, { status: 404 });
+    if (init?.credentials === "omit" && urlStr.includes(".example")) return new Response(null, { status: 404 });
     return networkFetch(url, init);
   };
 });
@@ -152,7 +152,7 @@ test("icon, enableWebSocket and enableSearch register provider capabilities", as
   }
 });
 
-test("icon auto-discovers from baseURL/favicon.ico and caches result", async (t) => {
+test("icon auto-discovers from the site root and caches the image result", async (t) => {
   clearFaviconCache(); // Clear cache before test
   const original = globalThis.fetch; 
   let fetchCount = 0;
@@ -161,10 +161,11 @@ test("icon auto-discovers from baseURL/favicon.ico and caches result", async (t)
     const urlStr = String(url);
     if (urlStr === "https://a.example/favicon.ico") {
       fetchCount++;
-      return new Response(null, { status: 200 });
+      assert.equal(init.method, undefined, "GET works even when the site rejects HEAD");
+      return new Response(null, { status: 200, headers: { "content-type": "image/x-icon" } });
     }
     if (urlStr === "https://pi.dev/api/models") return Response.json({});
-    if (urlStr.endsWith("/favicon.ico") && urlStr.includes(".example")) return new Response(null, { status: 404 });
+    if (init?.credentials === "omit" && urlStr.includes(".example")) return new Response(null, { status: 404 });
     return original(url, init);
   };
   // First registration discovers and caches
@@ -179,6 +180,88 @@ test("icon auto-discovers from baseURL/favicon.ico and caches result", async (t)
   assert.equal(fetchCount, 1); // No additional fetch
 });
 
+test("icon discovery rejects SPA fallback HTML and follows the homepage SVG declaration", async (t) => {
+  clearFaviconCache();
+  const original = globalThis.fetch, requests = [];
+  t.after(() => { globalThis.fetch = original; });
+  globalThis.fetch = async (url, init) => {
+    url = String(url); requests.push({ url, init });
+    if (url === "https://site.example/favicon.ico") return new Response("<!doctype html><html>SPA fallback</html>", { headers: { "content-type": "text/html" } });
+    if (url === "https://site.example/") return new Response('<html><head><link rel="icon" type="image/svg+xml" href="/logo.svg" /></head></html>', { headers: { "content-type": "text/html; charset=utf-8" } });
+    if (url === "https://site.example/logo.svg") return new Response("<svg/>", { headers: { "content-type": "image/svg+xml" } });
+    throw new Error(`Unexpected URL ${url}`);
+  };
+  const options = { providers: { test: { baseURL: "https://site.example/v1", key: "private-key", headers: { "x-private": "secret" }, models: { test: {} } } } };
+  const hooks = await plugin.server(client, options), cfg = {};
+  await hooks.config(cfg);
+  assert.equal(cfg.provider.test.icon, "https://site.example/logo.svg");
+  assert.deepEqual(requests.map(({ url }) => url), ["https://site.example/favicon.ico", "https://site.example/", "https://site.example/logo.svg"]);
+  for (const { init } of requests) { assert.equal(init.headers, undefined); assert.equal(init.credentials, "omit"); }
+  // Different API paths on the same origin can use the successful public-site cache.
+  const second = await plugin.server(client, { providers: { test: { ...options.providers.test, baseURL: "https://site.example/api/v2" } } });
+  const cfg2 = {}; await second.config(cfg2);
+  assert.equal(cfg2.provider.test.icon, cfg.provider.test.icon); assert.equal(requests.length, 3);
+});
+
+test("homepage icons resolve relative URLs, base tags, CDN URLs and HTML entities", async (t) => {
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  for (const [html, expected] of [
+    ["<LINK HREF='logo.svg' REL='shortcut ICON'>", "https://site.example/logo.svg"],
+    ['<base href="/assets/"><link href="icon.png?v=1&amp;size=32" rel="apple-touch-icon">', "https://site.example/assets/icon.png?v=1&size=32"],
+    ['<link rel=icon href=https://cdn.example/site.png>', "https://cdn.example/site.png"],
+  ]) {
+    clearFaviconCache();
+    const urls = [];
+    globalThis.fetch = async (url, init) => {
+      url = String(url); urls.push(url);
+      assert.equal(init.headers, undefined);
+      if (url.endsWith("/favicon.ico")) return new Response(null, { status: 405 });
+      if (url === "https://site.example/") return new Response(html, { headers: { "content-type": "text/html" } });
+      if (url === expected) return new Response("image", { headers: { "content-type": "image/png" } });
+      throw new Error(`Unexpected URL ${url}`);
+    };
+    const hooks = await plugin.server(client, { providers: { test: { baseURL: "https://site.example/v1", key: "key", models: { test: {} } } } });
+    const cfg = {}; await hooks.config(cfg);
+    assert.equal(cfg.provider.test.icon, expected); assert.equal(urls.at(-1), expected);
+  }
+});
+
+test("icon discovery skips unsafe or non-image links and respects transport settings without sharing insecure cache", async (t) => {
+  clearFaviconCache();
+  const original = globalThis.fetch, requests = [];
+  t.after(() => { globalThis.fetch = original; });
+  const html = '<link rel="icon" href="javascript:alert(1)"><link rel="icon" href="https://user:pass@site.example/private.svg"><link rel="icon" href="/fake.svg"><link rel="icon" href="//cdn.example/real.svg">';
+  globalThis.fetch = async (url, init) => {
+    url = String(url); requests.push({ url, init });
+    if (url.endsWith("/favicon.ico")) return new Response(null, { status: 404 });
+    if (url === "https://site.example/") return new Response(html, { headers: { "content-type": "text/html" } });
+    if (url === "https://site.example/fake.svg") return new Response("not an image", { headers: { "content-type": "text/html" } });
+    if (url === "https://cdn.example/real.svg") return new Response("<svg/>", { headers: { "content-type": "image/svg+xml" } });
+    throw new Error(`Unexpected URL ${url}`);
+  };
+  const config = { baseURL: "https://site.example/v1", key: "key", models: { test: {} }, http1Only: true, rejectUnauthorized: false };
+  const hooks = await plugin.server(client, { providers: { test: config } }), cfg = {};
+  await hooks.config(cfg);
+  assert.equal(cfg.provider.test.icon, "https://cdn.example/real.svg");
+  assert.equal(requests.length, 4);
+  for (const { init } of requests) { assert.equal(init.protocol, "http1.1"); assert.deepEqual(init.tls, { rejectUnauthorized: false }); assert.equal(init.headers, undefined); }
+  const normal = await plugin.server(client, { providers: { test: { ...config, http1Only: false, rejectUnauthorized: true } } });
+  await normal.config({});
+  assert.equal(requests.length, 8, "insecure probes must not satisfy normally verified discovery");
+  for (const { init } of requests.slice(4)) { assert.equal(init.tls, undefined); assert.equal(init.protocol, undefined); }
+});
+
+test("explicit icons bypass all automatic discovery", async (t) => {
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  let requests = 0;
+  globalThis.fetch = async () => { requests++; throw new Error("No discovery expected"); };
+  const hooks = await plugin.server(client, { providers: { test: { baseURL: inputs.baseURL, key: "key", models: { test: {} }, icon: "/local/icon.svg" } } });
+  const cfg = {}; await hooks.config(cfg);
+  assert.equal(cfg.provider.test.icon, "/local/icon.svg"); assert.equal(requests, 0);
+});
+
 test("icon discovery retries after a transient failure", async (t) => {
   clearFaviconCache(); // Clear cache before test
   const original = globalThis.fetch;
@@ -188,10 +271,10 @@ test("icon discovery retries after a transient failure", async (t) => {
     const urlStr = String(url);
     if (urlStr === "https://nofavicon.example/favicon.ico") {
       faviconRequests++;
-      return faviconRequests === 1 ? new Response(null, { status: 503 }) : new Response(null, { status: 200 });
+      return faviconRequests === 1 ? new Response(null, { status: 503 }) : new Response(null, { status: 200, headers: { "content-type": "image/x-icon" } });
     }
     if (urlStr === "https://pi.dev/api/models") return Response.json({});
-    if (urlStr.endsWith("/favicon.ico") && urlStr.includes(".example")) return new Response(null, { status: 404 });
+    if (init?.credentials === "omit" && urlStr.includes(".example")) return new Response(null, { status: 404 });
     return original(url, init);
   };
   const options = { providers: { test: { baseURL: "https://nofavicon.example/v1", key: "key", models: ["test"] } } };
@@ -251,8 +334,8 @@ test("omitted models are discovered at startup with configured key and headers, 
   let calls = 0;
   globalThis.fetch = async (url, init) => {
     const urlStr = String(url);
-    // Ignore favicon requests
-    if (urlStr.endsWith("/favicon.ico")) {
+    // Ignore public favicon and homepage requests.
+    if (init.credentials === "omit") {
       return new Response(null, { status: 404 });
     }
     calls++;
@@ -278,7 +361,7 @@ test("model discovery retries failures with configured credentials and ignores s
   t.after(() => { globalThis.fetch = original; });
   let calls = 0;
   globalThis.fetch = async (url, init) => {
-    if (init.method === "HEAD" || String(url).endsWith("/favicon.ico")) return new Response(null, { status: 404 });
+    if (init.credentials === "omit") return new Response(null, { status: 404 });
     calls++;
     assert.equal(init.headers.get("authorization"), "Bearer configured-key");
     if (calls === 1) return Response.json({ detail: "secret-login-key" }, { status: 503 });
@@ -346,7 +429,7 @@ test("the registered provider loader relays native alpha search with configured 
   t.after(async () => { globalThis.fetch = original; await rm(stateDir, { recursive: true, force: true }); });
   const answer = '{ "encrypted_output": "opaque-native-result", "output": "result", "results": [] }';
   globalThis.fetch = async (url, init) => {
-    if (init.method === "HEAD") return new Response(null, { status: 404 });
+    if (init.credentials === "omit") return new Response(null, { status: 404 });
     seen.push({ url: String(url), init });
     return new Response(answer, { headers: { "content-type": "application/json" } });
   };

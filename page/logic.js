@@ -59,7 +59,7 @@
     return null;
   }
 
-  const BOOLEANS = ["http1Only", "rejectUnauthorized", "diagnostics", "compactionNotice", "enablePack", "enableAlphaSearch", "enableSearch", "enableWebSocket"];
+  const BOOLEANS = ["http1Only", "rejectUnauthorized", "diagnostics", "compactionNotice", "enablePack", "enableAlphaSearch", "enableSearch", "enableWebSocket", "balance"];
   const TEXTS = ["stateDir", "name", "icon"];
 
   function stringListError(value) {

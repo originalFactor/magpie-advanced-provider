@@ -84,8 +84,8 @@ test("array and discovered models expose the same native metadata while object c
     if (urlStr === "https://pi.dev/api/models") {
       publicCalls++; assert.equal(init.headers, undefined); return Response.json(catalog);
     }
-    // Ignore favicon requests in upstream call count
-    if (urlStr.endsWith("/favicon.ico")) {
+    // Ignore public favicon and homepage requests in upstream call count.
+    if (init.credentials === "omit") {
       return new Response(null, { status: 404 });
     }
     upstreamCalls++; assert.equal(init.headers.get("authorization") ?? init.headers.get("x-api-key"), init.headers.has("authorization") ? "Bearer provider-key" : "provider-key");

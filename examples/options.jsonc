@@ -24,12 +24,15 @@
       "enabled": true, // 可省略，默认启用；false 只停止注册，不删除账号或历史。
       // 可选："templates": ["compact-conservatively", "short-timeouts"]；多个模板按数组顺序覆盖。
       "name": "Responses 上游 · 自动压缩", // 可省略，默认使用供应商 ID。
-      "icon": "", // 可选：供应商图标 URL 或路径；省略时自动从 baseURL/favicon.ico 推断并缓存，失败则不设置。
+      // "icon": "https://your-upstream.example/logo.svg", // 可选，不能填空字符串；省略时从站点根目录 /favicon.ico 或首页声明发现图标，仅缓存有效图片。
       "protocol": "responses", // 可省略，默认 responses；另支持 chat、anthropic。
       "baseURL": "https://your-upstream.example/v1", // API 根地址，不带 /responses；也可使用非空数组。
       // "baseURL": ["https://primary.example/v1", "https://backup.example/v1"],
       // fallback：同一 key 先尝试所有 URL，再换 key；失败项移到队尾，成功项保持优先。
-      // 队列按供应商隔离并在内存中保留，重载后恢复配置顺序；每个 HTTP 请求最多 URL 数 × key 数次。
+      // 默认会话密钥粘性：同会话优先使用上次成功 HTTP 响应的 key，失败后回退并更新绑定；不轮询分配新会话。
+      // 切换 key 前自动生成新上游 sessionId，同 key 换 URL 不换；成功后保存并在后续/重启复用，客户端会话标识不变。
+      // 会话字段同步映射并清除旧 x-codex-turn-state；不迁移旧 Responses 引用或加密上下文，全部失败不覆盖旧绑定。
+      // 共享队列仅在内存保留；会话绑定保存密钥摘要及上游 sessionId，配置池变化后隔离旧绑定；每请求最多 URL 数 × key 数次。
       // 网络异常或非 2xx 触发切换；取消及已开始的正文/SSE 流不重试。
       // 数组中的地址和密钥必须可互换，能访问相同模型、服务端会话及加密上下文。
       "http1Only": false, // true 强制本供应商的上游请求使用 HTTP/1.1；false / 省略沿用运行时默认。
@@ -114,6 +117,14 @@
       // true 时向 Magpie 注册 webSocket: true，声明本供应商支持 WebSocket 传输。
       // 实际传输协议由 Magpie 客户端和上游协商；启用此项不影响现有的 HTTP/SSE 传输。
       "enableWebSocket": false,
+
+      // Magpie 原生余额显示，布尔值；省略默认 true，false 关闭 auth.usage 余额显示。
+      // 查询兼容的 /v1/dashboard/billing/subscription 与 /v1/dashboard/billing/usage，兼容根路径 /dashboard/billing/...。
+      // 余额 = hard_limit_usd - total_usage / 100；单位与范围由上游兼容 billing 接口决定，可能是账户余额或密钥限额，不保证实际美元。
+      // 在首个 baseURL 分别查询去重后的全部 key 并汇总，最多 4 个密钥并发，共享 8 秒超时；不查询备用地址。
+      // 部分失败显示“余额（部分）”及成功数/总数，全部失败不显示数值；不修改推理 fallback 队列，不影响注册、推理或路由。
+      // 同钱包多个密钥可能重复计数，请确保额度可相加且单位相同；无法通过上游接口可靠识别账户去重。
+      "balance": true,
 
       "timeoutMs": 120000, // 可省略；单事件静默超时：首个上游事件及流式事件之间的最长等待，单位 ms；0 为不限。
       // 持久状态包括对话内容、摘要和加密上下文，请为每个供应商使用独立目录。

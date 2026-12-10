@@ -27,6 +27,8 @@ test("页面校验与服务端接受/拒绝结果一致", async () => {
     wrap({ ...base, models: { coder: { id: "x", limit: { context: 1000, output: 100 } } } }),
     wrap({ ...base, summary: { timeoutMs: 100, maxTokens: 0, model: "m" } }),
     wrap({ ...base, contextWindowPrompt: "窗口 {n}" }),
+    wrap({ ...base, balance: true }),
+    wrap({ ...base, balance: false }),
     wrap({ ...base, enabled: false, baseURL: "bad" }),
     wrap({ ...base }, { global: { maxMessages: 80 }, templates: { t: { timeoutMs: 30000 } } }),
     // 应被拒绝
@@ -61,6 +63,24 @@ test("页面校验与服务端接受/拒绝结果一致", async () => {
   for (const options of cases) {
     const page = L.validateAll(options).length === 0;
     assert.equal(page, await serverAccepts(options), JSON.stringify(options));
+  }
+});
+
+test("balance 布尔值在供应商、全局与模板中的页面校验和服务端一致", async () => {
+  const placements = [
+    (balance) => wrap({ ...base, balance }),
+    (balance) => wrap({ ...base }, { global: { balance } }),
+    (balance) => wrap({ ...base, templates: ["t"] }, { templates: { t: { balance } } }),
+  ];
+  for (const place of placements) {
+    for (const balance of [undefined, true, false, null, "true", "false", 0, 1, {}, []]) {
+      const options = place(balance);
+      const expected = balance === undefined || typeof balance === "boolean";
+      const errors = L.validateAll(options);
+      assert.equal(errors.length === 0, expected, JSON.stringify(options));
+      assert.equal(await serverAccepts(options), expected, JSON.stringify(options));
+      if (!expected) assert.ok(errors.some((e) => e.field === "balance" && e.message === "必须是布尔值"));
+    }
   }
 });
 
