@@ -24,6 +24,11 @@
     return el;
   }
 
+  // 原生 replaceChildren 会把 null / false 当作文本 "null" 插入，这里先展平并过滤。
+  function fill(el, ...kids) {
+    el.replaceChildren(...kids.flat(Infinity).filter((kid) => kid != null && kid !== false));
+  }
+
   const state = { options: {}, saved: "", sel: { kind: "global" }, errors: [], jsonText: "" };
   const stash = new WeakMap();
   let errorSlots = new Map();
@@ -82,7 +87,7 @@
     };
     const templates = Object.keys(isObj(o.templates) ? o.templates : {});
     const providers = Object.entries(isObj(o.providers) ? o.providers : {});
-    sidebar.replaceChildren(
+    fill(sidebar, 
       item({ kind: "global" }, "全局设置"),
       h("div", { class: "nav-head" }, h("span", {}, "模板"), h("button", { type: "button", class: "mini", title: "新建模板", onclick: addTemplate }, "＋")),
       ...templates.map((name) => item({ kind: "template", name }, name)),
@@ -237,7 +242,7 @@
     const rows = () => read();
     const render = () => {
       const stored = rows(), items = stored.length ? stored : [""];
-      wrap.replaceChildren(
+      fill(wrap, 
         ...items.map((item, i) => {
           const input = h("input", { type: def.secret ? "password" : "text", value: item, autocomplete: "off", spellcheck: "false", placeholder: def.placeholder ?? "",
             oninput: (e) => { const next = rows(); next[i] = e.target.value; write(next); touch(); } });
@@ -268,7 +273,7 @@
     const write = (entries) => ctx.set(def.path, entries.length ? Object.fromEntries(entries) : undefined);
     const render = () => {
       const entries = read();
-      wrap.replaceChildren(
+      fill(wrap, 
         ...entries.map(([name, value], i) => h("div", { class: "row" },
           h("input", { type: "text", value: name, placeholder: "名称", spellcheck: "false", onchange(e) { const next = read(); next[i][0] = e.target.value; write(next); touch(); } }),
           h("input", { type: "text", value, placeholder: "值", spellcheck: "false", oninput(e) { const next = read(); next[i][1] = e.target.value; write(next); touch(); } }),
@@ -305,7 +310,7 @@
     const write = (items) => ctx.set(["templates"], items.length ? items : undefined);
     const render = () => {
       const chosen = read(), free = names().filter((n) => !chosen.includes(n));
-      wrap.replaceChildren(
+      fill(wrap, 
         ...chosen.map((name, i) => h("div", { class: "row chip" }, h("span", { class: "grow" }, `${i + 1}. ${name}`),
           h("button", { type: "button", class: "icon", title: "上移", disabled: i === 0, onclick() { const n = read(); [n[i - 1], n[i]] = [n[i], n[i - 1]]; write(n); renderMain(); touch(); } }, "↑"),
           h("button", { type: "button", class: "icon", title: "下移", disabled: i === chosen.length - 1, onclick() { const n = read(); [n[i + 1], n[i]] = [n[i], n[i + 1]]; write(n); renderMain(); touch(); } }, "↓"),
@@ -338,7 +343,7 @@
       const body = m === "list"
         ? listEditor(ctx, { addLabel: "添加模型 ID", placeholder: "上游实际模型 ID" }, { read: () => asList(ctx.layer.models).map(String), write: (items) => { ctx.layer.models = items; } })
         : m === "object" ? objectModels(ctx, render) : h("p", { class: "hint" }, "将使用本供应商的密钥和请求头请求 GET /models，并从 pi.dev 补齐元数据。");
-      wrap.replaceChildren(picker, body);
+      fill(wrap, picker, body);
     };
     render();
     return field(ctx, def, wrap);
@@ -348,7 +353,7 @@
     const wrap = h("div", { class: "models" });
     const models = () => ctx.layer.models;
     const render = () => {
-      wrap.replaceChildren(...Object.entries(models()).map(([alias, model]) => {
+      fill(wrap, ...Object.entries(models()).map(([alias, model]) => {
         const json = h("textarea", { rows: 8, spellcheck: "false", value: JSON.stringify(model, null, 2), class: "mono",
           onchange(e) {
             try { const parsed = JSON.parse(e.target.value); if (!isObj(parsed)) throw new Error("必须是对象"); models()[alias] = parsed; json.classList.remove("bad"); render(); touch(); }
@@ -470,7 +475,7 @@
       if (kind === "provider") return true;
       return !["基本", "连接", "模型"].includes(s.title);
     });
-    main.replaceChildren(
+    fill(main, 
       h("div", { class: "page-head" }, h("div", {}, h("h2", {}, title), h("p", { class: "intro" }, intro)), h("div", { class: "actions" }, actions)),
       identityRow ? h("section", { class: "card" }, h("h3", {}, kind === "provider" ? "标识" : "名称"), h("div", { class: "grid" }, identityRow)) : null,
       ...defs.map((s) => h("section", { class: "card" }, h("h3", {}, s.title), s.note ? h("p", { class: "hint warn" }, s.note) : null,
@@ -478,21 +483,40 @@
   }
 
   // ---------- JSON 源码 ----------
+  const ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;" };
+  const escapeHtml = (text) => text.replace(/[&<>]/g, (c) => ESC[c]);
+  // 轻量 JSON 高亮：键、字符串、数字、布尔/null、标点。输入未必合法，所以按词法切分而不解析。
+  function highlight(text) {
+    const re = /("(?:\\.|[^"\\\n])*"?)(\s*:)?|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|\b(true|false|null)\b|([{}[\],:])/g;
+    let out = "", last = 0, m;
+    while ((m = re.exec(text))) {
+      out += escapeHtml(text.slice(last, m.index));
+      const cls = m[1] !== undefined ? (m[2] ? "tk-key" : "tk-str") : m[3] !== undefined ? "tk-num" : m[4] !== undefined ? "tk-lit" : "tk-punc";
+      out += `<span class="${cls}">${escapeHtml(m[1] !== undefined ? m[1] : m[0])}</span>` + (m[2] ? `<span class="tk-punc">${escapeHtml(m[2])}</span>` : "");
+      last = re.lastIndex;
+    }
+    return out + escapeHtml(text.slice(last)) + "\n ";
+  }
+
   function renderJson() {
     errorSlots = new Map();
-    const area = h("textarea", { id: "json", class: "mono json", spellcheck: "false", value: state.jsonText, oninput(e) {
+    const pre = h("pre", { class: "json-hl mono", "aria-hidden": "true" });
+    const area = h("textarea", { id: "json", class: "mono json-input", spellcheck: "false", wrap: "off", "aria-label": "JSON 源码", value: state.jsonText, oninput(e) {
       state.jsonText = e.target.value;
+      paint();
       try {
         const parsed = JSON.parse(state.jsonText);
         if (!isObj(parsed)) throw new Error("最外层必须是 JSON 对象");
         state.options = parsed; showStatus("");
       } catch (error) { showStatus(`JSON 格式错误：${error.message}`, "error"); }
       touch();
-    } });
-    main.replaceChildren(
+    }, onscroll() { pre.scrollTop = area.scrollTop; pre.scrollLeft = area.scrollLeft; } });
+    const paint = () => { pre.innerHTML = highlight(area.value); pre.scrollTop = area.scrollTop; pre.scrollLeft = area.scrollLeft; };
+    paint();
+    fill(main,
       h("div", { class: "page-head" }, h("div", {}, h("h2", {}, "JSON 源码"), h("p", { class: "intro" }, "直接编辑完整配置。这里只接受严格 JSON（不支持注释）。切换到其他页面或点击“应用”时解析并载入表单。")),
-        h("div", { class: "actions" }, h("button", { type: "button", class: "secondary", onclick() { if (applyJson()) { state.jsonText = JSON.stringify(pruned(state.options), null, 2); area.value = state.jsonText; showStatus("已载入表单。"); touch(); } } }, "应用"))),
-      h("section", { class: "card" }, area));
+        h("div", { class: "actions" }, h("button", { type: "button", class: "secondary", onclick() { if (applyJson()) { state.jsonText = JSON.stringify(pruned(state.options), null, 2); area.value = state.jsonText; paint(); showStatus("已载入表单。"); touch(); } } }, "应用"))),
+      h("section", { class: "card" }, h("div", { class: "json-editor" }, pre, area)));
   }
   function applyJson() {
     try {
