@@ -106,3 +106,14 @@ details textarea { margin-top: 8px; }
   .page-head { flex-direction: column; }
   output { max-width: 100%; white-space: normal; }
 }
+
+.model-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.model-toolbar.add input { flex: 1; min-width: 200px; width: auto; }
+.model-toolbar .grow { flex: 1; min-width: 200px; }
+.model-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px 12px; }
+.model-grid.wide-chips { grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+.model-actions { justify-content: flex-end; }
+.inline-title { font-size: 12px; font-weight: 600; }
+button.small { padding: 5px 12px; font-size: 13px; }
+fieldset.chips { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; min-width: 0; margin: 0; padding: 6px 10px 8px; border: 1px solid var(--line); border-radius: 8px; }
+fieldset.chips legend { padding: 0 4px; font-size: 12px; font-weight: 600; }

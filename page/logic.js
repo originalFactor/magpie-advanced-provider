@@ -55,7 +55,7 @@
     let url;
     try { url = new URL(value.trim()); } catch { return "必须是完整的 HTTP(S) API 根地址"; }
     if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) return "不能含凭据、查询参数或片段";
-    if (/\/(responses|chat\/completions|messages)\/?$/.test(url.pathname)) return "请填写 API 根地址（例如 /v1），不要包含 /responses、/chat/completions 或 /messages";
+    if (/\/(responses|chat\/completions|messages)\/?$/.test(url.pathname)) return "请填写 API 根地址（如 /v1），不要带 /responses 等后缀";
     return null;
   }
 
@@ -66,6 +66,121 @@
     const list = asList(value);
     if (!list.length || list.some((entry) => typeof entry !== "string" || !entry.trim())) return "必须是非空字符串或非空字符串数组";
     return null;
+  }
+
+  // 手动声明的模型元数据。服务端只要求每项是对象；这里额外检查类型，避免写入会被宿主误读的值。
+  function modelProblems(model) {
+    const out = [];
+    const nonNeg = (value) => typeof value === "number" && Number.isFinite(value) && value >= 0;
+    if (model.id !== undefined && (typeof model.id !== "string" || !model.id.trim())) out.push("id 必须是非空字符串");
+    if (model.name !== undefined && (typeof model.name !== "string" || !model.name.trim())) out.push("name 必须是非空字符串");
+    for (const k of ["tool_call", "reasoning", "temperature", "attachment"]) if (model[k] !== undefined && typeof model[k] !== "boolean") out.push(`${k} 必须是布尔值`);
+    if (model.limit !== undefined) {
+      if (!isObj(model.limit)) out.push("limit 必须是对象");
+      else for (const k of ["context", "output"]) if (model.limit[k] !== undefined && !(Number.isSafeInteger(model.limit[k]) && model.limit[k] >= 0)) out.push(`limit.${k} 必须是非负整数`);
+    }
+    if (model.cost !== undefined) {
+      if (!isObj(model.cost)) out.push("cost 必须是对象");
+      else {
+        for (const k of ["input", "output"]) if (model.cost[k] !== undefined && !nonNeg(model.cost[k])) out.push(`cost.${k} 必须是非负数`);
+        const cache = model.cost.cache;
+        if (cache !== undefined) {
+          if (!isObj(cache)) out.push("cost.cache 必须是对象");
+          else for (const k of ["read", "write"]) if (cache[k] !== undefined && !nonNeg(cache[k])) out.push(`cost.cache.${k} 必须是非负数`);
+        }
+      }
+    }
+    if (model.modalities !== undefined) {
+      if (!isObj(model.modalities)) out.push("modalities 必须是对象");
+      else for (const k of ["input", "output"]) {
+        const list = model.modalities[k];
+        if (list !== undefined && (!Array.isArray(list) || list.some((v) => typeof v !== "string" || !v.trim()))) out.push(`modalities.${k} 必须是字符串数组`);
+      }
+    }
+    for (const k of ["variants", "options"]) if (model[k] !== undefined && !isObj(model[k])) out.push(`${k} 必须是对象`);
+    if (model.headers !== undefined && (!isObj(model.headers) || Object.values(model.headers).some((v) => typeof v !== "string"))) out.push("headers 必须是名称到字符串值的对象");
+    return out;
+  }
+
+  // ---------- pi catalog（与 lib/model-metadata.js 保持同样的匹配和映射） ----------
+  const CATALOG_URL = "https://pi.dev/api/models";
+  const LEVELS = ["minimal", "low", "medium", "high", "xhigh", "max"];
+  const NATIVE_PROVIDERS = ["openai", "anthropic", "google", "deepseek", "xai", "mistral", "moonshotai", "minimax", "zai"];
+
+  function hostOf(url) {
+    try { return new URL(url).host; } catch { return undefined; }
+  }
+
+  function catalogEntry(models, id) {
+    if (!models || typeof models !== "object" || !Object.hasOwn(models, id)) return;
+    const model = models[id];
+    if (!model || typeof model !== "object" || Array.isArray(model) || (model.type && model.type !== "chat")) return;
+    if (model.input !== undefined && (!Array.isArray(model.input) || model.input.some((kind) => typeof kind !== "string"))) return;
+    return model;
+  }
+
+  // id 可以是 "模型 ID"，也可以是 "catalog 供应商/模型 ID"。config 提供 id 与 baseURL 用于同源优先。
+  function findCatalogModel(catalog, id, config = {}) {
+    const baseHosts = asList(config.baseURL).map(hostOf).filter(Boolean);
+    const slash = id.indexOf("/");
+    const namespace = slash < 0 ? "" : id.slice(0, slash);
+    if (Object.hasOwn(catalog, namespace)) {
+      const entry = catalogEntry(catalog[namespace], id.slice(slash + 1));
+      if (entry) return entry;
+    }
+    const candidates = [];
+    for (const [provider, models] of Object.entries(catalog)) {
+      const model = catalogEntry(models, id);
+      if (!model) continue;
+      const native = NATIVE_PROVIDERS.indexOf(provider);
+      const score = baseHosts.includes(hostOf(model.baseUrl)) ? -3 : provider === config.id ? -2
+        : native >= 0 ? native : NATIVE_PROVIDERS.length;
+      candidates.push({ model, provider, score });
+    }
+    candidates.sort((a, b) => a.score - b.score || a.provider.localeCompare(b.provider));
+    return candidates[0]?.model;
+  }
+
+  function catalogMetadata(source, fallbackName) {
+    const variants = source.reasoning ? Object.fromEntries(LEVELS.filter((level) => {
+      const mapped = source.thinkingLevelMap?.[level];
+      return mapped !== null && (!["xhigh", "max"].includes(level) || mapped !== undefined);
+    }).map((level) => [level, {}])) : {};
+    return { name: source.name ?? fallbackName, reasoning: source.reasoning === true,
+      temperature: source.compat?.supportsTemperature ?? true,
+      attachment: (source.input ?? []).some((kind) => kind !== "text"),
+      modalities: { input: clone(source.input ?? ["text"]), output: ["text"] },
+      cost: { input: source.cost?.input ?? 0, output: source.cost?.output ?? 0,
+        cache: { read: source.cost?.cacheRead ?? 0, write: source.cost?.cacheWrite ?? 0 } },
+      limit: { context: source.contextWindow ?? 0, output: source.maxTokens ?? 0 }, variants };
+  }
+
+  // 把 catalog 元数据并入手动声明的模型。默认只补空缺；overwrite 为 true 时覆盖已填写的值。
+  // variants 只增补缺失档位（覆盖时去掉 catalog 没有的档位），已有档位的内容保留。返回写入的字段数。
+  function fillModel(model, meta, overwrite = false) {
+    let count = 0;
+    const put = (path, value) => {
+      if (getPath(model, path) !== undefined && !overwrite) return;
+      if (JSON.stringify(getPath(model, path)) === JSON.stringify(value)) return;
+      setPath(model, path, clone(value)); count++;
+    };
+    put(["name"], meta.name);
+    for (const k of ["reasoning", "temperature", "attachment"]) put([k], meta[k]);
+    put(["modalities", "input"], meta.modalities.input);
+    put(["modalities", "output"], meta.modalities.output);
+    put(["cost", "input"], meta.cost.input);
+    put(["cost", "output"], meta.cost.output);
+    put(["cost", "cache", "read"], meta.cost.cache.read);
+    put(["cost", "cache", "write"], meta.cost.cache.write);
+    put(["limit", "context"], meta.limit.context);
+    put(["limit", "output"], meta.limit.output);
+    const levels = Object.keys(meta.variants), current = isObj(model.variants) ? model.variants : {};
+    const next = {};
+    for (const level of levels) next[level] = current[level] ?? {};
+    if (!overwrite) for (const [level, value] of Object.entries(current)) next[level] ??= value;
+    if (Object.keys(next).length && JSON.stringify(Object.keys(next).sort()) !== JSON.stringify(Object.keys(current).sort())) { model.variants = next; count++; }
+    else if (overwrite && !Object.keys(next).length && Object.keys(current).length) { delete model.variants; count++; }
+    return count;
   }
 
   // 校验单层（global / 模板 / 供应商）中已填写字段的类型与范围。
@@ -96,7 +211,7 @@
       && (typeof cfg.contextWindowPrompt !== "string" || !cfg.contextWindowPrompt.trim())) add("contextWindowPrompt", "必须是布尔值或非空字符串");
     if (cfg.headers !== undefined) {
       if (!isObj(cfg.headers) || Object.values(cfg.headers).some((v) => typeof v !== "string")) add("headers", "必须是名称到字符串值的对象");
-      else if (Object.keys(cfg.headers).some((name) => /^(authorization|x-api-key|api-key)$/i.test(name))) add("headers", "不要在 headers 中放认证信息；认证始终来自 key");
+      else if (Object.keys(cfg.headers).some((name) => /^(authorization|x-api-key|api-key)$/i.test(name))) add("headers", "不要在 headers 中放认证信息，请使用 key");
     }
     if (cfg.responses !== undefined) {
       if (!isObj(cfg.responses)) add("responses", "必须是对象");
@@ -131,12 +246,13 @@
     if (cfg.models !== undefined) {
       const m = cfg.models;
       if (Array.isArray(m)) {
-        if (!m.length || m.some((id) => typeof id !== "string" || !id.trim())) add("models", "请至少填写一个模型 ID，且不能有空项");
+        if (!m.length || m.some((id) => typeof id !== "string" || !id.trim())) add("models", "请填写模型 ID，不能有空项");
       } else if (isObj(m)) {
         if (!Object.keys(m).length) add("models", "请至少填写一个模型");
         else for (const [alias, model] of Object.entries(m)) {
           if (!alias.trim()) { add("models", "模型别名不能为空"); break; }
-          if (!isObj(model)) { add(`models.${alias}`, "必须是对象"); break; }
+          if (!isObj(model)) { add("models", `${alias}：必须是对象`); break; }
+          for (const message of modelProblems(model)) add("models", `${alias}：${message}`);
         }
       } else add("models", "必须是模型 ID 数组或模型对象");
     }
@@ -156,7 +272,7 @@
     const errors = [];
     const add = (scope, field, message) => errors.push({ scope, field, message });
     const layer = (scope, cfg) => { for (const e of validateLayer(cfg)) add(scope, e.field, e.message); };
-    if (Object.hasOwn(options, "provider")) add("root", "provider", "顶层 provider 已移除，请迁移到 providers");
+    if (Object.hasOwn(options, "provider")) add("root", "provider", "顶层 provider 已移除，请改用 providers");
     if (options.global !== undefined) { if (!isObj(options.global)) add("global", "", "global 必须是配置对象"); else layer("global", options.global); }
     const templates = options.templates ?? {};
     if (!isObj(templates)) add("root", "templates", "templates 必须是对象");
@@ -173,7 +289,7 @@
     for (const [id, config] of entries) {
       const scope = `provider:${id}`;
       if (!isObj(config)) { add(scope, "", "供应商必须是配置对象"); continue; }
-      if (!ID_RE.test(id)) add(scope, "id", "ID 只能含小写字母、数字、下划线或连字符，且以字母或数字开头");
+      if (!ID_RE.test(id)) add(scope, "id", "ID 只能用小写字母、数字、_ 或 -，且以字母或数字开头");
       const refs = config.templates ?? [];
       if (!Array.isArray(refs) || refs.some((name) => typeof name !== "string" || !isObj(templates) || !Object.hasOwn(templates, name))) {
         add(scope, "templates", "必须引用已定义的模板"); continue;
@@ -198,11 +314,12 @@
       if (isObj(summary) && typeof summary.provider === "string" && summary.provider !== id && ID_RE.test(summary.provider) && !hasLayerError(scope, "summary")) {
         const target = options.providers[summary.provider];
         if (!isObj(target) || target.enabled === false) add(scope, "summary.provider", `供应商 ${summary.provider} 不存在或已禁用`);
-        else if (merged[summary.provider]?.models === undefined && summary.model === undefined) add(scope, "summary.model", "目标供应商未配置模型列表，请填写摘要模型");
+        else if (merged[summary.provider]?.models === undefined && summary.model === undefined) add(scope, "summary.model", "目标供应商未配置模型，请填写摘要模型");
       }
     }
     return errors;
   }
 
-  globalThis.AutocompactLogic = { ID_RE, MAX_PROVIDERS, PROTOCOLS, isObj, clone, mergeConfig, mergedFor, getPath, setPath, renameKey, asList, validateLayer, validateAll };
+  globalThis.AutocompactLogic = { ID_RE, MAX_PROVIDERS, PROTOCOLS, CATALOG_URL, LEVELS, isObj, clone, mergeConfig, mergedFor, getPath, setPath, renameKey, asList,
+    modelProblems, findCatalogModel, catalogMetadata, fillModel, validateLayer, validateAll };
 })();

@@ -151,7 +151,7 @@
     if (to === from) return;
     if (!to || (kind === "provider" && !ID_RE.test(to)) || Object.hasOwn(bucket, to)) {
       input.value = from;
-      showStatus(!to ? "名称不能为空" : Object.hasOwn(bucket, to) ? `“${to}” 已存在` : "ID 只能含小写字母、数字、下划线或连字符，且以字母或数字开头", "error");
+      showStatus(!to ? "名称不能为空" : Object.hasOwn(bucket, to) ? `“${to}” 已存在` : "ID 只能用小写字母、数字、_ 或 -，且以字母或数字开头", "error");
       return;
     }
     renameKey(bucket, from, to);
@@ -267,21 +267,29 @@
     return field(ctx, def, listEditor(ctx, def, { read, write }));
   }
 
-  function headersField(ctx, def) {
+  // 名称/值成对列表。read 返回 [[名称, 值], ...]，write 接收同样的结构。
+  function kvList(read, write, addLabel) {
     const wrap = h("div", { class: "list" });
-    const read = () => (isObj(getPath(ctx.layer, def.path)) ? Object.entries(getPath(ctx.layer, def.path)) : []);
-    const write = (entries) => ctx.set(def.path, entries.length ? Object.fromEntries(entries) : undefined);
     const render = () => {
-      const entries = read();
-      fill(wrap, 
-        ...entries.map(([name, value], i) => h("div", { class: "row" },
-          h("input", { type: "text", value: name, placeholder: "名称", spellcheck: "false", onchange(e) { const next = read(); next[i][0] = e.target.value; write(next); touch(); } }),
-          h("input", { type: "text", value, placeholder: "值", spellcheck: "false", oninput(e) { const next = read(); next[i][1] = e.target.value; write(next); touch(); } }),
+      fill(wrap,
+        ...read().map(([name, value], i) => h("div", { class: "row" },
+          h("input", { type: "text", value: name, placeholder: "名称", spellcheck: "false", "aria-label": "名称", onchange(e) { const next = read(); next[i][0] = e.target.value; write(next); touch(); } }),
+          h("input", { type: "text", value, placeholder: "值", spellcheck: "false", "aria-label": "值", oninput(e) { const next = read(); next[i][1] = e.target.value; write(next); touch(); } }),
           h("button", { type: "button", class: "icon", title: "移除", onclick() { const next = read(); next.splice(i, 1); write(next); render(); touch(); } }, "✕"))),
-        h("button", { type: "button", class: "ghost", onclick() { const next = read(); let n = "x-header", k = 2; while (next.some(([name]) => name === n)) n = `x-header-${k++}`; next.push([n, ""]); write(next); render(); touch(); } }, "添加请求头"));
+        h("button", { type: "button", class: "ghost", onclick() {
+          const next = read(); let name = "x-header", k = 2;
+          while (next.some(([n]) => n === name)) name = `x-header-${k++}`;
+          next.push([name, ""]); write(next); render(); touch();
+        } }, addLabel));
     };
     render();
-    return field(ctx, def, wrap);
+    return wrap;
+  }
+
+  function headersField(ctx, def) {
+    const read = () => (isObj(getPath(ctx.layer, def.path)) ? Object.entries(getPath(ctx.layer, def.path)) : []);
+    const write = (entries) => ctx.set(def.path, entries.length ? Object.fromEntries(entries) : undefined);
+    return field(ctx, def, kvList(read, write, "添加请求头"));
   }
 
   function promptField(ctx, def) {
@@ -317,7 +325,7 @@
           h("button", { type: "button", class: "icon", title: "移除", onclick() { const n = read(); n.splice(i, 1); write(n); renderMain(); touch(); } }, "✕"))),
         free.length ? h("select", { onchange(e) { if (!e.target.value) return; write([...read(), e.target.value]); renderMain(); touch(); } },
           h("option", { value: "" }, chosen.length ? "追加模板…" : "选择模板…"), free.map((n) => h("option", { value: n }, n))) : null,
-        !chosen.length && !free.length ? h("p", { class: "hint" }, "还没有模板，可在侧边栏“模板”旁点击 ＋ 新建。") : null);
+        !chosen.length && !free.length ? h("p", { class: "hint" }, "暂无模板，可在侧边栏新建。") : null);
     };
     render();
     return field(ctx, def, wrap);
@@ -337,50 +345,177 @@
         else ctx.set(["models"], bucket.object ?? (Array.isArray(current) ? Object.fromEntries(current.map((id) => [id, { id }])) : {}));
         render(); touch();
       } },
-        h("option", { value: "auto", selected: m === "auto" }, "自动从上游 /models 获取"),
-        h("option", { value: "list", selected: m === "list" }, "指定模型 ID 列表（元数据自动补齐）"),
-        h("option", { value: "object", selected: m === "object" }, "手动声明（别名与完整元数据）"));
+        h("option", { value: "auto", selected: m === "auto" }, "自动获取"),
+        h("option", { value: "list", selected: m === "list" }, "模型 ID 列表"),
+        h("option", { value: "object", selected: m === "object" }, "手动声明"));
       const body = m === "list"
         ? listEditor(ctx, { addLabel: "添加模型 ID", placeholder: "上游实际模型 ID" }, { read: () => asList(ctx.layer.models).map(String), write: (items) => { ctx.layer.models = items; } })
-        : m === "object" ? objectModels(ctx, render) : h("p", { class: "hint" }, "将使用本供应商的密钥和请求头请求 GET /models，并从 pi.dev 补齐元数据。");
+        : m === "object" ? objectModels(ctx, render) : h("p", { class: "hint" }, "从上游 /models 获取模型，并自动补齐元数据。");
       fill(wrap, picker, body);
     };
     render();
     return field(ctx, def, wrap);
   }
 
-  function objectModels(ctx, rerender) {
+  // ---------- pi catalog ----------
+  // 点击按钮时才请求公开目录；请求不携带任何配置、密钥或请求头。
+  let catalogPromise;
+  function loadCatalog() {
+    catalogPromise ??= fetch(L.CATALOG_URL, { redirect: "error", signal: AbortSignal.timeout(15000) })
+      .then((response) => { if (!response.ok) throw new Error(`HTTP ${response.status}`); return response.json(); })
+      .then((catalog) => { if (!isObj(catalog)) throw new Error("目录格式无效"); return catalog; })
+      .catch((error) => { catalogPromise = undefined; throw error; });
+    return catalogPromise;
+  }
+  const catalogIds = (catalog) => [...new Set(Object.values(catalog).flatMap((models) => (isObj(models) ? Object.keys(models) : [])))].sort();
+  const MODALITIES = { input: ["text", "image", "audio", "video", "pdf"], output: ["text", "image", "audio", "video"] };
+
+  // 手动声明模型：覆盖 Magpie 模型元数据的全部字段，并可从 pi catalog 补全。
+  function objectModels(ctx) {
     const wrap = h("div", { class: "models" });
     const models = () => ctx.layer.models;
+    const settings = { overwrite: false };
+    const note = h("p", { class: "hint", role: "status" });
+    const datalist = h("datalist", { id: `catalog-ids-${Math.random().toString(36).slice(2)}` });
+
+    const say = (message, bad = false) => { note.textContent = message; note.className = bad ? "hint warn" : "hint"; };
+    async function run(button, task) {
+      const label = button.textContent;
+      button.disabled = true; button.textContent = "加载中…";
+      try { await task(); } catch (error) { say(`读取 catalog 失败：${error.message ?? error}`, true); }
+      finally { if (button.isConnected) { button.disabled = false; button.textContent = label; } }
+    }
+    function lookup(catalog, alias) {
+      const model = models()[alias];
+      const cfg = { id: ctx.name, baseURL: mergedFor(state.options, ctx.layer).baseURL };
+      const source = L.findCatalogModel(catalog, model.id ?? alias, cfg) ?? (model.id ? L.findCatalogModel(catalog, alias, cfg) : undefined);
+      return source && { meta: L.catalogMetadata(source, alias), provider: source.provider };
+    }
+    const done = (message) => { render(); touch(); say(message); };
+
     const render = () => {
-      fill(wrap, ...Object.entries(models()).map(([alias, model]) => {
-        const json = h("textarea", { rows: 8, spellcheck: "false", value: JSON.stringify(model, null, 2), class: "mono",
-          onchange(e) {
-            try { const parsed = JSON.parse(e.target.value); if (!isObj(parsed)) throw new Error("必须是对象"); models()[alias] = parsed; json.classList.remove("bad"); render(); touch(); }
-            catch (error) { json.classList.add("bad"); showStatus(`模型 ${alias} 的 JSON 无效：${error.message}`, "error"); }
-          } });
-        const sync = () => { json.value = JSON.stringify(models()[alias], null, 2); touch(); };
-        const num = (path, label) => h("label", { class: "inline" }, label, h("input", { type: "number", min: "0", step: "1", value: getPath(model, path) ?? "",
-          oninput: (e) => { setPath(models()[alias], path, numberOf(e.target)); sync(); } }));
-        return h("div", { class: "model" },
-          h("div", { class: "row" },
-            h("label", { class: "inline grow" }, "别名", h("input", { type: "text", value: alias, spellcheck: "false", onchange(e) {
-              const to = e.target.value.trim();
-              if (!to || (to !== alias && Object.hasOwn(models(), to))) { e.target.value = alias; return showStatus(!to ? "别名不能为空" : `别名 ${to} 已存在`, "error"); }
-              renameKey(models(), alias, to); render(); touch(); } })),
-            h("label", { class: "inline grow" }, "上游模型 ID", h("input", { type: "text", value: model.id ?? "", placeholder: alias, spellcheck: "false", oninput: (e) => { setPath(models()[alias], ["id"], textOf(e.target)); sync(); } })),
-            h("button", { type: "button", class: "icon", title: "移除模型", onclick() { delete models()[alias]; render(); touch(); } }, "✕")),
-          h("div", { class: "row" },
-            h("label", { class: "inline grow" }, "显示名称", h("input", { type: "text", value: model.name ?? "", placeholder: alias, oninput: (e) => { setPath(models()[alias], ["name"], textOf(e.target)); sync(); } })),
-            num(["limit", "context"], "上下文上限"), num(["limit", "output"], "输出上限")),
-          h("div", { class: "row checks" }, ...[["tool_call", "工具调用"], ["reasoning", "推理"], ["attachment", "附件"], ["temperature", "temperature"]].map(([k, label]) =>
-            h("label", { class: "check" }, h("input", { type: "checkbox", checked: model[k] === true, onchange(e) { setPath(models()[alias], [k], e.target.checked ? true : undefined); sync(); } }), label))),
-          h("details", {}, h("summary", {}, "完整 JSON（cost、options、headers、variants、modalities 等）"), json));
-      }),
-      h("button", { type: "button", class: "ghost", onclick() {
-        let id = "model", i = 2; while (Object.hasOwn(models(), id)) id = `model-${i++}`;
-        models()[id] = { name: id }; render(); touch(); } }, "添加模型"));
+      fill(wrap, note, datalist,
+        h("div", { class: "model-toolbar" },
+          h("button", { type: "button", class: "secondary small", onclick(e) {
+            run(e.currentTarget, async () => {
+              const catalog = await loadCatalog(), aliases = Object.keys(models()), missing = [];
+              let changed = 0, matched = 0;
+              for (const alias of aliases) {
+                const found = lookup(catalog, alias);
+                if (!found) { missing.push(alias); continue; }
+                matched++; changed += L.fillModel(models()[alias], found.meta, settings.overwrite);
+              }
+              done(`已补全 ${matched}/${aliases.length} 个模型（${changed} 项）${missing.length ? `，未找到：${missing.join("、")}` : ""}。`);
+            });
+          } }, "补全全部"),
+          h("label", { class: "check" }, h("input", { type: "checkbox", checked: settings.overwrite, onchange: (e) => { settings.overwrite = e.target.checked; } }), "覆盖已有值"),
+          h("span", { class: "hint grow" }, "默认只补空白字段，数据来自 pi catalog。")),
+        ...Object.entries(models()).map(([alias, model]) => modelCard(alias, model)),
+        h("div", { class: "model-toolbar add" },
+          h("button", { type: "button", class: "ghost", onclick() {
+            const id = uniqueName("model", models());
+            models()[id] = { name: id }; render(); touch();
+          } }, "添加模型"),
+          h("input", { type: "text", list: datalist.id, placeholder: "catalog 模型 ID，如 gpt-5", spellcheck: "false", "aria-label": "catalog 模型 ID",
+            onfocus() { if (!datalist.children.length) loadCatalog().then((catalog) => { if (!datalist.children.length) datalist.append(...catalogIds(catalog).map((id) => h("option", { value: id }))); }).catch(() => {}); } }),
+          h("button", { type: "button", class: "secondary small", onclick(e) {
+            const input = e.currentTarget.previousElementSibling, id = input.value.trim();
+            if (!id) return say("请先输入模型 ID", true);
+            run(e.currentTarget, async () => {
+              const catalog = await loadCatalog(), alias = uniqueName(id, models());
+              models()[alias] = alias === id ? {} : { id };
+              const found = lookup(catalog, alias);
+              if (found) L.fillModel(models()[alias], found.meta, false);
+              else models()[alias].name = alias;
+              input.value = "";
+              done(found ? `已添加 ${alias}（${found.provider}）。` : `已添加 ${alias}，catalog 中无此模型。`);
+            });
+          } }, "添加并补全")));
     };
+
+    function modelCard(alias, model) {
+      const cur = () => models()[alias];
+      const json = h("textarea", { rows: 10, spellcheck: "false", value: JSON.stringify(model, null, 2), class: "mono", "aria-label": `${alias} 完整 JSON`,
+        onchange(e) {
+          try { const parsed = JSON.parse(e.target.value); if (!isObj(parsed)) throw new Error("必须是对象"); models()[alias] = parsed; render(); touch(); }
+          catch (error) { json.classList.add("bad"); showStatus(`模型 ${alias} 的 JSON 无效：${error.message}`, "error"); }
+        } });
+      const sync = () => { json.value = JSON.stringify(cur(), null, 2); json.classList.remove("bad"); touch(); };
+      const text = (label, path, placeholder, className = "grow") => h("label", { class: `inline ${className}` }, label,
+        h("input", { type: "text", value: getPath(model, path) ?? "", placeholder, spellcheck: "false", oninput: (e) => { setPath(cur(), path, textOf(e.target)); sync(); } }));
+      const num = (label, path, step = "1") => h("label", { class: "inline" }, label,
+        h("input", { type: "number", min: "0", step, value: getPath(model, path) ?? "", oninput: (e) => { setPath(cur(), path, numberOf(e.target)); sync(); } }));
+      const tri = (label, key, fallback) => h("label", { class: "inline" }, label,
+        h("select", { onchange(e) { setPath(cur(), [key], e.target.value === "" ? undefined : e.target.value === "true"); sync(); } },
+          h("option", { value: "", selected: model[key] === undefined }, `默认（${fallback ? "是" : "否"}）`),
+          h("option", { value: "true", selected: model[key] === true }, "是"),
+          h("option", { value: "false", selected: model[key] === false }, "否")));
+      // 勾选集合：已知选项加上配置里已有的其他值，避免未知值被静默丢弃。
+      const chips = (label, known, current, toggle) => {
+        const shown = [...known, ...current.filter((value) => !known.includes(value))];
+        return h("fieldset", { class: "chips" }, h("legend", {}, label),
+          shown.map((value) => h("label", { class: "check" }, h("input", { type: "checkbox", checked: current.includes(value), onchange(e) { toggle(value, e.target.checked); sync(); } }), value)));
+      };
+      const modality = (kind, label) => {
+        const path = ["modalities", kind];
+        return chips(label, MODALITIES[kind], asList(getPath(model, path)).map(String), (value, on) => {
+          const list = asList(getPath(cur(), path)).map(String).filter((v) => v !== value);
+          if (on) list.push(value);
+          setPath(cur(), path, list.length ? list : undefined);
+        });
+      };
+      const variantKeys = isObj(model.variants) ? Object.keys(model.variants) : [];
+      const variants = chips("推理档位（variants）", L.LEVELS, variantKeys, (level, on) => {
+        const next = isObj(cur().variants) ? { ...cur().variants } : {};
+        if (on) next[level] ??= {}; else delete next[level];
+        setPath(cur(), ["variants"], Object.keys(next).length ? next : undefined);
+      });
+      const headers = kvList(
+        () => (isObj(cur().headers) ? Object.entries(cur().headers) : []),
+        (entries) => { setPath(cur(), ["headers"], entries.length ? Object.fromEntries(entries) : undefined); sync(); }, "添加请求头");
+      const options = h("textarea", { rows: 4, spellcheck: "false", class: "mono", placeholder: "{ }", "aria-label": `${alias} options`,
+        value: isObj(model.options) ? JSON.stringify(model.options, null, 2) : "",
+        onchange(e) {
+          const raw = e.target.value.trim();
+          try {
+            const parsed = raw === "" ? undefined : JSON.parse(raw);
+            if (parsed !== undefined && !isObj(parsed)) throw new Error("必须是对象");
+            setPath(cur(), ["options"], parsed); e.target.classList.remove("bad"); sync();
+          } catch (error) { e.target.classList.add("bad"); showStatus(`模型 ${alias} 的 options 无效：${error.message}`, "error"); }
+        } });
+
+      return h("div", { class: "model" },
+        h("div", { class: "row" },
+          h("label", { class: "inline grow" }, "别名", h("input", { type: "text", value: alias, spellcheck: "false", onchange(e) {
+            const to = e.target.value.trim();
+            if (!to || (to !== alias && Object.hasOwn(models(), to))) { e.target.value = alias; return showStatus(!to ? "别名不能为空" : `别名 ${to} 已存在`, "error"); }
+            if (to !== alias) { renameKey(models(), alias, to); render(); touch(); } } })),
+          text("上游模型 ID", ["id"], alias),
+          h("button", { type: "button", class: "icon", title: "移除模型", onclick() { delete models()[alias]; render(); touch(); } }, "✕")),
+        text("显示名称", ["name"], alias),
+        h("div", { class: "model-grid" },
+          tri("工具调用", "tool_call", true), tri("推理", "reasoning", false), tri("temperature", "temperature", true), tri("附件", "attachment", false)),
+        h("div", { class: "model-grid" }, num("上下文上限（token）", ["limit", "context"]), num("输出上限（token）", ["limit", "output"])),
+        h("div", { class: "model-grid wide-chips" }, modality("input", "输入模态"), modality("output", "输出模态")),
+        h("div", { class: "model-grid" },
+          num("输入价格", ["cost", "input"], "any"), num("输出价格", ["cost", "output"], "any"),
+          num("缓存读取价格", ["cost", "cache", "read"], "any"), num("缓存写入价格", ["cost", "cache", "write"], "any")),
+        h("p", { class: "hint" }, "价格为每百万 token 的美元数。"),
+        variants,
+        h("div", { class: "stack" }, h("span", { class: "inline-title" }, "请求头（headers）"), headers),
+        h("div", { class: "stack" }, h("span", { class: "inline-title" }, "选项（options）"), options),
+        h("div", { class: "row model-actions" },
+          h("button", { type: "button", class: "secondary small", onclick(e) {
+            run(e.currentTarget, async () => {
+              const found = lookup(await loadCatalog(), alias);
+              if (!found) return say(`catalog 中没有 ${cur().id ?? alias}，可尝试“供应商/模型 ID”。`, true);
+              const count = L.fillModel(cur(), found.meta, settings.overwrite);
+              done(count ? `已补全 ${alias} 的 ${count} 项（${found.provider}）。` : `${alias} 没有可补全的字段。`);
+            });
+          } }, "补全")),
+        h("details", {}, h("summary", {}, "完整 JSON"), json));
+    }
+
     render();
     return wrap;
   }
@@ -392,52 +527,52 @@
     const responsesOnly = () => protocol !== undefined && protocol !== "responses";
     const out = [];
     if (provider) out.push({ title: "基本", fields: [
-      { type: "bool", path: ["enabled"], label: "启用", def: true, hint: "关闭只会停止注册，不删除账号或历史。" },
-      { type: "text", path: ["name"], label: "显示名称", hint: "省略时使用供应商 ID。" },
-      { type: "select", path: ["protocol"], label: "上游协议", options: ["responses", "chat", "anthropic"], def: "responses", rerender: true, hint: "responses → /responses；chat → /chat/completions；anthropic → /messages。" },
-      { type: "text", path: ["icon"], label: "图标 URL / 路径", hint: "省略时从 baseURL/favicon.ico 自动推断。" },
-      { type: "templates", path: ["templates"], label: "引用模板", wide: true, hint: "按顺序依次覆盖全局设置，供应商自身配置优先级最高。" },
+      { type: "bool", path: ["enabled"], label: "启用", def: true, hint: "关闭后不再注册，数据保留。" },
+      { type: "text", path: ["name"], label: "显示名称", hint: "默认使用供应商 ID。" },
+      { type: "select", path: ["protocol"], label: "上游协议", options: ["responses", "chat", "anthropic"], def: "responses", rerender: true, hint: "决定请求路径：/responses、/chat/completions 或 /messages。" },
+      { type: "text", path: ["icon"], label: "图标 URL / 路径", hint: "留空则自动获取站点图标。" },
+      { type: "templates", path: ["templates"], label: "引用模板", wide: true, hint: "按顺序覆盖全局设置，供应商自身优先。" },
     ] });
     if (provider) out.push({ title: "连接", fields: [
-      { type: "urls", path: ["baseURL"], label: "Base URL", wide: true, addLabel: "添加备用地址", placeholder: "https://example.com/v1", hint: "API 根地址，不带 /responses 等后缀。多个地址按顺序故障转移，必须可互换。" },
-      { type: "keys", path: ["key"], label: "密钥", wide: true, secret: true, addLabel: "添加备用密钥", placeholder: "sk-…", hint: "多个密钥按顺序轮换；同一个 key 会先尝试完所有地址。" },
-      { type: "headers", path: ["headers"], label: "固定请求头", wide: true, hint: "不要放 Authorization，认证始终来自密钥。" },
-      B(["http1Only"], "强制 HTTP/1.1", "仅对本供应商的上游请求生效。", { def: false }),
-      B(["rejectUnauthorized"], "校验 HTTPS 证书", "关闭后跳过证书校验，仅用于自签名证书的开发环境。", { def: true }),
-      { type: "int", path: ["timeoutMs"], label: "单事件静默超时（ms）", min: 0, def: 120000, hint: "0 为不限。" },
+      { type: "urls", path: ["baseURL"], label: "Base URL", wide: true, addLabel: "添加备用地址", placeholder: "https://example.com/v1", hint: "API 根地址（如 /v1），多个地址按顺序故障转移。" },
+      { type: "keys", path: ["key"], label: "密钥", wide: true, secret: true, addLabel: "添加备用密钥", placeholder: "sk-…", hint: "多个密钥按顺序轮换。" },
+      { type: "headers", path: ["headers"], label: "固定请求头", wide: true, hint: "不要放 Authorization，认证使用密钥。" },
+      B(["http1Only"], "强制 HTTP/1.1", "仅对本供应商生效。", { def: false }),
+      B(["rejectUnauthorized"], "校验 HTTPS 证书", "关闭会跳过证书校验，仅用于自签名的开发环境。", { def: true }),
+      { type: "int", path: ["timeoutMs"], label: "静默超时（ms）", min: 0, def: 120000, hint: "两个事件之间的最长等待，0 为不限。" },
     ] });
     if (provider) out.push({ title: "模型", fields: [{ type: "models", path: ["models"], label: "模型列表", wide: true, noReset: false }] });
     out.push({ title: "压缩策略", fields: [
-      { type: "int", path: ["maxMessages"], label: "消息数上限", min: 0, max: 100000, def: "0（不压缩）", hint: "有效消息数严格超过该值才压缩；0 或留空表示不压缩，直接转发历史。" },
-      { type: "ratio", path: ["compactionTargetRatio"], label: "压缩目标比例", min: 0, max: 1, def: 0.5, hint: "压缩后尽量保留 maxMessages 的此比例，范围 (0, 1]。" },
-      { type: "ratio", path: ["maxRetainedRatio"], label: "强制压缩阈值", min: 0, max: 1, hint: "安全切分超过此比例时允许强制压缩整个历史；留空则禁用。" },
-      B(["enablePack"], "启用 pack（最后一级）", "关闭后只尝试原生压缩与摘要，全部失败返回 422。", { def: true }),
-      B(["compactionNotice"], "压缩后输出提示", "压缩成功后先输出 assistant 提示再继续回复。", { def: false }),
-      { type: "int", path: ["maxRequests"], label: "session ID 轮换（请求数）", min: 0, max: 100000, def: "0（永不轮换）", hint: "每成功推理这么多次后尝试更换 session ID，与压缩独立。" },
-      { type: "prompt", path: ["contextWindowPrompt"], label: "节约上下文提示词", wide: true, hint: "仅在 maxMessages > 0 时注入系统提示，不占消息预算也不写入历史。" },
+      { type: "int", path: ["maxMessages"], label: "消息数上限", min: 0, max: 100000, def: "0（不压缩）", hint: "消息数超过该值才压缩；0 或留空表示不压缩。" },
+      { type: "ratio", path: ["compactionTargetRatio"], label: "压缩目标比例", min: 0, max: 1, def: 0.5, hint: "压缩后保留 maxMessages 的此比例（0–1）。" },
+      { type: "ratio", path: ["maxRetainedRatio"], label: "强制压缩阈值", min: 0, max: 1, hint: "保留比例超过此值时强制压缩整个历史；留空则禁用。" },
+      B(["enablePack"], "启用 pack", "最后一级压缩；关闭后全部失败会返回 422。", { def: true }),
+      B(["compactionNotice"], "压缩后输出提示", "压缩成功后先输出一条提示。", { def: false }),
+      { type: "int", path: ["maxRequests"], label: "session ID 轮换（请求数）", min: 0, max: 100000, def: "0（永不轮换）", hint: "每成功推理这么多次后更换 session ID。" },
+      { type: "prompt", path: ["contextWindowPrompt"], label: "节约上下文提示词", wide: true, hint: "提示模型节约上下文，仅在 maxMessages > 0 时注入。" },
     ] });
     out.push({ title: "摘要", fields: [
-      B(["summary", "enabled"], "启用摘要阶段", "关闭则跳过摘要。", { def: true }),
-      { type: "providerRef", path: ["summary", "provider"], label: "摘要服务", hint: "默认沿用当前供应商；也可引用另一个已启用的供应商。" },
-      { type: "text", path: ["summary", "model"], label: "摘要模型", hint: "可填别名或实际 ID；引用的供应商未配置 models 时必填。" },
+      B(["summary", "enabled"], "启用摘要", "关闭后跳过摘要阶段。", { def: true }),
+      { type: "providerRef", path: ["summary", "provider"], label: "摘要服务", hint: "默认使用当前供应商，也可选其他已启用的供应商。" },
+      { type: "text", path: ["summary", "model"], label: "摘要模型", hint: "别名或实际 ID；所选供应商未配置 models 时必填。" },
       { type: "int", path: ["summary", "timeoutMs"], label: "摘要超时（ms）", min: 0, def: 25000 },
-      { type: "int", path: ["summary", "maxTokens"], label: "摘要输出 token 上限", min: 0, def: 2048, hint: "0 为不发送上限，由上游决定。" },
+      { type: "int", path: ["summary", "maxTokens"], label: "摘要输出 token 上限", min: 0, def: 2048, hint: "0 表示不限制，由上游决定。" },
       { type: "int", path: ["summary", "maxInputChars"], label: "摘要输入字符上限", min: 0, def: 200000, hint: "0 为不限。" },
-      { type: "textarea", path: ["summary", "prompt"], label: "摘要提示词", wide: true, rows: 4, hint: "原样替换默认系统摘要提示词；留空使用默认值。" },
+      { type: "textarea", path: ["summary", "prompt"], label: "摘要提示词", wide: true, rows: 4, hint: "替换默认摘要提示词；留空使用默认值。" },
     ] });
-    out.push({ title: "Responses 原生压缩", note: protocol !== undefined && protocol !== "responses" ? "当前协议不是 responses，这些选项不会生效。" : "", fields: [
-      B(["responses", "enabled"], "启用原生压缩", "关闭则跳过原生 trigger 和 /responses/compact。", { def: true }),
+    out.push({ title: "Responses 原生压缩", note: protocol !== undefined && protocol !== "responses" ? "仅 responses 协议生效。" : "", fields: [
+      B(["responses", "enabled"], "启用原生压缩", "关闭后跳过原生压缩，直接进入摘要。", { def: true }),
       { type: "int", path: ["responses", "timeoutMs"], label: "单次尝试超时（ms）", min: 0, def: 25000, hint: "0 为不限。" },
       { type: "int", path: ["responses", "maxInputChars"], label: "历史前缀字符上限", min: 0, def: 2000000, hint: "0 为不限。" },
     ] });
     out.push({ title: "能力", fields: [
-      B(["enableSearch"], "通用搜索", "responses 与 anthropic 支持；向 Magpie 注册 searches 能力。", { def: false, disabled: protocol === "chat" }),
-      B(["enableAlphaSearch"], "Alpha 搜索", "仅 responses；宿主目前不一定转发 /alpha/search，详见 README。", { def: false, disabled: responsesOnly() }),
-      B(["enableWebSocket"], "WebSocket 传输", "仅 responses；声明本供应商支持 WebSocket 传输。", { def: false, disabled: responsesOnly() }),
+      B(["enableSearch"], "通用搜索", "向 Magpie 注册搜索能力，支持 responses 和 anthropic。", { def: false, disabled: protocol === "chat" }),
+      B(["enableAlphaSearch"], "Alpha 搜索", "仅 responses；宿主可能不转发，详见 README。", { def: false, disabled: responsesOnly() }),
+      B(["enableWebSocket"], "WebSocket 传输", "仅 responses；声明支持 WebSocket 传输。", { def: false, disabled: responsesOnly() }),
     ] });
     out.push({ title: "诊断与存储", fields: [
-      B(["diagnostics"], "诊断日志", "记录输入项结构与压缩结果到 stateDir/diagnostics.jsonl，不含正文或凭据。", { def: false }),
-      { type: "text", path: ["stateDir"], label: "状态目录", wide: true, hint: "持久状态含对话内容，请为每个供应商使用独立目录；留空使用默认位置。" },
+      B(["diagnostics"], "诊断日志", "记录结构与压缩结果到 diagnostics.jsonl，不含正文和凭据。", { def: false }),
+      { type: "text", path: ["stateDir"], label: "状态目录", wide: true, hint: "存放对话状态，每个供应商需使用独立目录；留空使用默认位置。" },
     ] });
     return out;
   }
@@ -460,13 +595,13 @@
     const ctx = { layer, name, set: (path, value) => setPath(layer, path, value), inherited: provider ? mergedFor(state.options, { templates: layer.templates }) : kind === "template" ? {} : {} };
     const protocol = provider ? (layer.protocol ?? ctx.inherited.protocol ?? "responses") : (layer.protocol ?? undefined);
     const title = kind === "global" ? "全局设置" : kind === "template" ? `模板：${name}` : (layer.name || name);
-    const intro = kind === "global" ? "所有供应商共用的默认值。供应商或模板中的同名选项优先于此处。不要在这里放 baseURL、密钥、模型、名称或图标。"
-      : kind === "template" ? "可复用的配置片段，供应商通过“引用模板”依次叠加。"
+    const intro = kind === "global" ? "所有供应商共用的默认值，供应商或模板中的同名选项优先。"
+      : kind === "template" ? "可复用的配置片段，由供应商引用。"
       : `供应商 ID：${name}`;
     const identityRow = kind === "global" ? null : h("div", { class: "field wide" },
       h("div", { class: "field-head" }, h("label", {}, kind === "provider" ? "供应商 ID" : "模板名称")),
       h("input", { type: "text", value: name, spellcheck: "false", onchange: (e) => renameEntry(kind, name, e.target.value, e.target) }),
-      h("p", { class: "hint" }, kind === "provider" ? "仅限小写字母、数字、下划线或连字符。修改 ID 会使旧 ID 下的会话状态无法恢复。" : "修改名称会同步更新引用它的供应商。"),
+      h("p", { class: "hint" }, kind === "provider" ? "小写字母、数字、_ 或 -；修改后旧会话状态将无法恢复。" : "重命名会同步更新引用它的供应商。"),
       h("span", { class: "error-text", role: "alert" }));
     const actions = kind === "provider" ? [h("button", { type: "button", class: "secondary", onclick: () => duplicateProvider(name) }, "复制"), armed("删除", () => removeEntry(kind, name))]
       : kind === "template" ? [armed("删除", () => removeEntry(kind, name))] : [];
@@ -514,7 +649,7 @@
     const paint = () => { pre.innerHTML = highlight(area.value); pre.scrollTop = area.scrollTop; pre.scrollLeft = area.scrollLeft; };
     paint();
     fill(main,
-      h("div", { class: "page-head" }, h("div", {}, h("h2", {}, "JSON 源码"), h("p", { class: "intro" }, "直接编辑完整配置。这里只接受严格 JSON（不支持注释）。切换到其他页面或点击“应用”时解析并载入表单。")),
+      h("div", { class: "page-head" }, h("div", {}, h("h2", {}, "JSON 源码"), h("p", { class: "intro" }, "直接编辑完整配置，仅支持严格 JSON（不含注释）。")),
         h("div", { class: "actions" }, h("button", { type: "button", class: "secondary", onclick() { if (applyJson()) { state.jsonText = JSON.stringify(pruned(state.options), null, 2); area.value = state.jsonText; paint(); showStatus("已载入表单。"); touch(); } } }, "应用"))),
       h("section", { class: "card" }, h("div", { class: "json-editor" }, pre, area)));
   }
@@ -544,7 +679,7 @@
     touch();
     if (state.errors.length) {
       const first = state.errors[0];
-      showStatus(`有 ${state.errors.length} 个问题未解决，无法保存：${first.scope === "root" ? "" : first.scope.replace(/^[a-z]+:?/, "") + " · "}${first.field ? first.field + " " : ""}${first.message}`, "error");
+      showStatus(`有 ${state.errors.length} 个问题，无法保存：${first.scope === "root" ? "" : first.scope.replace(/^[a-z]+:?/, "") + " · "}${first.field ? first.field + " " : ""}${first.message}`, "error");
       const cut = first.scope.indexOf(":"), kind = cut < 0 ? first.scope : first.scope.slice(0, cut), name = cut < 0 ? "" : first.scope.slice(cut + 1);
       if (kind !== "root" && state.sel.kind !== "json" && scopeOf(state.sel) !== first.scope) select(kind === "global" ? { kind } : { kind, name });
       return;
@@ -559,7 +694,7 @@
       ensureSelection();
       if (state.sel.kind === "json") state.jsonText = JSON.stringify(pruned(state.options), null, 2);
       renderMain(); touch();
-      showStatus("已保存。配置会在 Magpie 重新加载插件后生效。", "ok");
+      showStatus("已保存，重新加载插件后生效。", "ok");
     } catch (error) {
       showStatus(`保存失败：${error.message ?? error}`, "error");
       touch();
