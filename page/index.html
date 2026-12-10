@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>自动上下文压缩配置</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="_magpie/bridge.js"></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <p class="eyebrow">MAGPIE PLUGIN</p>
+        <h1>自动上下文压缩</h1>
+        <p class="intro">在此编辑插件配置。修改后保存，配置会立即写入 Magpie。</p>
+      </div>
+      <button id="save" type="button">保存配置</button>
+    </header>
+    <section class="card">
+      <label for="config">插件配置 <span>JSON</span></label>
+      <textarea id="config" spellcheck="false" aria-describedby="help"></textarea>
+      <p id="help">配置结构支持 <code>global</code>、<code>templates</code> 和 <code>providers</code>。密钥仅保存在此插件自己的 options 中。</p>
+      <output id="status" role="status" aria-live="polite"></output>
+    </section>
+  </main>
+</body>
+</html>

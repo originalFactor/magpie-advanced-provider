@@ -11,6 +11,7 @@
   "files": [
     "autocompact.provider.js",
     "lib",
+    "page",
     "examples",
     "README.md",
     "LICENSE"
@@ -33,6 +34,14 @@
     "name": "自动上下文压缩",
     "options": {
       "providers": {}
+    },
+    "page": {
+      "title": "自动上下文压缩配置",
+      "titles": {
+        "zh": "自动上下文压缩配置",
+        "en": "Auto Compaction Settings"
+      },
+      "file": "page/index.html"
     }
   }
 }

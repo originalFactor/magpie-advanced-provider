@@ -28,6 +28,6 @@
       "baseURL": "https://api.example.com/v1",
       "key": "sk-example",
       "name": "Example Provider"
-    },
+    }
   }
 }
