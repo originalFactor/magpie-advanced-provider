@@ -311,6 +311,33 @@
     return wrap;
   }
 
+  function keyPoolsField(ctx, def) {
+    const wrap = h("div", { class: "key-pools" });
+    const pools = () => isObj(ctx.layer.keyPools) ? ctx.layer.keyPools : {};
+    const write = (next) => ctx.set(["keyPools"], Object.keys(next).length ? next : undefined);
+    const render = () => {
+      fill(wrap, ...Object.entries(pools()).map(([name, raw], index) => {
+        const keys = Array.isArray(raw) ? raw : [raw];
+        const card = h("div", { class: "key-pool" });
+        const keyRows = h("div", { class: "list" });
+        const renderKeys = () => fill(keyRows, ...keys.map((key, i) => h("div", { class: "row" },
+          h("input", { type: "password", value: key, autocomplete: "off", spellcheck: "false", placeholder: "sk-…", "aria-label": `${name} 密钥 ${i + 1}`,
+            oninput(e) { keys[i] = e.target.value; write({ ...pools(), [name]: keys }); touch(); } }),
+          h("button", { type: "button", class: "icon", title: "移除密钥", onclick() { keys.splice(i, 1); write({ ...pools(), [name]: keys }); render(); touch(); } }, "✕"))),
+          h("button", { type: "button", class: "ghost", onclick() { keys.push(""); write({ ...pools(), [name]: keys }); render(); touch(); } }, "添加密钥"));
+        const nameInput = h("input", { type: "text", value: name, placeholder: "池名称", spellcheck: "false", "aria-label": `密钥池 ${index + 1} 名称`,
+          onchange(e) { const nextName = e.target.value.trim(); if (!nextName || (nextName !== name && Object.hasOwn(pools(), nextName))) { e.target.value = name; showStatus("密钥池名称不能为空或重复", "error"); return; }
+            const next = {}; for (const [key, value] of Object.entries(pools())) next[key === name ? nextName : key] = value; write(next); render(); touch(); } });
+        renderKeys();
+        fill(card, h("div", { class: "row" }, nameInput,
+          h("button", { type: "button", class: "icon", title: "移除密钥池", onclick() { const next = { ...pools() }; delete next[name]; write(next); render(); touch(); } }, "✕")), keyRows);
+        return card;
+      }), h("button", { type: "button", class: "ghost", onclick() { let name = "pool", i = 2; while (Object.hasOwn(pools(), name)) name = `pool-${i++}`; write({ ...pools(), [name]: [""] }); render(); touch(); } }, "添加密钥池"));
+    };
+    render();
+    return field(ctx, def, wrap);
+  }
+
   function headersField(ctx, def) {
     const read = () => (isObj(getPath(ctx.layer, def.path)) ? Object.entries(getPath(ctx.layer, def.path)) : []);
     const write = (entries) => ctx.set(def.path, entries.length ? Object.fromEntries(entries) : undefined);
@@ -578,6 +605,14 @@
         return h("fieldset", { class: "chips" }, h("legend", {}, label),
           shown.map((value) => h("label", { class: "check" }, h("input", { type: "checkbox", checked: current.includes(value), onchange(e) { toggle(value, e.target.checked); sync(); } }), value)));
       };
+      const poolNames = Object.keys(mergedFor(state.options, ctx.layer).keyPools ?? {});
+      const currentPools = asList(model.keyPools ?? model.keyPool).map(String);
+      const poolSelection = poolNames.length ? chips("可用密钥池（留空表示全部）", poolNames, currentPools, (pool, on) => {
+        const selected = asList(cur().keyPools ?? cur().keyPool).map(String).filter((value) => value !== pool);
+        if (on) selected.push(pool);
+        delete cur().keyPool;
+        setPath(cur(), ["keyPools"], selected.length ? selected : undefined);
+      }) : null;
       const modality = (kind, label) => {
         const path = ["modalities", kind];
         return chips(label, MODALITIES[kind], asList(getPath(model, path)).map(String), (value, on) => {
@@ -615,6 +650,7 @@
           text("上游模型 ID", ["id"], alias),
           h("button", { type: "button", class: "icon", title: "移除模型", onclick() { delete models()[alias]; render(); touch(); } }, "✕")),
         text("显示名称", ["name"], alias),
+        poolSelection,
         h("div", { class: "model-grid" },
           tri("工具调用", "tool_call", true), tri("推理", "reasoning", false), tri("temperature", "temperature", true), tri("附件", "attachment", false)),
         h("div", { class: "model-grid" }, num("上下文上限（token）", ["limit", "context"]), num("输出上限（token）", ["limit", "output"])),
@@ -658,7 +694,7 @@
     if (provider) out.push({ title: "连接", fields: [
       { type: "urls", path: ["baseURL"], label: "Base URL", wide: true, addLabel: "添加备用地址", placeholder: "https://example.com/v1", hint: "API 根地址（如 /v1），多个地址按顺序故障转移。" },
       { type: "keys", path: ["key"], label: "密钥", wide: true, secret: true, addLabel: "添加备用密钥", placeholder: "sk-…", hint: "多个密钥按顺序轮换；也可在下方定义多个按模型选择的密钥池。" },
-      { type: "json", path: ["keyPools"], label: "密钥池（keyPools）", wide: true, rows: 5, hint: "JSON 对象，池名映射密钥字符串或数组；模型中的 keyPools 可指定一个或多个池，未指定时所有池均可用。" },
+      { type: "keyPools", path: ["keyPools"], label: "密钥池", wide: true, hint: "按池分组管理密钥；模型可选择一个或多个池，未指定时所有池均可用。" },
       { type: "headers", path: ["headers"], label: "固定请求头", wide: true, hint: "不要放 Authorization，认证使用密钥。" },
       B(["http1Only"], "强制 HTTP/1.1", "仅对本供应商生效。", { def: false }),
       B(["rejectUnauthorized"], "校验 HTTPS 证书", "关闭会跳过证书校验，仅用于自签名的开发环境。", { def: true }),
@@ -708,6 +744,7 @@
     switch (def.type) {
       case "urls": case "keys": return urlOrKeyField(ctx, def);
       case "json": return control(ctx, def);
+      case "keyPools": return keyPoolsField(ctx, def);
       case "headers": return headersField(ctx, def);
       case "prompt": return promptField(ctx, def);
       case "templates": return templatesField(ctx, def);
