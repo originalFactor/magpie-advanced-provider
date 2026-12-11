@@ -209,6 +209,12 @@
         return h("input", { type: "text", value: value ?? "", placeholder, spellcheck: "false", oninput: (e) => commit(textOf(e.target)) });
       case "textarea":
         return h("textarea", { rows: def.rows ?? 4, placeholder, spellcheck: "false", value: value ?? "", oninput: (e) => commit(textOf(e.target)) });
+      case "json": {
+        const raw = value === undefined ? "" : JSON.stringify(value, null, 2);
+        return h("textarea", { rows: def.rows ?? 5, placeholder: "{ \"pool-name\": [\"key\"] }", spellcheck: "false", class: "mono", value: raw,
+          onchange(e) { try { const parsed = e.target.value.trim() ? JSON.parse(e.target.value) : undefined; if (parsed !== undefined && !isObj(parsed)) throw new Error("必须是对象"); e.target.classList.remove("bad"); commit(parsed); }
+            catch (error) { e.target.classList.add("bad"); showStatus(`${def.label} JSON 无效：${error.message}`, "error"); } } });
+      }
       case "int": case "ratio":
         return h("input", { type: "number", value: value ?? "", placeholder, min: def.min, max: def.max, step: def.type === "ratio" ? "0.05" : "1", oninput: (e) => commit(numberOf(e.target)) });
       case "bool": {
@@ -651,7 +657,8 @@
     ] });
     if (provider) out.push({ title: "连接", fields: [
       { type: "urls", path: ["baseURL"], label: "Base URL", wide: true, addLabel: "添加备用地址", placeholder: "https://example.com/v1", hint: "API 根地址（如 /v1），多个地址按顺序故障转移。" },
-      { type: "keys", path: ["key"], label: "密钥", wide: true, secret: true, addLabel: "添加备用密钥", placeholder: "sk-…", hint: "多个密钥按顺序轮换。" },
+      { type: "keys", path: ["key"], label: "密钥", wide: true, secret: true, addLabel: "添加备用密钥", placeholder: "sk-…", hint: "多个密钥按顺序轮换；也可在下方定义多个按模型选择的密钥池。" },
+      { type: "json", path: ["keyPools"], label: "密钥池（keyPools）", wide: true, rows: 5, hint: "JSON 对象，池名映射密钥字符串或数组；模型中的 keyPools 可指定一个或多个池，未指定时所有池均可用。" },
       { type: "headers", path: ["headers"], label: "固定请求头", wide: true, hint: "不要放 Authorization，认证使用密钥。" },
       B(["http1Only"], "强制 HTTP/1.1", "仅对本供应商生效。", { def: false }),
       B(["rejectUnauthorized"], "校验 HTTPS 证书", "关闭会跳过证书校验，仅用于自签名的开发环境。", { def: true }),
@@ -700,6 +707,7 @@
   function renderField(ctx, def) {
     switch (def.type) {
       case "urls": case "keys": return urlOrKeyField(ctx, def);
+      case "json": return control(ctx, def);
       case "headers": return headersField(ctx, def);
       case "prompt": return promptField(ctx, def);
       case "templates": return templatesField(ctx, def);

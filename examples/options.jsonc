@@ -39,6 +39,8 @@
       "rejectUnauthorized": true, // false 跳过 HTTPS 证书校验；默认 true 验证证书；仅用于自签名证书的开发环境。
       "key": "replace-with-provider-key", // 非空字符串或非空数组；apiKey 是同义字段，不要用两者分别配置不同密钥。
       // "key": ["replace-with-primary-key", "replace-with-backup-key"],
+      // 可用 keyPools 按模型限制密钥；未指定模型池的模型默认可用全部密钥。
+      // "keyPools": { "fast": ["replace-with-fast-key"], "reasoning": ["replace-with-reasoning-key"] },
 
       // models 可用下面的对象格式设置客户端别名，也可写成 ["实际模型 ID"]。
       // 删去整个 models 字段，会用本供应商的密钥和 headers 请求 GET /models。
@@ -49,6 +51,7 @@
       "models": {
         "coder": {
           "id": "actual-upstream-model-id", // 上游实际模型 ID；客户端选择 responses-main/coder。
+          // "keyPools": "fast", // 或 ["fast", "reasoning"]；省略表示全池可用。
           "name": "代码模型", // 模型显示名称。
           "tool_call": true, // 声明模型支持工具调用，默认 true。
           "reasoning": true, // 声明推理能力，不等同于强制设置 reasoning effort。

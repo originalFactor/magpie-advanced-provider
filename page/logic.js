@@ -108,6 +108,8 @@
     const nonNeg = (value) => typeof value === "number" && Number.isFinite(value) && value >= 0;
     if (model.id !== undefined && (typeof model.id !== "string" || !model.id.trim())) out.push("id 必须是非空字符串");
     if (model.name !== undefined && (typeof model.name !== "string" || !model.name.trim())) out.push("name 必须是非空字符串");
+    const pools = model.keyPools ?? model.keyPool;
+    if (pools !== undefined && !(typeof pools === "string" && pools.trim()) && !(Array.isArray(pools) && pools.length && pools.every((v) => typeof v === "string" && v.trim()))) out.push("keyPools 必须是池名称或非空字符串数组");
     for (const k of ["tool_call", "reasoning", "temperature", "attachment"]) if (model[k] !== undefined && typeof model[k] !== "boolean") out.push(`${k} 必须是布尔值`);
     if (model.limit !== undefined) {
       if (!isObj(model.limit)) out.push("limit 必须是对象");
@@ -276,6 +278,7 @@
       else for (const url of asList(cfg.baseURL)) { const message = checkBase(url); if (message) { add("baseURL", `${url}：${message}`); break; } }
     }
     for (const field of ["key", "apiKey"]) if (cfg[field] !== undefined) { const bad = stringListError(cfg[field]); if (bad) add(field, bad); }
+    if (cfg.keyPools !== undefined && (!isObj(cfg.keyPools) || !Object.keys(cfg.keyPools).length || Object.entries(cfg.keyPools).some(([name, value]) => !name.trim() || stringListError(value)))) add("keyPools", "必须是池名称到非空密钥字符串数组的对象");
     if (cfg.key !== undefined && cfg.apiKey !== undefined
       && JSON.stringify(asList(cfg.key).map((v) => String(v).trim())) !== JSON.stringify(asList(cfg.apiKey).map((v) => String(v).trim()))) add("key", "key 与 apiKey 不一致");
     if (cfg.models !== undefined) {
@@ -340,7 +343,12 @@
       // 必填项及依赖 type 的路径规则必须在递归合并后检查。
       for (const e of checkinProblems(cfg.checkin)) if (!errors.some((error) => error.scope === scope && error.field === e.field)) add(scope, e.field, e.message);
       if (cfg.baseURL === undefined && !hasLayerError(scope, "baseURL")) add(scope, "baseURL", "请填写 Base URL");
-      if (cfg.key === undefined && cfg.apiKey === undefined) add(scope, "key", "请填写密钥");
+      if (cfg.key === undefined && cfg.apiKey === undefined && cfg.keyPools === undefined) add(scope, "key", "请填写密钥或密钥池");
+      const pools = new Set(Object.keys(isObj(cfg.keyPools) ? cfg.keyPools : {}));
+      if (isObj(cfg.models) && pools.size) for (const [alias, model] of Object.entries(cfg.models)) {
+        const selection = model?.keyPools ?? model?.keyPool;
+        if (selection !== undefined && asList(selection).some((name) => typeof name !== "string" || !pools.has(name))) add(scope, "models", `${alias}：keyPools 引用了未定义的密钥池`);
+      }
       const protocol = cfg.protocol ?? "responses";
       if (PROTOCOLS.includes(protocol)) {
         if (cfg.enableAlphaSearch === true && protocol !== "responses") add(scope, "enableAlphaSearch", "仅支持 responses 上游");

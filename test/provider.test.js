@@ -21,6 +21,24 @@ before(() => {
   };
 });
 
+test("key pools select model-specific credentials and default models use every pool", async (t) => {
+  const { createUpstreamFallback } = await import("../lib/upstream-fallback.js");
+  const config = { id: "p", baseURL: inputs.baseURL, keyPools: { fast: ["fast-key"], deep: ["deep-key"] },
+    models: { quick: { keyPools: "fast" }, think: { keyPools: ["deep"] }, shared: {} } };
+  const router = createUpstreamFallback(config, "p"), seen = [];
+  const mock = async (_url, init) => { seen.push(init.headers.get("authorization")); return Response.json({ ok: true }); };
+  await router.fetch("https://a.example/v1/responses", { method: "POST", body: JSON.stringify({ model: "quick" }) }, mock);
+  assert.deepEqual(seen, ["Bearer fast-key"]);
+  seen.length = 0;
+  await router.fetch("https://a.example/v1/responses", { method: "POST", body: JSON.stringify({ model: "shared" }) }, async (_url, init) => {
+    seen.push(init.headers.get("authorization"));
+    if (seen.length === 1) return new Response(null, { status: 503 });
+    return Response.json({ ok: true });
+  });
+  assert.deepEqual(new Set(seen), new Set(["Bearer fast-key", "Bearer deep-key"]));
+  assert.throws(() => providerSettings({ ...config, models: { bad: { keyPools: "missing" } } }, "p"), /密钥池/);
+});
+
 test("global and ordered templates merge before provider overrides", () => {
   const options = { global: { maxMessages: 10, summary: { enabled: true, maxTokens: 100 } },
     templates: { base: { maxMessages: 20, summary: { maxInputChars: 500 } }, strict: { maxMessages: 30, summary: { enabled: false } } },
