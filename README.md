@@ -158,7 +158,7 @@ magpie models
 
 可在供应商、全局或模板中配置 `checkin`。配置后注册 Magpie 原生 `auth.checkin`，由宿主提供签到入口与调度；可运行 `magpie accounts checkin` 手动签到，自动签到须在 Magpie 设置中启用。本插件不额外创建定时任务，不在加载配置、模型发现或推理时执行签到。供应商设置 `"checkin": false` 可以关闭继承的签到能力。
 
-配置页可选择「预设」或「自定义」。Xingchi 和 OmniAI 预设都将网页 refresh token 填在 `credential`，预设首次签到时自动换取 access token；自定义代码仍可单独使用 `credential` / `refreshToken`。这些都是签到用的独立网页凭据，与推理 `key` / `apiKey` 无关；配置中的令牌以明文保存，页面使用密码输入框，不要将真实令牌提交到版本库。页面仅提供代码编辑和语法高亮，不会执行签到代码，修改配置后须由宿主重载生效。
+配置页可选择「预设」或「自定义」。Xingchi 和 OmniAI 预设都将网页 refresh token 填在 `credential`，预设首次签到时自动换取 access token；也可用 `credentials` 字符串数组为多个账号逐个签到（配置后优先于单个 `credential`），共用签到超时并依次执行。自定义代码仍可单独使用 `credential` / `refreshToken`，多账号时宿主会为每个凭据调用一次代码，并提供完整 `ctx.credentials` 数组。以上都是签到用的独立网页凭据，与推理 `key` / `apiKey` 无关；配置中的令牌以明文保存，页面使用密码输入框/多行输入，不要将真实令牌提交到版本库。页面仅提供代码编辑和语法高亮，不会执行签到代码，修改配置后须由宿主重载生效。
 
 #### 内置预设：星驰（Xingchi）
 

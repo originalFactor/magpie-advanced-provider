@@ -106,6 +106,8 @@ test("签到配置在供应商、全局与模板中的页面校验和服务端�
     { type: "preset", preset: "xingchi", credential: "panel-refresh-token" },
     { type: "preset", preset: "omniai", credential: "web-refresh-token" },
     { type: "preset", preset: "xingchi", credential: " panel-refresh-token ", timeoutMs: 100 },
+    { type: "preset", preset: "xingchi", credentials: ["first-refresh-token", "second-refresh-token"] },
+    { type: "code", source: "return {};", credentials: ["first-jwt", "second-jwt"] },
     ...["module", "code"].flatMap((type) => ["", "custom-refresh"].map((refreshToken) => ({ type, source: "return {};", refreshToken }))),
     ...[null, false, 1, {}, [], "", "node:fs"].map((source) => ({ type: "preset", preset: "xingchi", credential: "panel-jwt", source })),
   ];
@@ -125,6 +127,9 @@ test("签到配置在供应商、全局与模板中的页面校验和服务端�
     ...[null, 1, false, [], {}].flatMap((credential) => ["module", "code"].map((type) => ({ type, source: "./checkin.mjs", credential }))),
     ...[null, 1, false, [], {}].flatMap((refreshToken) => ["preset", "module", "code"].map((type) => ({ type, preset: "xingchi", source: "return {};", credential: "panel-jwt", refreshToken }))),
     ...[null, 1, false, [], {}].map((credential) => ({ type: "preset", preset: "xingchi", credential, refreshToken: "refresh-token" })),
+    { type: "preset", preset: "xingchi", credentials: [] },
+    { type: "preset", preset: "omniai", credentials: ["valid", " "] },
+    ...[null, 1, false, {}, "token"].map((credentials) => ({ type: "code", source: "return {};", credentials })),
     ...[undefined, "", " \n "].flatMap((credential) => [undefined, "", " \t "].map((refreshToken) => ({ type: "preset", preset: "xingchi", credential, refreshToken }))),
   ];
   for (const place of placements) for (const [values, expected] of [[valid, true], [invalid, false]]) for (const checkin of values) {

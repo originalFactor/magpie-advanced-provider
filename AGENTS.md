@@ -28,6 +28,10 @@ Tests use `node:test` and `node:assert/strict`; no coverage threshold is configu
 
 The short Git history uses plain subjects such as `auto fetch models`; no formal prefix convention is established. Use concise, action-oriented subjects. Pull requests should describe the behavior change, link relevant issues, and report validation commands and results. Update the README and canonical configuration example when changing options or user-visible behavior.
 
+## Workflow & Branching
+
+正常的串行更改直接在当前分支进行，无需创建或切换分支。只有需要并行处理的更改才创建独立分支；任务完成后必须将更改合并回 `main`。
+
 ## Security & Configuration
 
 Keep real API keys and provider credentials out of commits and test fixtures. `.env`, `.state/`, coverage output, and package archives are ignored. Preserve credential redaction and provider isolation when changing logging, errors, or persistent state.

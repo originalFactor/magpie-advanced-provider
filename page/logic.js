@@ -78,10 +78,12 @@
     if (!isObj(checkin)) { add("checkin", "必须是 false 或签到配置对象"); return errors; }
     if ((!partial || checkin.type !== undefined) && !["preset", "module", "code", "upload"].includes(checkin.type)) add("checkin.type", "必须是 preset、module、code 或 upload");
     for (const field of ["credential", "refreshToken"]) if (checkin[field] !== undefined && typeof checkin[field] !== "string") add(`checkin.${field}`, "必须是字符串");
+    if (checkin.credentials !== undefined && (!Array.isArray(checkin.credentials) || !checkin.credentials.length
+      || checkin.credentials.some((value) => typeof value !== "string" || !value.trim()))) add("checkin.credentials", "必须是非空字符串数组");
     if (checkin.type === "preset") {
       if ((!partial || checkin.preset !== undefined) && !["xingchi", "omniai"].includes(checkin.preset)) add("checkin.preset", "必须是 xingchi 或 omniai");
-      if (!partial && !errors.some((e) => e.field === "checkin.credential")
-        && (typeof checkin.credential !== "string" || !checkin.credential.trim())) add("checkin.credential", "内置预设需要在 credential 填写 refresh token");
+      if (!partial && !errors.some((e) => e.field === "checkin.credential" || e.field === "checkin.credentials")
+        && (!checkin.credential?.trim() && !checkin.credentials?.length)) add("checkin.credential", "内置预设需要在 credential 或 credentials 填写 refresh token");
     } else if (!partial || ["module", "code", "upload"].includes(checkin.type)) {
       if ((!partial || checkin.source !== undefined) && (typeof checkin.source !== "string" || !checkin.source.trim())) add("checkin.source", "必须是非空字符串");
       else if (checkin.type === "module" && typeof checkin.source === "string"

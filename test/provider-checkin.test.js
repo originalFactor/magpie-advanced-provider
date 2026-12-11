@@ -57,14 +57,29 @@ test("presets and independent credentials validate without executing code", asyn
     { type: "preset", preset: "xingchi" }, { type: "preset", preset: "xingchi", credential: " " },
     { ...code("return {};"), refreshToken: 1 }, { type: "preset", preset: "xingchi", credential: "" },
     { type: "preset", preset: "xingchi", refreshToken: "panel-refresh" },
-    { ...code("return {};"), credential: {} }, { ...code("return {};"), credential: null }])
+    { ...code("return {};"), credential: {} }, { ...code("return {};"), credential: null },
+    { ...code("return {};"), credentials: [] }, { ...code("return {};"), credentials: ["valid", " "] },
+    { ...code("return {};"), credentials: "not-an-array" }])
     assert.throws(() => providerSettings({ ...base, checkin }, base.id), /checkin/);
   for (const checkin of [{ type: "preset", preset: "xingchi", credential: "panel-refresh" },
-    { type: "preset", preset: "omniai", credential: "panel-refresh" },
-    { ...code("return {};"), credential: "" }, { type: "module", source: "./unused.mjs", credential: "panel-jwt" }])
+    { type: "preset", preset: "omniai", credentials: ["panel-refresh", "second-refresh"] },
+    { ...code("return {};"), credentials: ["first", "second"] }, { ...code("return {};"), credential: "" },
+    { type: "module", source: "./unused.mjs", credential: "panel-jwt" }])
     assert.doesNotThrow(() => providerSettings({ ...base, checkin }, base.id));
   const hooks = await plugin(client, { providers: { checkin: { ...base, checkin: { type: "preset", preset: "xingchi", credential: "panel-jwt" } } } });
   assert.equal(typeof hooks.auth.checkin, "function");
+});
+
+test("multiple check-in credentials run sequentially and aggregate safe outcomes", async () => {
+  const checkin = { ...code(`
+    if (ctx.credential !== ctx.credentials[ctx.credential === "first-secret" ? 0 : 1]) throw new Error("wrong order");
+    return { outcome: ctx.credential === "first-secret" ? "claimed" : "done", message: ctx.credential, credit: 2 };
+  `), credentials: ["first-secret", "second-secret"] };
+  const result = await createProviderCheckin({ ...base, checkin })();
+  assert.equal(result.outcome, "claimed");
+  assert.equal(result.credit, 4);
+  assert.doesNotMatch(result.message, /first-secret|second-secret/);
+  assert.match(result.message, /1: \[REDACTED\].*2: \[REDACTED\]/);
 });
 
 test("credential reaches custom code independently and is redacted including Bearer form", async () => {

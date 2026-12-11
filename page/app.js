@@ -449,6 +449,14 @@
           : "可选的面板网页 access JWT，不是 API key；脚本通过 ctx.credential 读取（未配置时为空字符串）。清空输入会显式覆盖继承，重置恢复继承。" },
         h("input", { type: "password", "aria-label": "签到凭据（credential）", autocomplete: "off", spellcheck: "false", value: effective.credential ?? "",
           placeholder: preset ? `${omniai ? "OmniAI" : "Xingchi"} 网页 refresh token（必填）` : "可选凭据", oninput(e) { ctx.set(["checkin", "credential"], e.target.value); touch(); } })) : null,
+      active ? field(ctx, { path: ["checkin", "credentials"], label: "多账号签到凭据（credentials）", wide: true,
+        hint: "可选；每行一个 refresh token / access token，按顺序逐个签到。配置此项时优先于单个 credential。令牌明文保存在配置中。" },
+        h("textarea", { rows: 3, "aria-label": "多账号签到凭据（credentials）", autocomplete: "off", spellcheck: "false",
+          value: Array.isArray(effective.credentials) ? effective.credentials.join("\n") : "",
+          placeholder: "每行填写一个网页令牌", oninput(e) {
+            const credentials = e.target.value.split(/\r?\n/).map((value) => value.trim()).filter(Boolean);
+            ctx.set(["checkin", "credentials"], credentials.length ? credentials : undefined); touch();
+          } })) : null,
       active && !preset ? field(ctx, { path: ["checkin", "refreshToken"], label: "刷新令牌（refreshToken）", wide: true,
         hint: "可选；脚本通过 ctx.refreshToken 读取（未配置时为空字符串），自定义签到不会自动刷新令牌。清空输入会显式覆盖继承，重置恢复继承。" },
         h("input", { type: "password", "aria-label": "刷新令牌（refreshToken）", autocomplete: "off", spellcheck: "false", value: effective.refreshToken ?? "",
