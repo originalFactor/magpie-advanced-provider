@@ -1,7 +1,7 @@
 {
-  "name": "magpie-autocompact",
+  "name": "magpie-advanced-provider",
   "version": "1.0.0",
-  "description": "Provider-specific, transparent conversation compaction for the Magpie gateway",
+  "description": "Advanced provider management with conversation compaction, balance queries and check-in for the Magpie gateway",
   "type": "module",
   "main": "./autocompact.provider.js",
   "exports": {
@@ -12,6 +12,7 @@
     "autocompact.provider.js",
     "lib",
     "page",
+    "logo.svg",
     "examples",
     "README.md",
     "LICENSE"
@@ -32,15 +33,16 @@
   ],
   "license": "MIT",
   "magpie": {
-    "name": "自动上下文压缩",
+    "name": "高级供应商",
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCIgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiBmaWxsPSJub25lIj4KCiAgPHJlY3QgeD0iNCIgeT0iNCIgd2lkdGg9IjU2IiBoZWlnaHQ9IjU2IiByeD0iMTQiIGZpbGw9IiMwRjE3MkEiIC8+CiAgPHJlY3QgeD0iNC43NSIgeT0iNC43NSIgd2lkdGg9IjU0LjUiIGhlaWdodD0iNTQuNSIgcng9IjEzLjI1IiBzdHJva2U9IiMxRTI5M0IiIHN0cm9rZS13aWR0aD0iMS41IiAvPgoKCiAgPHBhdGggZD0iTTE0IDQ4TDI4IDM0TDMyIDM4TDE4IDUwQzE2LjUgNTEuMiAxNC4yIDUwLjUgMTQgNDhaIiBmaWxsPSIjMEVBNUU5IiAvPgogIDxwYXRoIGQ9Ik0xNyA1MUwzMCAzN0wzMyA0MEwyMSA1MkMxOS41IDUzIDE3LjUgNTIuNSAxNyA1MVoiIGZpbGw9IiMyREQ0QkYiIG9wYWNpdHk9IjAuODUiIC8+CgoKICA8cGF0aCBkPSJNMjQgMzhDMjQgMjggMzEgMjAgNDEgMThMNDcgMTZMNDUgMjFDNDcgMjMgNDcgMjcgNDQgMzFDNDAgMzYgMzMgNDAgMjQgMzhaIiBmaWxsPSIjRjhGQUZDIiAvPgoKCiAgPHBhdGggZD0iTTM1IDIwQzM3LjUgMTYuNSA0MS41IDE1IDQ1LjUgMTYuNUw1MSAxOC41TDQ2LjUgMjFDNDUuNSAyNCA0Mi41IDI2IDM5IDI2QzM2LjUgMjYgMzQuNSAyMy41IDM1IDIwWiIgZmlsbD0iIzFFMjkzQiIgc3Ryb2tlPSIjRjhGQUZDIiBzdHJva2Utd2lkdGg9IjEuNSIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIgLz4KCgogIDxwYXRoIGQ9Ik0yNSAzN0MyNyAyOSAzMyAyNCA0MCAyNEMzOCAyOSAzMyAzNSAyNSAzN1oiIGZpbGw9IiMzMzQxNTUiIC8+CgoKICA8Y2lyY2xlIGN4PSI0My41IiBjeT0iMTkiIHI9IjEuMiIgZmlsbD0iIzM4QkRGOCIgLz4KCgogIDxjaXJjbGUgY3g9IjE3IiBjeT0iMTciIHI9IjYiIGZpbGw9IiMwMjg0QzciIC8+CiAgPHBhdGggZD0iTTE3IDEzLjVMMTcuOSAxNi4xTDIwLjUgMTdMMTcuOSAxNy45TDE3IDIwLjVMMTYuMSAxNy45TDEzLjUgMTdMMTYuMSAxNi4xTDE3IDEzLjVaIiBmaWxsPSIjRkZGRkZGIiAvPgo8L3N2Zz4=",
     "options": {
       "providers": {}
     },
     "page": {
-      "title": "自动上下文压缩配置",
+      "title": "高级供应商",
       "titles": {
-        "zh": "自动上下文压缩配置",
-        "en": "Auto Compaction Settings"
+        "zh": "高级供应商",
+        "en": "Advanced Provider"
       },
       "file": "page/index.html"
     }

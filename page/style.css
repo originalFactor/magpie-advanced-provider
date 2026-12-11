@@ -11,7 +11,7 @@
 body { margin: 0; color: var(--fg); background: var(--bg); font: 14px/1.55 system-ui, sans-serif; }
 h1, h2, h3, p { margin: 0; }
 
-.topbar { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 24px; border-bottom: 1px solid var(--line); background: var(--bg); }
+.topbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 24px; border-bottom: 1px solid var(--line); background: var(--bg); }
 h1 { font-size: 20px; letter-spacing: -.02em; }
 .eyebrow { color: var(--accent); font-size: 10px; font-weight: 700; letter-spacing: .12em; }
 .top-actions { display: flex; align-items: center; gap: 10px; min-width: 0; }
@@ -20,7 +20,7 @@ output.error { color: var(--danger); opacity: 1; }
 output.ok { color: var(--ok); opacity: 1; }
 
 .layout { display: grid; grid-template-columns: 240px minmax(0, 1fr); align-items: start; width: min(1180px, 100%); margin: 0 auto; }
-.sidebar { position: sticky; top: 57px; max-height: calc(100vh - 57px); overflow: auto; padding: 16px 12px 24px 24px; }
+.sidebar { position: sticky; top: 0; max-height: 100vh; overflow: auto; padding: 16px 12px 24px 24px; }
 .content { padding: 20px 24px 64px 12px; min-width: 0; }
 
 .nav-head { display: flex; align-items: center; justify-content: space-between; margin: 18px 0 6px; padding: 0 8px; font-size: 11px; font-weight: 700; letter-spacing: .06em; opacity: .65; }

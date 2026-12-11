@@ -364,7 +364,7 @@ async function request(path, body, headers = {}, expectedStatus = 200) {
 }
 
 async function configure(overrides = {}) {
-  await command(["plugin", "options", "magpie-autocompact", JSON.stringify({ global: { balance: false }, providers: { session: {
+  await command(["plugin", "options", resolve("."), JSON.stringify({ global: { balance: false }, providers: { session: {
     key: "local-session-key", baseURL: `${upstreamURL}/v1`, models: ["test"], stateDir: join(sandbox, "session-state"), http1Only: true,
     maxMessages: 4, enablePack: true, headers: { "session-id": "codex-integration-client", "thread-id": "codex-integration-client" }, ...overrides,
   }, ...(overrides.summary?.provider === "summary-helper" ? { "summary-helper": {
@@ -565,7 +565,7 @@ async function testSessions() {
     chat_upstream: { protocol: "chat", baseURL: `${upstreamURL}/v1`, key: "configured-chat-key", models: ["chat-test"], maxMessages: 6, enablePack: false, compactionNotice: true },
     anthropic_upstream: { protocol: "anthropic", baseURL: `${upstreamURL}/v1`, key: "configured-anthropic-key", models: ["anthropic-test"], maxMessages: 6, enablePack: true, compactionNotice: true },
   } };
-  await command(["plugin", "options", "magpie-autocompact", JSON.stringify(multi)]);
+  await command(["plugin", "options", resolve("."), JSON.stringify(multi)]);
   const multiple = JSON.parse(await command(["plugin", "list", "--json"]));
   assert.deepEqual(multiple.loaded.find((p) => p.spec === resolve(".")).provides.sort(), ["anthropic_upstream", "chat_upstream", "compact_a", "compact_b"]);
   assert.equal(multiple.providers.find((provider) => provider.id === "compact_a")?.searches, true, "Magpie must register the provider as supporting native search");
@@ -628,7 +628,7 @@ async function testSessions() {
   multi.providers.compact_a.key = "rotated-key-a";
   // Reorder providers as well: export positions must not define identity.
   multi.providers = { compact_b: multi.providers.compact_b, compact_a: multi.providers.compact_a, chat_upstream: multi.providers.chat_upstream, anthropic_upstream: multi.providers.anthropic_upstream };
-  await command(["plugin", "options", "magpie-autocompact", JSON.stringify(multi)]);
+  await command(["plugin", "options", resolve("."), JSON.stringify(multi)]);
   await startGateway();
   await request("responses", { model: "compact_a/test", input: "after key update", stream: false });
   assert.equal(upstreamCredentials.at(-1), "Bearer rotated-key-a");
@@ -645,7 +645,7 @@ async function testCheckins() {
     return { outcome: "claimed", credit: (await response.json()).credit, message: ctx.id + " signed in" };
   `;
   const shared = { models: { test: {} }, baseURL: `${billingURL}/v1`, balance: false, http1Only: true, icon: `${upstreamURL}/favicon.ico` };
-  await command(["plugin", "options", "magpie-autocompact", JSON.stringify({ providers: {
+  await command(["plugin", "options", resolve("."), JSON.stringify({ providers: {
     checkin_code: { ...shared, key: "checkin-code-key", checkin: { type: "code", source, credential: "custom-panel-token" } },
     checkin_preset: { ...shared, key: "preset-inference-secret", headers: { cookie: "preset-inference-cookie" },
       checkin: { type: "preset", preset: "xingchi", credential: "preset-refresh-seed" } },
@@ -699,7 +699,7 @@ async function testCheckins() {
 async function testBalances() {
   await stopGateway();
   const shared = { models: { test: { name: "Local balance model" } }, http1Only: true, icon: `${upstreamURL}/favicon.ico` };
-  await command(["plugin", "options", "magpie-autocompact", JSON.stringify({ providers: {
+  await command(["plugin", "options", resolve("."), JSON.stringify({ providers: {
     balance_a: { ...shared, baseURL: [`${billingURL}/v1`, `${billingURL}/backup/v1`], key: ["balance-key-a", "balance-fallback-key", " balance-key-a "] },
     balance_b: { ...shared, baseURL: `${billingURL}/v1`, apiKey: "balance-key-b", balance: "openai" },
     balance_sub2api: { ...shared, baseURL: [`${billingURL}/proxy/v1`, `${billingURL}/backup/v1`], key: "balance-sub2api-key", balance: "sub2api", protocol: "anthropic" },
@@ -784,7 +784,7 @@ async function testFallback() {
   const assertFallbackAttempts = (start, pairs, method = "POST", path = "/v1/responses") => {
     assert.deepEqual(fallbackAttempts.slice(start), pairs.map((pair) => ({ pair, method, path })));
   };
-  await command(["plugin", "options", "magpie-autocompact", JSON.stringify({ providers: { fallback: fallbackConfig } })]);
+  await command(["plugin", "options", resolve("."), JSON.stringify({ providers: { fallback: fallbackConfig } })]);
   let fallbackStart = fallbackAttempts.length;
   await startGateway();
   assertFallbackAttempts(fallbackStart, []);
@@ -819,7 +819,7 @@ async function testFallback() {
   await stopGateway();
   fallbackSuccess = initialPairs[3];
   const { key: fallbackKeys, models: fallbackModels, ...discoveryConfig } = fallbackConfig;
-  await command(["plugin", "options", "magpie-autocompact", JSON.stringify({ providers: { fallback_discovery: { ...discoveryConfig, apiKey: fallbackKeys } } })]);
+  await command(["plugin", "options", resolve("."), JSON.stringify({ providers: { fallback_discovery: { ...discoveryConfig, apiKey: fallbackKeys } } })]);
   // The options CLI may launch its own plugin host; only observe the serving
   // process below, since each process deliberately starts with fresh queues.
   fallbackStart = fallbackAttempts.length;
@@ -833,7 +833,7 @@ async function testFallback() {
 
   // Explicit sessions keep their own successful key even when another session
   // changes the provider's shared fallback order. Short inputs avoid compaction.
-  await command(["plugin", "options", "magpie-autocompact", JSON.stringify({ providers: { fallback_sessions: {
+  await command(["plugin", "options", resolve("."), JSON.stringify({ providers: { fallback_sessions: {
     ...fallbackConfig, stateDir: join(sandbox, "fallback-session-state"),
   } } })]);
   fallbackSessionSuccess.set("affinity-A", new Set([initialPairs[0]]));
@@ -928,7 +928,7 @@ try {
   // Empty configuration removes all registrations without reviving the old
   // form/account metadata path. Previously saved credentials are retained.
   await stopGateway();
-  await command(["plugin", "options", "magpie-autocompact", JSON.stringify({ providers: {} })]);
+  await command(["plugin", "options", resolve("."), JSON.stringify({ providers: {} })]);
   const empty = JSON.parse(await command(["plugin", "list", "--json"]));
   assert.deepEqual(empty.loaded.find((p) => p.spec === resolve(".")).provides ?? [], []);
   const retainedCredentials = JSON.parse(await readFile(join(sandbox, ".config/magpie/plugin-auth.json"), "utf8"));

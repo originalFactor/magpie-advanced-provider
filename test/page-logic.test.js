@@ -608,6 +608,33 @@ test("页面使用的所有脚本都存在并被 HTML 引用", () => {
   assert.ok(html.indexOf("logic.js") < html.indexOf("app.js"));
 });
 
+test("插件与配置页使用高级供应商名称，顶栏随页面滚动", () => {
+  const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  const html = readFileSync(new URL("../page/index.html", import.meta.url), "utf8");
+  const css = readFileSync(new URL("../page/style.css", import.meta.url), "utf8");
+  assert.equal(pkg.name, "magpie-advanced-provider");
+  assert.equal(pkg.magpie.name, "高级供应商");
+  assert.equal(pkg.magpie.page.title, "高级供应商");
+  assert.equal(pkg.magpie.page.titles.zh, "高级供应商");
+  assert.equal(pkg.magpie.page.titles.en, "Advanced Provider");
+  assert.match(html, /<title>高级供应商<\/title>/);
+  assert.match(html, /<h1>高级供应商<\/h1>/);
+  for (const rule of css.matchAll(/\.topbar\s*\{([^}]+)\}/g)) {
+    assert.doesNotMatch(rule[1], /position\s*:\s*(sticky|fixed)|\btop\s*:|z-index\s*:/);
+  }
+  assert.match(css, /\.sidebar\s*\{[^}]*top:\s*0;[^}]*max-height:\s*100vh;/);
+  for (const id of ["status", "save", "revert"]) assert.ok(html.includes(`id="${id}"`));
+});
+
+test("插件图标引用随包发布的 logo.svg", () => {
+  const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  assert.match(pkg.magpie.icon, /^data:image\/svg\+xml;base64,/);
+  assert.ok(pkg.files.includes("logo.svg"));
+  const svg = readFileSync(new URL("../logo.svg", import.meta.url), "utf8");
+  assert.equal(Buffer.from(pkg.magpie.icon.split(",")[1], "base64").toString("utf8"), svg);
+  assert.match(svg, /<svg\b[^>]*xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
+});
+
 // ---------- 手动模型元数据与 pi catalog ----------
 import { enrichModels } from "../lib/model-metadata.js";
 import { accountModels, providerSettings } from "../lib/provider-config.js";

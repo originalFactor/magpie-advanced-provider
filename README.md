@@ -1,16 +1,77 @@
-# Magpie 自动上下文压缩
+<div align="center">
+  <a href="https://github.com/originalFactor/magpie-advanced-provider">
+    <img src="logo.svg" alt="高级供应商 Logo" width="96" height="96">
+  </a>
+  <h1>Magpie 高级供应商</h1>
+  <p>面向 Magpie 的多供应商 Provider 插件，提供自动上下文压缩、余额查询和供应商签到。</p>
+  <p>
+    <a href="https://github.com/originalFactor/magpie-advanced-provider/issues">报告问题</a>
+    ·
+    <a href="https://github.com/originalFactor/magpie-advanced-provider/pulls">提交改进</a>
+    ·
+    <a href="LICENSE">MIT License</a>
+  </p>
+</div>
 
-Magpie 的 Provider 插件。对话历史超过设定条数时，自动压缩上下文，让长对话继续进行。
+<div align="center">
+  <a href="https://github.com/originalFactor/magpie-advanced-provider/stargazers"><img src="https://img.shields.io/github/stars/originalFactor/magpie-advanced-provider?style=flat-square" alt="GitHub stars"></a>
+  <a href="https://github.com/originalFactor/magpie-advanced-provider/issues"><img src="https://img.shields.io/github/issues/originalFactor/magpie-advanced-provider?style=flat-square" alt="GitHub issues"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/originalFactor/magpie-advanced-provider?style=flat-square" alt="License"></a>
+</div>
+
+Magpie 的高级 Provider 插件，支持多供应商管理、自动上下文压缩、余额查询和供应商签到。对话历史超过设定条数时，自动压缩上下文，让长对话继续进行。
+
+仓库与包名：`magpie-advanced-provider`（原 `magpie-autocompact`）。从旧版本升级时，请备份原插件的 options，以新名称重新注册插件并导入配置；插件改名不自动迁移宿主保存的 options。默认状态目录仍沿用 `magpie-autocompact`，保留已有会话和签到状态。
 
 支持 OpenAI Responses、Chat Completions 和 Anthropic Messages。
 
+<details>
+  <summary>目录</summary>
+
+- [功能](#功能)
+- [安装](#安装)
+- [使用](#使用)
+  - [图形化配置](#图形化配置)
+- [配置](#配置)
+  - [余额显示](#余额显示)
+  - [供应商签到：内置预设与自定义](#供应商签到内置预设与自定义)
+  - [同供应商多地址与密钥 fallback](#同供应商多地址与密钥-fallback)
+  - [会话密钥粘性](#会话密钥粘性)
+  - [响应和上下文行为](#响应和上下文行为)
+- [开发](#开发)
+- [参与贡献](#参与贡献)
+- [许可证](#许可证)
+- [致谢](#致谢)
+
+</details>
+
+## 功能
+
+- 支持 OpenAI Responses、Chat Completions 和 Anthropic Messages。
+- 支持多供应商、配置模板、备用 Base URL 和备用密钥。
+- 自动执行原生压缩、摘要和打包，帮助长对话继续进行。
+- 支持供应商余额显示、签到预设和可信自定义签到代码。
+- 提供图形化配置页和严格 JSON 配置方式。
+
 ## 安装
 
-在插件目录运行：
+### 环境要求
+
+- 已安装 Magpie，且 `magpie` 命令可用；插件运行在 Magpie 的 Bun 宿主内。
+- 使用下方命令导入带注释的配置时，需要 PowerShell 7 或更高版本。
+- 仅开发和测试需要 Node.js 22.13 或更高版本；插件没有 npm 运行时依赖，无需构建。
+
+### 快速开始
+
+克隆仓库并注册插件：
 
 ```powershell
+git clone https://github.com/originalFactor/magpie-advanced-provider.git
+Set-Location magpie-advanced-provider
 magpie plugin add "$PWD"
 ```
+
+若已下载源码，直接在插件目录运行 `magpie plugin add "$PWD"` 即可。本地路径安装时，Magpie 按目录名识别插件。插件图标使用随包发布的 [`logo.svg`](logo.svg)，并在 `package.json` 的 `magpie.icon` 中内嵌为 SVG data URI，无需外部图床。
 
 ## 使用
 
@@ -24,15 +85,15 @@ magpie plugin add "$PWD"
 $options = Get-Content -Raw -Encoding utf8 examples/options.jsonc |
   ConvertFrom-Json -ErrorAction Stop |
   ConvertTo-Json -Depth 100 -Compress
-magpie plugin options magpie-autocompact $options
+magpie plugin options magpie-advanced-provider $options
 magpie models
 ```
 
-修改配置后，重新运行导入命令。
+修改配置后，重新运行导入命令。若本地插件目录尚未改名，可在该目录使用 `magpie plugin options "$PWD" $options`，以完整路径定位插件。
 
 ### 图形化配置
 
-也可以在 Magpie 的插件页面中打开“自动上下文压缩配置”，直接用表单编辑，无需手写 JSON：
+也可以在 Magpie 的插件页面中打开“高级供应商”，直接用表单编辑，无需手写 JSON：
 
 - 左侧导航分为全局设置、模板、供应商三类，可新建、复制、重命名和删除；重命名模板或供应商时，会同步更新引用它们的 `templates` 和 `summary.provider`。
 - 每个字段会显示继承值或默认值，已设置的字段可点“重置”恢复继承。`baseURL` 和 `key` 支持多个条目（fallback / 轮换），密钥默认以密码框显示。
@@ -41,7 +102,7 @@ magpie models
 - 点击“补全”或“补全全部”，按 pi catalog 补全模型元数据；也可在底部输入 catalog 模型 ID 直接添加。页面沙箱不能联网，所以数据来自随包发布的离线快照 `page/catalog.js`，需要更新时运行 `npm run update:catalog`。匹配规则与插件运行时一致：先看 `供应商/模型 ID` 前缀，再优先同源 `baseURL` 和官方供应商。默认只补全空白字段，勾选“覆盖已有值”才会改写已有内容；推理档位已有的内容始终保留。
 - 校验规则与插件加载时一致；有问题的项会在导航中显示红色计数，存在未解决问题时无法保存。
 - “JSON 源码”页可直接编辑完整配置（严格 JSON，不支持注释）。
-- 保存后写入插件自己的 options，需要 Magpie 重新加载插件后生效。`Ctrl+S` 同样可以保存。
+- 顶栏随页面滚动，不悬浮遮挡内容；保存和还原按钮位于页面顶部。保存后写入插件自己的 options，需要 Magpie 重新加载插件后生效。`Ctrl+S` 同样可以保存。
 
 ## 配置
 
@@ -281,10 +342,22 @@ npm run test:integration -- --fallback-only
 npm run test:integration -- --checkin-only
 ```
 
-## LICENSE
+## 参与贡献
+
+欢迎通过 [Issues](https://github.com/originalFactor/magpie-advanced-provider/issues) 报告问题或提出建议，也欢迎提交 Pull Request。
+
+1. Fork 本仓库并创建功能分支。
+2. 修改代码，为行为变化补充测试，并同步配置示例和文档。
+3. 运行 `npm test`；涉及宿主注册或传输行为时，再运行相应集成测试。
+4. 提交 Pull Request，说明变更内容及验证结果。
+
+报告问题时请提供 Magpie 版本、复现步骤和已脱敏的配置；不要附带真实密钥、签到令牌或对话正文。
+
+## 许可证
 
 本项目使用 MIT License，详见 [`LICENSE`](LICENSE)。
 
 ## 致谢
 
-感谢 Magpie 项目及所有为本项目提供反馈和贡献的使用者与维护者。
+- 感谢 Magpie 项目及所有为本项目提供反馈和贡献的使用者与维护者。
+- README 结构参考 [Best-README-Template](https://github.com/othneildrew/Best-README-Template)。

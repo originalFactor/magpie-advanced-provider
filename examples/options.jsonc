@@ -1,4 +1,4 @@
-// 完整配置示例：所有供应商统一放在 providers 中。
+// 高级供应商（magpie-advanced-provider）完整配置示例：所有供应商统一放在 providers 中。
 // 这是 JSONC（带注释的 JSON），不能原样传给 Magpie 的严格 JSON 参数。
 // 请按 README 的 PowerShell 7+ 命令解析、去掉注释后再导入。
 // 首先修改 responses-main 的地址、密钥和模型；其他条目默认禁用，按需启用或删除。
