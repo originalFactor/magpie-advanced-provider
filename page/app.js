@@ -32,6 +32,7 @@
   const state = { options: {}, saved: "", sel: { kind: "global" }, errors: [], jsonText: "" };
   const stash = new WeakMap();
   let errorSlots = new Map();
+  let renderVersion = 0;
 
   function showStatus(message, kind = "") {
     status.textContent = message;
@@ -342,17 +343,19 @@
     } };
     const own = ctx.layer.checkin, inherited = ctx.inherited.checkin;
     const effective = L.mergeConfig({ checkin: clone(inherited) }, own === undefined ? {} : { checkin: own }).checkin;
-    const customType = (value) => ["module", "code"].includes(value?.type);
-    const mode = own === undefined ? "" : own === false ? "disabled" : customType(effective) ? "custom" : isObj(effective) ? effective.type : "invalid";
-    const label = (value) => value === undefined || value === false ? "关闭" : value?.type === "preset" ? "预设" : customType(value) ? "自定义" : "无效配置";
+    const customType = (value) => ["code", "upload"].includes(value?.type);
+    const customOrLegacy = (value) => customType(value) || value?.type === "module";
+    const mode = own === undefined ? "" : own === false ? "disabled" : customOrLegacy(effective) ? "custom" : isObj(effective) ? effective.type : "invalid";
+    const label = (value) => value === undefined || value === false ? "关闭" : value?.type === "preset" ? "预设" : customOrLegacy(value) ? "自定义" : "无效配置";
     const switchMode = (next) => {
       const bucket = { ...stash.get(ctx.layer) };
+      if (next === "custom" && bucket.checkinCustomType === "module") bucket.checkinCustomType = "code";
       const current = L.mergeConfig({ checkin: clone(inherited) }, ctx.layer.checkin === undefined ? {} : { checkin: ctx.layer.checkin }).checkin;
       if (isObj(current)) bucket.checkin = clone(current);
-      if (customType(current)) bucket.checkinCustomType = current.type;
+      if (customOrLegacy(current)) bucket.checkinCustomType = current.type;
       stash.set(ctx.layer, bucket);
       const previous = isObj(current) ? current : bucket.checkin ?? inherited;
-      ctx.set(["checkin"], L.checkinForMode(previous, next === "custom" ? bucket.checkinCustomType ?? "custom" : next));
+      ctx.set(["checkin"], L.checkinForMode(previous, next === "custom" ? (bucket.checkinCustomType === "module" ? "code" : bucket.checkinCustomType ?? "custom") : next));
       renderMain(); touch();
     };
     const picker = h("select", { "aria-label": "签到方式", onchange: (e) => switchMode(e.target.value) },
@@ -361,15 +364,34 @@
       h("option", { value: "preset", selected: mode === "preset" }, "预设"),
       h("option", { value: "custom", selected: mode === "custom" }, "自定义"),
       !["", "disabled", "preset", "custom"].includes(mode) ? h("option", { value: mode ?? "invalid", selected: true }, "无效配置，请选择方式") : null);
-    const active = isObj(effective), preset = effective?.type === "preset", custom = customType(effective), code = effective?.type === "code";
+    const active = isObj(effective), preset = effective?.type === "preset", custom = customOrLegacy(effective), code = effective?.type === "code";
     const omniai = preset && effective.preset === "omniai";
-    const sourceDef = { path: ["checkin", "source"], label: code ? "异步函数体（source）" : "本地模块路径（source）", wide: true,
-      hint: code ? "只填写 async function(ctx) 的函数体，可用 await / return；不要填写 export、完整函数或函数表达式。"
-        : "相对路径从插件包根目录解析，也可使用绝对路径（含 Windows 盘符）；不能填写 http:、file:、node: 等 URL。模块需 export default async function(ctx)。" };
-    const source = custom ? h(code ? "textarea" : "input", { type: code ? null : "text", rows: code ? 9 : null, class: code ? "mono" : null,
-      "aria-label": sourceDef.label, spellcheck: "false", value: effective.source ?? "",
-      placeholder: code ? "const response = await ctx.fetch(\"checkin\", { method: \"POST\", headers: ctx.headers });\nreturn { outcome: response.ok ? \"done\" : \"failed\" };" : "./checkin.mjs",
-      oninput(e) { ctx.set(["checkin", "source"], e.target.value); touch(); } }) : null;
+    const legacy = effective?.type === "module";
+    const sourceDef = { path: ["checkin", "source"], label: code ? "异步函数体（source）" : "模块代码（source）", wide: true,
+      hint: code ? "只填写 async function(ctx) 的函数体，可用 await / return；不要填写 export、完整函数或函数表达式。上传文件会切换为模块代码。"
+        : "填写或上传 UTF-8 JS / MJS 模块，需 export default async function(ctx)。内容随配置保存，不依赖本地路径；不支持相对路径导入。" };
+    let uploadRequest = 0;
+    const source = custom && !legacy ? javascriptEditor(effective.source ?? "", sourceDef.label,
+      code ? "const response = await ctx.fetch(\"checkin\", { method: \"POST\", headers: ctx.headers });\nreturn { outcome: response.ok ? \"done\" : \"failed\" };" : "export default async function(ctx) {\n  return { outcome: \"done\" };\n}",
+      (value) => { uploadRequest++; ctx.set(["checkin", "source"], value); touch(); }) : null;
+    const version = renderVersion;
+    const fileInput = custom ? h("input", { type: "file", accept: ".js,.mjs,text/javascript,application/javascript", "aria-label": "上传签到文件",
+      async onchange(e) {
+        const file = e.target.files?.[0];
+        const request = ++uploadRequest;
+        if (!file) return;
+        try {
+          if (!/\.(?:m?js)$/i.test(file.name)) throw new Error("请选择 .js 或 .mjs 文件");
+          const text = (await file.text()).replace(/^﻿/, "");
+          if (version !== renderVersion || request !== uploadRequest) return;
+          if (!text.trim()) throw new Error("文件内容为空，请选择包含签到模块代码的文件");
+          const current = L.mergeConfig({ checkin: clone(inherited) }, ctx.layer.checkin === undefined ? {} : { checkin: ctx.layer.checkin }).checkin;
+          ctx.set(["checkin"], { ...L.checkinForMode(current, "upload"), source: text });
+          renderMain(); touch(); showStatus("已载入文件，请检查代码后保存配置。");
+        } catch (error) {
+          if (version === renderVersion && request === uploadRequest) showStatus(error.message === "请选择 .js 或 .mjs 文件" || error.message?.startsWith("文件内容为空") ? error.message : "读取文件失败，请重新选择文件。", "error");
+        } finally { e.target.value = ""; }
+      } }) : null;
     return h("div", { class: "field wide stack" },
       field(ctx, def, picker),
       preset ? field(ctx, { path: ["checkin", "preset"], label: "签到预设", wide: true,
@@ -379,11 +401,16 @@
         h("option", { value: "xingchi", selected: effective.preset === "xingchi" }, "Xingchi（签到+抽奖+盲盒）"),
         h("option", { value: "omniai", selected: omniai }, "OmniAI（refresh token 签到）"),
         !["xingchi", "omniai"].includes(effective.preset) ? h("option", { value: effective.preset ?? "", selected: true }, "请选择有效预设") : null)) : null,
-      custom ? field(ctx, { path: ["checkin", "type"], label: "自定义方式", wide: true, hint: "两种自定义方式共用 source，切换时请检查内容。" },
+      custom ? field(ctx, { path: ["checkin", "type"], label: "自定义方式", wide: true, hint: "函数体与模块共用 source，切换后请按对应格式检查代码。" },
         h("select", { "aria-label": "自定义方式", onchange: (e) => switchMode(e.target.value) },
-          h("option", { value: "module", selected: !code }, "本地 JS / MJS 模块"),
-          h("option", { value: "code", selected: code }, "内联异步函数体"))) : null,
-      custom ? h("p", { class: "hint warn" }, "仅运行你信任的代码：签到在 Magpie 宿主执行，不是沙箱，可访问凭据及宿主资源。配置页不会导入、执行或预览代码。") : null,
+          h("option", { value: "code", selected: code }, "异步函数体"),
+          h("option", { value: "upload", selected: effective.type === "upload" }, "模块代码（支持上传）"),
+          legacy ? h("option", { value: "legacy", selected: true, disabled: true }, "旧配置（请上传文件替换）") : null)) : null,
+      custom ? h("div", { class: "stack" },
+        h("label", { class: "inline" }, "上传签到文件", fileInput),
+        h("p", { class: "hint" }, "选择 .js / .mjs 文件会替换 source 并切换为模块代码；仅在浏览器读取，保存配置后由宿主执行。"),
+        legacy ? h("p", { class: "hint warn" }, "当前配置仍引用旧本地模块，未修改时继续兼容。页面不再编辑文件路径，请上传文件替换，或切换到代码方式。") : null) : null,
+      custom ? h("p", { class: "hint warn" }, "仅运行你信任的代码：签到在 Magpie 宿主执行，不是沙箱，可访问凭据及宿主资源。配置页只做语法高亮，不导入或执行代码。") : null,
       active ? field(ctx, { path: ["checkin", "credential"], label: "签到凭据（credential）", wide: true,
         hint: preset ? `${omniai ? "OmniAI" : "Xingchi"} 网页 refresh token，必填；不是 API key。首次签到时换取 access token，令牌轮换和过期续期由预设自动处理并保存在私有签到状态。清空输入会显式覆盖继承，重置恢复继承。`
           : "可选的面板网页 access JWT，不是 API key；脚本通过 ctx.credential 读取（未配置时为空字符串）。清空输入会显式覆盖继承，重置恢复继承。" },
@@ -393,7 +420,7 @@
         hint: "可选；脚本通过 ctx.refreshToken 读取（未配置时为空字符串），自定义签到不会自动刷新令牌。清空输入会显式覆盖继承，重置恢复继承。" },
         h("input", { type: "password", "aria-label": "刷新令牌（refreshToken）", autocomplete: "off", spellcheck: "false", value: effective.refreshToken ?? "",
           placeholder: "可选网页刷新令牌", oninput(e) { ctx.set(["checkin", "refreshToken"], e.target.value); touch(); } })) : null,
-      custom ? field(ctx, sourceDef, source) : null,
+      custom && !legacy ? field(ctx, sourceDef, source) : null,
       active ? simple(ctx, { type: "int", path: ["checkin", "timeoutMs"], label: "签到超时（ms）", min: 100, def: 15000, hint: "至少 100 的整数，默认 15000；0 不允许。留空继承或使用默认值。" }) : null,
       custom ? h("details", {}, h("summary", {}, "ctx 与返回结果约定"),
         h("div", { class: "stack" },
@@ -727,6 +754,32 @@
     return out + escapeHtml(text.slice(last)) + "\n ";
   }
 
+  // 仅做词法着色，容忍未完成的输入；所有源码先转义，不解析 HTML 或执行 JS。
+  function highlightJavascript(text) {
+    const re = /\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|"(?:\\[\s\S]|[^"\\])*"?|'(?:\\[\s\S]|[^'\\])*'?|`(?:\\[\s\S]|[^`\\])*`?|\b(?:async|await|break|case|catch|class|const|continue|debugger|default|delete|do|else|export|extends|finally|for|from|function|if|import|in|instanceof|let|new|of|return|static|super|switch|this|throw|try|typeof|var|void|while|yield)\b|\b(?:true|false|null|undefined)\b|\b(?:0[xob][\da-f]+|\d+(?:\.\d+)?(?:e[+-]?\d+)?n?)\b|[{}[\]();,.:]/gi;
+    let out = "", last = 0;
+    for (const match of text.matchAll(re)) {
+      const token = match[0];
+      const cls = token.startsWith("//") || token.startsWith("/*") ? "tk-comment" : /^["'`]/.test(token) ? "tk-str"
+        : /^\d/.test(token) ? "tk-num" : /^(true|false|null|undefined)$/.test(token) ? "tk-lit"
+          : /^[\w]+$/.test(token) ? "tk-key" : "tk-punc";
+      out += escapeHtml(text.slice(last, match.index)) + `<span class="${cls}">${escapeHtml(token)}</span>`;
+      last = match.index + token.length;
+    }
+    return out + escapeHtml(text.slice(last)) + "\n ";
+  }
+
+  function javascriptEditor(value, label, placeholder, onChange) {
+    const pre = h("pre", { class: "mono", "aria-hidden": "true" });
+    const area = h("textarea", { class: "mono", spellcheck: "false", wrap: "off", "aria-label": label,
+      autocapitalize: "off", autocomplete: "off", value, placeholder,
+      oninput() { paint(); onChange(area.value); },
+      onscroll() { pre.scrollTop = area.scrollTop; pre.scrollLeft = area.scrollLeft; } });
+    const paint = () => { pre.innerHTML = highlightJavascript(area.value); pre.scrollTop = area.scrollTop; pre.scrollLeft = area.scrollLeft; };
+    paint();
+    return h("div", { class: "json-editor code-editor" }, pre, area);
+  }
+
   function renderJson() {
     errorSlots = new Map();
     const pre = h("pre", { class: "json-hl mono", "aria-hidden": "true" });
@@ -761,6 +814,7 @@
   }
 
   function renderMain() {
+    renderVersion++;
     ensureSelection();
     const top = main.scrollTop;
     if (state.sel.kind === "json") renderJson(); else renderForm();

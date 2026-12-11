@@ -141,8 +141,10 @@
       // "checkin": { "type": "preset", "preset": "omniai", "credential": "replace-with-omniai-refresh-token", "timeoutMs": 15000 },
       // 访问同源 /api/v1/auth/refresh 与 /api/checkin；不自动网页登录。refresh token 失效后需手动更新配置。
       // 以下两种自定义形式均为可信管理员代码，拥有宿主进程权限，不是沙箱；切勿运行不可信来源代码。
-      // 本地模块：默认导出 async function(ctx)，相对路径以插件根目录为基准，也可使用绝对路径；不支持 URL。
-      // "checkin": { "type": "module", "source": "./examples/checkin.mjs", "timeoutMs": 15000 },
+      // 上传模块：配置页上传 UTF-8 .js/.mjs 文件并提供语法高亮，内容保存在 source，不保存本地文件路径。
+      // 默认导出 async function(ctx)；不支持相对路径导入。页面不执行代码，保存后由宿主重载生效。
+      // "checkin": { "type": "upload", "source": "export default async function(ctx) { return { outcome: 'inactive' }; }", "timeoutMs": 15000 },
+      // 旧 type: "module" 本地路径配置仍兼容，但页面不再提供路径编辑入口；可上传文件替换。
       // 内联代码：async 函数体，参数为 ctx，可直接使用 await / return（不要写 export default）。
       // "checkin": { "type": "code", "source": "return { outcome: 'inactive', message: '请按站点接口实现签到' };", "timeoutMs": 15000 },
       // 自定义可另填 "credential": "replace-with-checkin-credential"，通过 ctx.credential 读取，省略为 ""。

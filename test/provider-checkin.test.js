@@ -3,6 +3,7 @@ import test from "node:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import plugin, { Provider02 } from "../autocompact.provider.js";
 import { providerSettings } from "../lib/provider-config.js";
 import { createProviderCheckin } from "../lib/provider-checkin.js";
@@ -36,6 +37,7 @@ test("checkin is disabled by default or false, including inherited opt-out", asy
 test("configuration rejects malformed checkin before registration without executing code", async () => {
   const invalid = [null, true, "return {}", 0, [], {}, { type: "other", source: "x" }, { type: "code" },
     { type: "module", source: " " }, { type: "code", source: 1 },
+    ...[undefined, "", " \n\t", 1, null, {}].map((source) => ({ type: "upload", source })),
     ...["https://example.com/checkin.js", "http://example.com/checkin.js", "data:text/javascript,export default()=>{}", "file:///tmp/checkin.mjs", "node:fs"].map((source) => ({ type: "module", source })),
     ...[0, 99, -1, 100.5, "100", null, Infinity].map((timeoutMs) => code("return {};", timeoutMs))];
   for (const checkin of invalid) {
@@ -134,6 +136,94 @@ test("local modules load lazily, support relative paths, and reuse their functio
   assert.deepEqual(await hooks.auth.checkin(), { outcome: "claimed", credit: 2, message: "checkin" });
   const relative = createProviderCheckin({ ...base, checkin: { type: "module", source: "./test/fixtures/checkin.mjs" } });
   assert.deepEqual(await relative(), { outcome: "done", message: "checkin" });
+});
+
+test("uploaded ES modules execute lazily with builtin and absolute imports and reuse their function", async (t) => {
+  const dependency = await temporaryModule(t, 'export const label = "签到成功";');
+  t.after(() => { delete globalThis.__checkinUploadLoads; });
+  globalThis.__checkinUploadLoads = 0;
+  let requests = 0;
+  mockFetch(t, async (req, init) => {
+    requests++;
+    assert.equal(req.url, "https://checkin.example/v1/daily");
+    assert.equal(req.headers.get("authorization"), "Bearer configured-key");
+    assert.equal(init.redirect, "error");
+    return Response.json({ credit: 2.5 });
+  });
+  const checkin = { type: "upload", credential: "panel-secret", refreshToken: "refresh-secret", source: `
+    import { basename } from "node:path";
+    import { label } from ${JSON.stringify(pathToFileURL(dependency).href)};
+    globalThis.__checkinUploadLoads++;
+    let count = 0;
+    export default async function(ctx) {
+      if (ctx.provider.name !== "Host provider" || ctx.keys.length !== 1 || ctx.signal.aborted) throw new Error("bad context");
+      ctx.provider.name = "changed locally";
+      const response = await ctx.fetch("daily", { method: "POST", headers: ctx.headers });
+      return { outcome: "claimed", credit: (await response.json()).credit, streak: ++count,
+        message: label + ":" + basename(ctx.id) + ":" + ctx.key + ":" + ctx.credential + ":" + ctx.refreshToken, extra: ctx.key };
+    }
+  ` };
+  const settings = providerSettings({ ...base, checkin }, base.id);
+  assert.equal(settings.config.checkin.source, checkin.source);
+  assert.equal(settings.transportOptions.providers.checkin.checkin, undefined);
+  const hooks = await plugin(client, { providers: { checkin: { ...base, checkin } } });
+  assert.equal(globalThis.__checkinUploadLoads, 0);
+  assert.equal(requests, 0);
+  const provider = { name: "Host provider" };
+  for (const streak of [1, 2]) assert.deepEqual(await hooks.auth.checkin(() => { throw new Error("Do not read saved auth"); }, provider),
+    { outcome: "claimed", credit: 2.5, streak, message: "签到成功:checkin:[REDACTED]:[REDACTED]:[REDACTED]" });
+  assert.equal(provider.name, "Host provider");
+  assert.equal(globalThis.__checkinUploadLoads, 1);
+  assert.equal(requests, 2);
+});
+
+test("uploaded module syntax, exports, imports and execution errors fail lazily without leaking secrets", async () => {
+  for (const source of [
+    'export default async function(ctx) { configured-key private-syntax',
+    'export const privateName = "configured-key private-no-default";',
+    'export default "configured-key private-not-function";',
+    'import "./private-configured-key.mjs"; export default async () => ({ outcome: "done" });',
+    'throw new Error("configured-key private-top-level"); export default async () => ({});',
+    'export default async (ctx) => { throw new Error(ctx.key + ctx.credential + ctx.refreshToken + " private-body"); };',
+  ]) {
+    const checkin = { type: "upload", source, credential: "panel-secret", refreshToken: "refresh-secret" };
+    assert.doesNotThrow(() => providerSettings({ ...base, checkin }, base.id));
+    const hooks = await plugin(client, { providers: { checkin: { ...base, checkin } } });
+    assert.equal(typeof hooks.auth.checkin, "function");
+    for (let i = 0; i < 2; i++) {
+      const result = await hooks.auth.checkin();
+      assert.deepEqual(result, { outcome: "failed", message: "签到执行失败，请检查签到代码或上游服务" });
+      assert.doesNotMatch(JSON.stringify(result), /configured-key|panel-secret|refresh-secret|private-|Error|data:|base64/);
+    }
+  }
+});
+
+test("uploaded modules collapse concurrent calls and isolate cached module state between provider instances", async () => {
+  const script = { type: "upload", source: `
+    let count = 0, firstKey;
+    export default async (ctx) => {
+      firstKey ??= ctx.key;
+      if (firstKey !== ctx.key) throw new Error("shared provider state");
+      ctx.keys.push("mutated");
+      await new Promise(resolve => setTimeout(resolve, 10));
+      return { outcome: "done", credit: ++count, message: ctx.id + ":" + ctx.keys.length + ":" + ctx.credential };
+    }
+  ` };
+  const options = { global: { checkin: script }, providers: {
+    a: { ...base, id: "a", checkin: { credential: "a-secret" } },
+    b: { ...base, id: "b", key: "b-key", checkin: { credential: "b-secret" } },
+  } };
+  const a = await plugin(client, options), b = await Provider02(client, options);
+  const first = a.auth.checkin(), overlapping = a.auth.checkin(), other = b.auth.checkin();
+  assert.equal(first, overlapping);
+  assert.notEqual(first, other);
+  assert.deepEqual(await Promise.all([first, other]), [
+    { outcome: "done", credit: 1, message: "a:2:[REDACTED]" },
+    { outcome: "done", credit: 1, message: "b:2:[REDACTED]" },
+  ]);
+  assert.deepEqual(await a.auth.checkin(), { outcome: "done", credit: 2, message: "a:2:[REDACTED]" });
+  const sameProvider = await plugin(client, options);
+  assert.deepEqual(await sameProvider.auth.checkin(), { outcome: "done", credit: 1, message: "a:2:[REDACTED]" });
 });
 
 test("module and inline failures never expose paths, stacks, thrown text or bodies", async (t) => {

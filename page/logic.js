@@ -76,13 +76,13 @@
     const add = (field, message) => errors.push({ field, message });
     if (checkin === undefined || checkin === false) return errors;
     if (!isObj(checkin)) { add("checkin", "必须是 false 或签到配置对象"); return errors; }
-    if ((!partial || checkin.type !== undefined) && !["preset", "module", "code"].includes(checkin.type)) add("checkin.type", "必须是 preset、module 或 code");
+    if ((!partial || checkin.type !== undefined) && !["preset", "module", "code", "upload"].includes(checkin.type)) add("checkin.type", "必须是 preset、module、code 或 upload");
     for (const field of ["credential", "refreshToken"]) if (checkin[field] !== undefined && typeof checkin[field] !== "string") add(`checkin.${field}`, "必须是字符串");
     if (checkin.type === "preset") {
       if ((!partial || checkin.preset !== undefined) && !["xingchi", "omniai"].includes(checkin.preset)) add("checkin.preset", "必须是 xingchi 或 omniai");
       if (!partial && !errors.some((e) => e.field === "checkin.credential")
         && (typeof checkin.credential !== "string" || !checkin.credential.trim())) add("checkin.credential", "内置预设需要在 credential 填写 refresh token");
-    } else if (!partial || ["module", "code"].includes(checkin.type)) {
+    } else if (!partial || ["module", "code", "upload"].includes(checkin.type)) {
       if ((!partial || checkin.source !== undefined) && (typeof checkin.source !== "string" || !checkin.source.trim())) add("checkin.source", "必须是非空字符串");
       else if (checkin.type === "module" && typeof checkin.source === "string"
         && /^[a-z][a-z0-9+.-]*:/i.test(checkin.source.trim()) && !/^[a-z]:[\\/]/i.test(checkin.source.trim())) add("checkin.source", "必须是本地模块路径，不能是 URL");
@@ -91,15 +91,15 @@
     return errors;
   }
 
-  // 切换保留凭据、超时及非当前模式字段；预设忽略 source，自定义仍共用 source。
+  // 新自定义配置默认使用函数体；旧本地路径只兼容读取，不当作代码带入新模式。
   function checkinForMode(checkin, mode) {
     if (mode === "") return undefined;
     if (mode === "disabled") return false;
-    if (!["preset", "custom", "module", "code"].includes(mode)) throw new Error("未知签到方式");
+    if (!["preset", "custom", "module", "code", "upload"].includes(mode)) throw new Error("未知签到方式");
     const previous = isObj(checkin) ? clone(checkin) : {};
     if (mode === "preset") return { ...previous, type: "preset", preset: previous.preset ?? "xingchi" };
-    const type = mode === "custom" ? (["module", "code"].includes(previous.type) ? previous.type : "module") : mode;
-    return { ...previous, type, source: previous.source ?? "" };
+    const type = mode === "custom" ? (["code", "upload"].includes(previous.type) ? previous.type : "code") : mode;
+    return { ...previous, type, source: previous.type === "module" && type !== "module" ? "" : previous.source ?? "" };
   }
 
   // 手动声明的模型元数据。服务端只要求每项是对象；这里额外检查类型，避免写入会被宿主误读的值。

@@ -118,7 +118,7 @@ magpie models
 - `icon`：可选的非空供应商图标 URL 或路径，用于 Magpie 界面显示。省略时从 `baseURL` 的站点根目录（不含 `/v1` 等 API 路径；数组取首个地址）获取 `/favicon.ico`，若不是图片则读取首页声明的图标（如 `/logo.svg`）。只缓存验证为图片的成功结果，失败可在重新加载时重试；公开图标探测不携带 API 密钥或自定义请求头。图标最终由 Magpie 客户端加载，客户端也须能访问该 URL。
 - `enableWebSocket`：设为 `true` 时向 Magpie 注册 WebSocket 传输支持；默认 `false`，仅支持 Responses 协议。实际传输协议由 Magpie 客户端和上游协商；启用此项不影响现有的 HTTP/SSE 传输。
 - `balance`：余额获取方式，`"openai"`（OpenAI style，默认）、`"sub2api"`（Sub2API style）或 `"none"`（不获取）；通过 Magpie 原生 `auth.usage` 在侧栏显示余额。兼容旧配置：`true` 等同 `"openai"`，`false` 等同 `"none"`。仅用于展示，不参与路由或推理决策，详见下方“余额显示”。
-- `checkin`：可选，省略或 `false` 禁用；注册 Magpie 原生 `auth.checkin`，支持星驰签到/抽奖/盲盒内置预设、本地 JavaScript 模块和配置内代码；`checkin.credential` 填写独立签到凭据，详见下方“供应商签到：内置预设与自定义”。
+- `checkin`：可选，省略或 `false` 禁用；注册 Magpie 原生 `auth.checkin`，支持星驰签到/抽奖/盲盒内置预设、上传 JavaScript 模块和配置内代码（兼容旧本地模块配置）；`checkin.credential` 填写独立签到凭据，详见下方“供应商签到：内置预设与自定义”。
 - `enableAlphaSearch`：设为 `true` 时启用 Codex 原生的 `/alpha/search` 端点；默认 `false`，仅支持 Responses 协议。上游须实现原生接口。
 - `enableSearch`：设为 `true` 时启用联网搜索支持；默认 `false`，支持 Responses 和 Anthropic Messages 协议。对于 Responses，与 `enableAlphaSearch` 效果相同；对于 Anthropic，声明搜索能力，实际搜索通过工具调用实现。
 - `models`：模型列表和别名。省略时尝试从接口获取。
@@ -157,7 +157,7 @@ magpie models
 
 可在供应商、全局或模板中配置 `checkin`。配置后注册 Magpie 原生 `auth.checkin`，由宿主提供签到入口与调度；可运行 `magpie accounts checkin` 手动签到，自动签到须在 Magpie 设置中启用。本插件不额外创建定时任务，不在加载配置、模型发现或推理时执行签到。供应商设置 `"checkin": false` 可以关闭继承的签到能力。
 
-配置页可选择「预设」或「自定义」。Xingchi 和 OmniAI 预设都将网页 refresh token 填在 `credential`，预设首次签到时自动换取 access token；自定义代码仍可单独使用 `credential` / `refreshToken`。这些都是签到用的独立网页凭据，与推理 `key` / `apiKey` 无关；配置中的令牌以明文保存，页面使用密码输入框，不要将真实令牌提交到版本库。页面不会执行签到或预览代码，修改配置后须由宿主重载生效。
+配置页可选择「预设」或「自定义」。Xingchi 和 OmniAI 预设都将网页 refresh token 填在 `credential`，预设首次签到时自动换取 access token；自定义代码仍可单独使用 `credential` / `refreshToken`。这些都是签到用的独立网页凭据，与推理 `key` / `apiKey` 无关；配置中的令牌以明文保存，页面使用密码输入框，不要将真实令牌提交到版本库。页面仅提供代码编辑和语法高亮，不会执行签到代码，修改配置后须由宿主重载生效。
 
 #### 内置预设：星驰（Xingchi）
 
@@ -201,14 +201,14 @@ magpie models
 
 #### 自定义代码
 
-**仅运行自己编写或审查过的代码。两种自定义方式都在 Magpie 的 Bun 宿主内执行，拥有宿主进程权限，不是沙箱。** 不自动下载远程脚本，不支持 URL 模块路径。本地模块修改后需重载插件。
+**仅运行自己编写或审查过的代码。两种自定义方式都在 Magpie 的 Bun 宿主内执行，拥有宿主进程权限，不是沙箱。** 配置页不会导入或执行代码，只提供 JavaScript 语法高亮。
 
-方式一：本地 ES 模块，默认导出一个异步函数（参考 [`examples/checkin.mjs`](examples/checkin.mjs)）：
+方式一：在配置页上传 UTF-8 `.js` / `.mjs` 文件，或直接编辑模块代码。文件需默认导出一个异步函数（参考 [`examples/checkin.mjs`](examples/checkin.mjs)）。上传会替换当前 `source` 并切换为模块模式；文件内容随配置保存，不保存浏览器文件路径，也不写入宿主本地脚本文件。检查代码并保存配置后，由宿主重载生效：
 
 ```json
 "checkin": {
-  "type": "module",
-  "source": "./examples/checkin.mjs",
+  "type": "upload",
+  "source": "export default async function(ctx) { return { outcome: 'inactive' }; }",
   "credential": "replace-with-checkin-credential",
   "timeoutMs": 15000
 }
@@ -227,7 +227,9 @@ export default async function checkin(ctx) {
 }
 ```
 
-`source` 支持绝对路径；相对路径以**插件包根目录**为基准，不是 Magpie 的启动目录或配置文件目录。模块及函数仅在实际签到时加载；模块默认导出会复用，修改文件后应重载插件。依赖可由模块自行导入，不通过本插件安装。
+上传模块通过内存中的 data URL 加载，不支持 `./` 或 `../` 相对路径导入；请将脚本写为单文件，内置模块可用 `node:` 导入。模块及函数仅在实际签到时加载，模块状态按签到实例隔离，同一实例复用默认导出。
+
+旧 `type: "module"` 本地路径配置仍兼容：相对路径以**插件包根目录**为基准，也支持绝对路径，但不支持 URL。配置页不再提供本地路径编辑入口，也不会读取旧路径；请上传文件替换，或切换到代码方式。未编辑时保留旧配置。
 
 方式二：直接填写异步函数体，可使用 `await` / `return`，不要添加 `export default` 或函数外壳：
 

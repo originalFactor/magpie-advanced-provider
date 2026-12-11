@@ -72,6 +72,12 @@ textarea.mono, .mono { font: 12.5px/1.55 ui-monospace, SFMono-Regular, Consolas,
 .tk-num { color: color-mix(in srgb, #e07b1a 72%, var(--fg)); }
 .tk-lit { color: color-mix(in srgb, #b04fd6 68%, var(--fg)); }
 .tk-punc { opacity: .6; }
+.tk-comment { color: color-mix(in srgb, var(--fg) 62%, var(--bg)); font-style: italic; }
+.code-editor { height: 280px; min-height: 180px; resize: vertical; overflow: hidden; }
+.code-editor pre, .code-editor textarea { font-style: normal; font-variant-ligatures: none; }
+.code-editor textarea::placeholder { color: color-mix(in srgb, var(--fg) 60%, var(--bg)); }
+input[type="file"] { width: 100%; min-width: 0; font: inherit; font-weight: 400; }
+input[type="file"]::file-selector-button { margin-right: 10px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px; color: var(--fg); background: var(--bg); font: inherit; cursor: pointer; }
 textarea.bad { border-color: var(--danger); }
 input:focus, select:focus, textarea:focus, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 

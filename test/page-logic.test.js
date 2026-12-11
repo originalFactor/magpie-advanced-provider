@@ -97,6 +97,7 @@ test("签到配置在供应商、全局与模板中的页面校验和服务端�
     { type: "module", source: "C:\\supplier\\checkin.mjs" },
     { type: "module", source: "z:/supplier/checkin.js" },
     { type: "module", source: "\\\\server\\supplier\\checkin.mjs" },
+    { type: "upload", source: "export default async function(ctx) { return { outcome: 'done' }; }" },
     { type: "code", source: "const response = await ctx.fetch(\"checkin\", { headers: ctx.headers }); return { outcome: \"done\" };" },
     { type: "code", source: "return { outcome: \"inactive\" };", timeoutMs: 100 },
     { type: "module", source: "./checkin.mjs", timeoutMs: 15000 },
@@ -111,6 +112,7 @@ test("签到配置在供应商、全局与模板中的页面校验和服务端�
   const invalid = [null, true, 0, 1, "./checkin.mjs", [], {}, { timeoutMs: 15000 },
     { source: "./checkin.mjs" }, { type: "module" }, { type: "code" },
     { type: "other", source: "x" }, { type: false, source: "x" },
+    ...[undefined, null, "", " \n ", 42, [], {}].map((source) => ({ type: "upload", source })),
     ...[undefined, null, "", " \n ", 42, [], {}].map((source) => ({ type: "code", source })),
     ...["https://example.test/checkin.mjs", "http://example.test/checkin.js", "data:text/javascript,export default 1", "node:fs", "file:///tmp/checkin.mjs", "ftp://example.test/checkin.js", "custom+module:x", "HTTPS://example.test/checkin.js", "C:relative.js"].map((source) => ({ type: "module", source })),
     ...[0, 99, -100, 100.5, "15000", true, null, Infinity, NaN, Number.MAX_SAFE_INTEGER + 1].flatMap((timeoutMs) => [
@@ -171,19 +173,20 @@ test("签到按全局、模板顺序与供应商递归合并，并对合并后�
 });
 
 test("签到模式切换共用 source，保留凭据和超时，关闭与重置遵循替换/删除约定", () => {
-  const original = { type: "module", source: "./checkin.mjs", timeoutMs: 23000, credential: "panel-jwt", refreshToken: "refresh-token" };
+  const original = { type: "upload", source: "export default async function(ctx) { return {}; }", timeoutMs: 23000, credential: "panel-jwt", refreshToken: "refresh-token" };
   const code = L.checkinForMode(original, "code");
   assert.deepEqual(code, { ...original, type: "code" });
   assert.notEqual(code, original);
-  assert.equal(original.type, "module");
-  assert.deepEqual(L.checkinForMode(code, "module"), original);
+  assert.equal(original.type, "upload");
+  assert.deepEqual(L.checkinForMode(code, "upload"), original);
   const preset = L.checkinForMode(code, "preset");
   assert.deepEqual(preset, { ...original, type: "preset", preset: "xingchi" });
   assert.deepEqual(L.checkinForMode(preset, "code"), { ...code, preset: "xingchi" });
   assert.deepEqual(L.checkinForMode(code, "custom"), code);
   assert.deepEqual(L.checkinForMode(undefined, "preset"), { type: "preset", preset: "xingchi" });
   assert.deepEqual(L.checkinForMode(false, "code"), { type: "code", source: "" });
-  assert.deepEqual(L.checkinForMode(undefined, "module"), { type: "module", source: "" });
+  assert.deepEqual(L.checkinForMode(undefined, "custom"), { type: "code", source: "" });
+  assert.deepEqual(L.checkinForMode({ type: "module", source: "./old.mjs", credential: "token" }, "custom"), { type: "code", source: "", credential: "token" });
   assert.equal(L.checkinForMode(code, "disabled"), false);
   assert.equal(L.checkinForMode(code, ""), undefined);
   const options = wrap({ ...base, checkin: L.checkinForMode(code, "disabled") }, { global: { checkin: original } });
@@ -262,6 +265,7 @@ test("浏览器签到校验不编译、执行用户代码或导入本地模块",
   for (const checkin of [
     { type: "module", source: "./does-not-exist.mjs", credential: "panel-jwt" },
     { type: "preset", preset: "xingchi", credential: "panel-jwt", source: "globalThis.executed = true;" },
+    { type: "upload", source: "globalThis.executed = true; export default async function(ctx) {}" },
     { type: "code", source: "globalThis.executed = true; throw new Error('must not run');" },
     { type: "code", source: "return await (" },
     { type: "code", source: "export default async function(ctx) {}" },
@@ -274,6 +278,8 @@ test("浏览器签到校验不编译、执行用户代码或导入本地模块",
 async function loadPage(options) {
   class Element {
     constructor(tag) { this.tag = tag; this.children = []; this.attrs = {}; this.events = {}; this.text = ""; this.className = ""; this.scrollTop = 0; this.dataset = {}; this.classList = { toggle() {}, add() {}, remove() {} }; }
+    set innerHTML(value) { this.html = String(value); this.children = []; }
+    get innerHTML() { return this.html ?? ""; }
     append(...nodes) { for (const node of nodes) { node.parentElement = this; this.children.push(node); } }
     replaceChildren(...nodes) { this.children = []; this.text = ""; this.append(...nodes); }
     setAttribute(name, value) { this.attrs[name] = String(value); }
@@ -366,9 +372,9 @@ test("无效余额配置保持可见并阻止保存", async () => {
 });
 
 test("签到 UI 切换预设/自定义保留 source、凭据、刷新令牌和超时，关闭恢复草稿，重置恢复继承", async () => {
-  const inherited = { type: "module", source: "./checkin.mjs", timeoutMs: 25000, credential: "global-jwt", refreshToken: "global-refresh" };
+  const inherited = { type: "upload", source: "export default async function(ctx) { return {}; }", timeoutMs: 25000, credential: "global-jwt", refreshToken: "global-refresh" };
   const page = await loadPage(wrap({ ...base }, { global: { checkin: inherited } }));
-  assert.equal(page.byLabel("本地模块路径（source）").value, inherited.source);
+  assert.equal(page.byLabel("模块代码（source）").value, inherited.source);
   assert.ok(page.byLabel("签到方式").children.find((el) => el.value === "" && el.selected));
   assert.deepEqual(page.byLabel("签到方式").children.map((el) => el.value), ["", "disabled", "preset", "custom"]);
   assert.match(page.roots.main.textContent, /不是沙箱/);
@@ -391,8 +397,8 @@ test("签到 UI 切换预设/自定义保留 source、凭据、刷新令牌和�
   page.byLabel("签到凭据（credential）").fire("input", "latest-jwt");
   page.byLabel("刷新令牌（refreshToken）").fire("input", "latest-refresh");
   page.field("签到超时（ms）").children.find((el) => el.tag === "input").fire("input", "1234");
-  page.byLabel("自定义方式").fire("change", "module");
-  assert.equal(page.byLabel("本地模块路径（source）").value, body, "不丢失未重新渲染的最新输入");
+  page.byLabel("自定义方式").fire("change", "upload");
+  assert.equal(page.byLabel("模块代码（source）").value, body, "不丢失未重新渲染的最新输入");
   assert.equal(page.byLabel("刷新令牌（refreshToken）").value, "latest-refresh");
   page.byLabel("自定义方式").fire("change", "code");
   page.byLabel("签到方式").fire("change", "preset");
@@ -417,10 +423,27 @@ test("签到 UI 切换预设/自定义保留 source、凭据、刷新令牌和�
   assert.deepEqual(page.saved().providers.main.checkin, { type: "code", source: body, timeoutMs: 1234, credential: "latest-jwt", refreshToken: "latest-refresh", preset: "xingchi" });
   assert.equal(page.all().some((el) => el.tag === "img"), false, "源码只显示为文本");
   page.field("签到方式").children[0].children.find((el) => el.tag === "button").fire("click");
-  assert.equal(page.byLabel("本地模块路径（source）").value, inherited.source);
+  assert.equal(page.byLabel("模块代码（source）").value, inherited.source);
   assert.equal(page.byLabel("签到凭据（credential）").value, inherited.credential);
   assert.equal(page.byLabel("刷新令牌（refreshToken）").value, inherited.refreshToken);
   assert.equal(Object.hasOwn(page.json().providers.main, "checkin"), false);
+});
+
+test("上传签到模块只读文件文本，保存代码并对源码转义高亮", async () => {
+  const page = await loadPage(wrap({ ...base }));
+  page.byLabel("签到方式").fire("change", "custom");
+  const source = "// <img src=x>\nexport default async function(ctx) { return { outcome: 'done' }; }";
+  const input = page.byLabel("上传签到文件");
+  input.files = [{ name: "checkin.MJS", text: async () => `﻿${source}` }];
+  await input.fire("change");
+  assert.equal(page.byLabel("模块代码（source）").value, source);
+  assert.equal(page.byLabel("自定义方式").children.find((option) => option.selected).value, "upload");
+  const pre = page.byLabel("模块代码（source）").parentElement.children.find((child) => child.tag === "pre");
+  assert.ok(pre.innerHTML.includes('<span class="tk-comment">// &lt;img src=x&gt;</span>'));
+  assert.doesNotMatch(pre.innerHTML, /<img src=x>/);
+  assert.equal(page.all().some((el) => el.tag === "img"), false, "签到源码不创建 HTML 节点");
+  await page.roots.save.fire("click");
+  assert.deepEqual(page.saved().providers.main.checkin, { type: "upload", source });
 });
 
 test("新建 Xingchi 预设在 credential 填写 refresh token，重置清除旧草稿", async () => {
@@ -535,12 +558,12 @@ test("刷新令牌空字符串覆盖继承，嵌套重置恢复继承，草稿�
 
 test("全局与模板签到编辑器可用，超时 0 阻止保存，重置嵌套字段恢复全局继承", async () => {
   const page = await loadPage(wrap({ ...base, templates: ["t"] }, {
-    global: { checkin: { type: "module", source: "./global.mjs", timeoutMs: 15000 } }, templates: { t: {} },
+    global: { checkin: { type: "upload", source: "export default async function(ctx) { return {}; }", timeoutMs: 15000 } }, templates: { t: {} },
   }));
   page.nav("全局设置").fire("click");
-  assert.equal(page.byLabel("本地模块路径（source）").value, "./global.mjs");
+  assert.equal(page.byLabel("模块代码（source）").value, "export default async function(ctx) { return {}; }");
   page.nav("t").fire("click");
-  assert.equal(page.byLabel("本地模块路径（source）").value, "./global.mjs");
+  assert.equal(page.byLabel("模块代码（source）").value, "export default async function(ctx) { return {}; }");
   page.byLabel("签到方式").fire("change", "custom");
   page.byLabel("自定义方式").fire("change", "code");
   page.byLabel("异步函数体（source）").fire("input", "return { outcome: \"done\" };");
@@ -551,7 +574,7 @@ test("全局与模板签到编辑器可用，超时 0 阻止保存，重置嵌�
   assert.match(page.roots.status.textContent, /无法保存/);
   page.field("签到超时（ms）").children[0].children.find((el) => el.tag === "button").fire("click");
   page.field("异步函数体（source）").children[0].children.find((el) => el.tag === "button").fire("click");
-  assert.equal(page.byLabel("异步函数体（source）").value, "./global.mjs");
+  assert.equal(page.byLabel("异步函数体（source）").value, "export default async function(ctx) { return {}; }");
   await page.roots.save.fire("click");
   assert.deepEqual(page.saved().templates.t.checkin, { type: "code" });
   assert.deepEqual(L.validateAll(page.saved()), []);
