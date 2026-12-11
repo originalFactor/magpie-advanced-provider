@@ -270,6 +270,7 @@
       fill(wrap, 
         ...items.map((item, i) => {
           const input = h("input", { type: def.secret ? "password" : "text", value: item, autocomplete: "off", spellcheck: "false", placeholder: def.placeholder ?? "",
+            ...(def.secret ? { "aria-label": i === 0 ? (def.ariaLabel ?? def.label) : `${def.ariaLabel ?? def.label} ${i + 1}` } : {}),
             oninput: (e) => { const next = rows(); next[i] = e.target.value; write(next); touch(); } });
           return h("div", { class: "row" }, input,
             def.secret ? h("button", { type: "button", class: "icon", title: "显示/隐藏", onclick() { input.type = input.type === "password" ? "text" : "password"; } }, "👁") : null,
@@ -372,6 +373,8 @@
         delete bucket.checkin; delete bucket.checkinCustomType;
         stash.set(ctx.layer, bucket);
       }
+      if (path.length === 2 && path[0] === "checkin" && path[1] === "credential" && value === undefined)
+        set(["checkin", "credentials"], undefined);
       set(path, value);
     } };
     const own = ctx.layer.checkin, inherited = ctx.inherited.checkin;
@@ -444,19 +447,22 @@
         h("p", { class: "hint" }, "选择 .js / .mjs 文件会替换 source 并切换为模块代码；仅在浏览器读取，保存配置后由宿主执行。"),
         legacy ? h("p", { class: "hint warn" }, "当前配置仍引用旧本地模块，未修改时继续兼容。页面不再编辑文件路径，请上传文件替换，或切换到代码方式。") : null) : null,
       custom ? h("p", { class: "hint warn" }, "仅运行你信任的代码：签到在 Magpie 宿主执行，不是沙箱，可访问凭据及宿主资源。配置页只做语法高亮，不导入或执行代码。") : null,
-      active ? field(ctx, { path: ["checkin", "credential"], label: "签到凭据（credential）", wide: true,
-        hint: preset ? `${omniai ? "OmniAI" : "Xingchi"} 网页 refresh token，必填；不是 API key。首次签到时换取 access token，令牌轮换和过期续期由预设自动处理并保存在私有签到状态。清空输入会显式覆盖继承，重置恢复继承。`
-          : "可选的面板网页 access JWT，不是 API key；脚本通过 ctx.credential 读取（未配置时为空字符串）。清空输入会显式覆盖继承，重置恢复继承。" },
-        h("input", { type: "password", "aria-label": "签到凭据（credential）", autocomplete: "off", spellcheck: "false", value: effective.credential ?? "",
-          placeholder: preset ? `${omniai ? "OmniAI" : "Xingchi"} 网页 refresh token（必填）` : "可选凭据", oninput(e) { ctx.set(["checkin", "credential"], e.target.value); touch(); } })) : null,
-      active ? field(ctx, { path: ["checkin", "credentials"], label: "多账号签到凭据（credentials）", wide: true,
-        hint: "可选；每行一个 refresh token / access token，按顺序逐个签到。配置此项时优先于单个 credential。令牌明文保存在配置中。" },
-        h("textarea", { rows: 3, "aria-label": "多账号签到凭据（credentials）", autocomplete: "off", spellcheck: "false",
-          value: Array.isArray(effective.credentials) ? effective.credentials.join("\n") : "",
-          placeholder: "每行填写一个网页令牌", oninput(e) {
-            const credentials = e.target.value.split(/\r?\n/).map((value) => value.trim()).filter(Boolean);
-            ctx.set(["checkin", "credentials"], credentials.length ? credentials : undefined); touch();
-          } })) : null,
+      active ? field(ctx, { path: ["checkin", "credential"], label: "签到凭据（credential）", ariaLabel: "签到凭据（credential）", wide: true,
+        hint: preset ? `${omniai ? "OmniAI" : "Xingchi"} 网页 refresh token，必填；不是 API key。首次签到时换取 access token，令牌轮换和过期续期由预设自动处理并保存在私有签到状态。旧版单个 credential 自动显示为一行；可添加多行依次签到。`
+          : "可选的面板网页 access JWT，不是 API key；脚本通过 ctx.credential 读取（未配置时为空字符串）。旧版单个 credential 自动显示为一行；可添加多行依次调用脚本。清空输入会显式覆盖继承，重置恢复继承。" },
+        listEditor(ctx, { secret: true, label: "签到凭据（credential）", ariaLabel: "签到凭据（credential）", addLabel: "添加签到凭据", placeholder: preset ? `${omniai ? "OmniAI" : "Xingchi"} 网页 refresh token（必填）` : "可选凭据" }, {
+          read: () => {
+            const local = ctx.layer.checkin;
+            if (Array.isArray(local?.credentials)) return local.credentials.map(String);
+            if (typeof local?.credential === "string") return [local.credential];
+            return asList(effective?.credentials ?? effective?.credential).map(String);
+          },
+          write: (items) => {
+            if (items.length === 1) { ctx.set(["checkin", "credentials"], undefined); ctx.set(["checkin", "credential"], items[0]); }
+            else if (items.length > 1) { ctx.set(["checkin", "credential"], undefined); ctx.set(["checkin", "credentials"], items); }
+            else { ctx.set(["checkin", "credentials"], undefined); ctx.set(["checkin", "credential"], ""); }
+          },
+        })) : null,
       active && !preset ? field(ctx, { path: ["checkin", "refreshToken"], label: "刷新令牌（refreshToken）", wide: true,
         hint: "可选；脚本通过 ctx.refreshToken 读取（未配置时为空字符串），自定义签到不会自动刷新令牌。清空输入会显式覆盖继承，重置恢复继承。" },
         h("input", { type: "password", "aria-label": "刷新令牌（refreshToken）", autocomplete: "off", spellcheck: "false", value: effective.refreshToken ?? "",

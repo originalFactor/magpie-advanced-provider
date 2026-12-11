@@ -485,6 +485,19 @@ test("OmniAI 预设使用 credential 作为 refresh token 并隐藏独立刷新�
   assert.deepEqual(page.saved().providers.main.checkin, { type: "preset", preset: "omniai", credential: "updated-refresh-token" });
   assert.deepEqual(L.validateAll(page.saved()), []);
 });
+test("旧单个签到凭据自动显示为表单行并可扩展为多个账号", async () => {
+  const page = await loadPage(wrap({ ...base, checkin: { type: "preset", preset: "xingchi", credential: "legacy-refresh" } }));
+  assert.equal(page.byLabel("签到凭据（credential）").value, "legacy-refresh");
+  const form = page.field("签到凭据（credential）");
+  assert.equal(form.children.find((child) => child.className === "list").children.at(-1).textContent, "添加签到凭据");
+  form.children.find((child) => child.className === "list").children.at(-1).fire("click");
+  page.byLabel("签到凭据（credential） 2").fire("input", "second-refresh");
+  await page.roots.save.fire("click");
+  assert.deepEqual(page.saved().providers.main.checkin, {
+    type: "preset", preset: "xingchi", credentials: ["legacy-refresh", "second-refresh"],
+  });
+});
+
 
 test("签到凭据空字符串覆盖继承，嵌套重置恢复继承，预设和自定义草稿按图层隔离", async () => {
   const global = { checkin: { type: "preset", preset: "xingchi", credential: "global-panel-jwt" } };
