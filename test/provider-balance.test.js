@@ -48,11 +48,110 @@ test("native usage is lazy and sums every normalized key with its own Bearer cre
   assert.deepEqual(credentials.sort(), ["Bearer configured-key", "Bearer configured-key", "Bearer second-key", "Bearer second-key"]);
 });
 
-test("balance false omits the native usage hook and invalid types are rejected", async () => {
-  const hooks = await plugin(client, { providers: { billing: { ...base, balance: false } } });
-  assert.equal(hooks.auth.usage, undefined);
-  for (const balance of [null, "true", 0, {}, []]) assert.throws(() => providerSettings({ ...base, balance }, base.id), /balance/);
-  for (const balance of [true, false]) assert.doesNotThrow(() => providerSettings({ ...base, balance }, base.id));
+test("balance modes accept legacy booleans and omit usage when disabled", async (t) => {
+  let requests = 0;
+  mockFetch(t, () => { requests++; throw new Error("Disabled balance must not fetch"); });
+  for (const balance of [false, "none"]) {
+    const hooks = await plugin(client, { providers: { billing: { ...base, balance } } });
+    assert.equal(hooks.auth.usage, undefined);
+    assert.deepEqual(await providerUsage({ ...base, balance }), { windows: [] });
+  }
+  assert.equal(requests, 0);
+  for (const balance of [null, "true", "false", "", "OpenAI", 0, {}, []]) assert.throws(() => providerSettings({ ...base, balance }, base.id), /balance/);
+  for (const balance of [undefined, true, false, "openai", "sub2api", "none"]) assert.doesNotThrow(() => providerSettings({ ...base, balance }, base.id));
+});
+
+test("Sub2API mode lazily queries only usage on the first API base with each normalized key", async (t) => {
+  const requests = [];
+  mockFetch(t, async (url, init) => {
+    requests.push(url.href);
+    assert.equal(url.href, "https://billing.example/proxy/v1/usage");
+    assert.equal(init.redirect, "error");
+    assert.equal(init.protocol, "http1.1");
+    assert.deepEqual(init.tls, { rejectUnauthorized: false });
+    assert.equal(init.headers.get("x-api-key"), null);
+    assert.equal(init.headers.get("api-key"), null);
+    assert.equal(init.headers.get("x-custom"), "retained");
+    return Response.json({ isValid: true, remaining: init.headers.get("authorization") === "Bearer configured-key" ? "12.25" : 4 });
+  });
+  const config = { ...base, balance: "sub2api", protocol: "anthropic", http1Only: true, rejectUnauthorized: false,
+    baseURL: ["https://billing.example/proxy/v1", "https://backup.example/v1"], key: [base.key, "second-key", ` ${base.key} `],
+    headers: { "x-custom": "retained", "x-api-key": "stale", "api-key": "stale" } };
+  const hooks = await plugin(client, { providers: { billing: config } });
+  assert.equal(requests.length, 0);
+  assert.deepEqual(await hooks.auth.usage(), windowFor(16.25));
+  assert.equal(requests.length, 2);
+});
+
+test("explicit OpenAI mode preserves the billing calculation", async (t) => {
+  mockFetch(t, async (url) => {
+    assert.match(url.pathname, /^\/v1\/dashboard\/billing\/(subscription|usage)$/);
+    return Response.json(url.pathname.endsWith("subscription") ? { hard_limit_usd: 20 } : { total_usage: 125 });
+  });
+  assert.deepEqual(await providerUsage({ ...base, balance: "openai" }), windowFor(18.75));
+});
+
+test("Sub2API uses remaining without cent conversion and rejects missing, invalid or unlimited amounts", async (t) => {
+  let body;
+  mockFetch(t, async () => Response.json(body));
+  for (const remaining of [0, "0", 12.5, "12.5", -2]) {
+    body = { isValid: true, remaining };
+    assert.deepEqual(await providerUsage({ ...base, balance: "sub2api" }), windowFor(Number(remaining)));
+  }
+  for (body of [null, {}, { balance: 50 }, { quota: { remaining: 50 } }, { isValid: false, remaining: 50 },
+    { error: "private-body", remaining: 50 }, { success: false, remaining: 50 },
+    { subscription: {}, remaining: -1 },
+    ...[null, "", " ", "NaN", "Infinity", true, {}, []].map((remaining) => ({ remaining }))]) {
+    const result = await providerUsage({ ...base, balance: "sub2api" });
+    assert.deepEqual(result.windows, []);
+    assert.ok(result.error);
+    assert.doesNotMatch(JSON.stringify(result), /private-body/);
+  }
+});
+
+test("Sub2API partial failures are safe and never probe billing or other roots", async (t) => {
+  let mode, requests;
+  mockFetch(t, async (url, init) => {
+    requests++;
+    assert.equal(url.href, "https://billing.example/v1/usage");
+    if (init.headers.get("authorization") === "Bearer configured-key") return Response.json({ remaining: 0 });
+    if (mode === "http") return new Response("second-key private", { status: 503 });
+    if (mode === "json") return new Response("<html>second-key private</html>");
+    throw new Error("second-key private");
+  });
+  for (mode of ["http", "json", "network"]) {
+    requests = 0;
+    assert.deepEqual(await providerUsage({ ...base, balance: "sub2api", key: [base.key, "second-key"] }), {
+      windows: [{ name: "余额（部分）", balance: 0, aside: true }], error: "余额查询部分成功（1/2）",
+    });
+    assert.equal(requests, 2);
+  }
+});
+
+test("Sub2API key workers share a bounded deadline and retain completed balances", async (t) => {
+  const originalTimeout = AbortSignal.timeout;
+  t.mock.method(AbortSignal, "timeout", (ms) => { assert.equal(ms, 8000); return originalTimeout(20); });
+  const signals = new Set(), keys = new Set();
+  let active = 0, maximum = 0;
+  mockFetch(t, async (url, init) => {
+    assert.equal(url.pathname, "/v1/usage");
+    signals.add(init.signal);
+    const key = init.headers.get("authorization");
+    keys.add(key);
+    if (key === "Bearer configured-key") return Response.json({ remaining: 5 });
+    active++; maximum = Math.max(maximum, active);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("Deadline did not cancel request")), 2000);
+      init.signal.addEventListener("abort", () => { clearTimeout(timer); active--; reject(init.signal.reason); }, { once: true });
+    });
+  });
+  assert.deepEqual(await providerUsage({ ...base, balance: "sub2api", key: [base.key, ...Array.from({ length: 8 }, (_, i) => `stalled-${i}`)] }), {
+    windows: [{ name: "余额（部分）", balance: 5, aside: true }], error: "余额查询部分成功（1/9）",
+  });
+  assert.equal(signals.size, 1);
+  assert.equal(maximum, 4);
+  assert.equal(active, 0);
+  assert.equal(keys.size, 5, "queued keys must not start after the shared deadline");
 });
 
 test("every key falls back independently to the same-origin root without backup URLs", async (t) => {
@@ -308,6 +407,27 @@ test("balance aggregation neither consults nor mutates the inference fallback qu
   assert.deepEqual(await providerUsage(config), expected);
   assert.deepEqual(config.key, [base.key, "second-key"]);
   assert.deepEqual(config.baseURL, [base.baseURL, "https://backup.example/v1"]);
+});
+
+test("balance selection follows global, template and provider precedence in native hooks", async (t) => {
+  const requests = [];
+  mockFetch(t, async (url, init) => {
+    requests.push([url.pathname, init.headers.get("authorization")]);
+    if (url.pathname === "/v1/usage") return Response.json({ remaining: 7 });
+    return Response.json(url.pathname.endsWith("subscription") ? { hard_limit_usd: 10 } : { total_usage: 100 });
+  });
+  const { Provider02, Provider03 } = await import("../autocompact.provider.js");
+  const options = { global: { balance: "sub2api" }, templates: { billing: { balance: "openai" } }, providers: {
+    first: { ...base, id: "first" },
+    second: { ...base, id: "second", key: "second-key", templates: ["billing"] },
+    third: { ...base, id: "third", key: "disabled-key", templates: ["billing"], balance: "none" },
+  } };
+  const first = await plugin(client, options), second = await Provider02(client, options), third = await Provider03(client, options);
+  assert.equal(third.auth.usage, undefined);
+  assert.deepEqual(await first.auth.usage(), windowFor(7));
+  assert.deepEqual(await second.auth.usage(), windowFor(9));
+  assert.deepEqual(requests, [["/v1/usage", "Bearer configured-key"],
+    ["/v1/dashboard/billing/subscription", "Bearer second-key"], ["/v1/dashboard/billing/usage", "Bearer second-key"]]);
 });
 
 test("native usage remains isolated across provider slots", async (t) => {

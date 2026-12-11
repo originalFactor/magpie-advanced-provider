@@ -222,6 +222,24 @@
         return h("select", { onchange: (e) => { commit(e.target.value === "" ? undefined : e.target.value); if (def.rerender) renderMain(); } },
           h("option", { value: "", selected: value === undefined }, inherit !== undefined ? `继承（${inherit}）` : `默认（${def.def}）`),
           def.options.map((o) => h("option", { value: o, selected: value === o }, o)));
+      case "balance": {
+        const inheritedBalance = state.sel.kind === "template" ? state.options.global?.balance : inherit;
+        const choiceOf = (v) => v === true || v === "openai" ? "openai"
+          : v === false || v === "none" ? "none" : v === "sub2api" ? "sub2api" : undefined;
+        const display = (v) => choiceOf(v) === "openai" ? "OpenAI style"
+          : choiceOf(v) === "sub2api" ? "Sub2API style" : choiceOf(v) === "none" ? "不获取" : "无效配置";
+        const current = value === undefined ? "" : choiceOf(value) ?? "__invalid_balance__";
+        const inheritLabel = inheritedBalance === undefined ? "默认（OpenAI style）" : `继承（${display(inheritedBalance)}）`;
+        return h("select", { "aria-label": def.label, onchange: (e) => {
+          if (e.target.value === "__invalid_balance__") return;
+          commit(e.target.value === "" ? undefined : e.target.value);
+        } },
+          h("option", { value: "", selected: current === "" }, inheritLabel),
+          h("option", { value: "openai", selected: current === "openai" }, "OpenAI style"),
+          h("option", { value: "sub2api", selected: current === "sub2api" }, "Sub2API style"),
+          h("option", { value: "none", selected: current === "none" }, "不获取"),
+          current === "__invalid_balance__" ? h("option", { value: "__invalid_balance__", selected: true }, `无效配置（${String(value)}）`) : null);
+      }
       case "providerRef": {
         const ids = Object.entries(state.options.providers ?? {}).filter(([id, c]) => id !== ctx.name && isObj(c) && c.enabled !== false).map(([id]) => id);
         const stale = value !== undefined && !ids.includes(value);
@@ -309,6 +327,79 @@
       h("option", { value: "builtin", selected: mode === "builtin" }, "使用内置提示词"),
       h("option", { value: "custom", selected: mode === "custom" }, "自定义"));
     return field(ctx, def, h("div", { class: "stack" }, select, area));
+  }
+
+  function checkinField(ctx, def) {
+    if (state.sel.kind === "template") ctx = { ...ctx, inherited: state.options.global ?? {} };
+    const set = ctx.set;
+    ctx = { ...ctx, set(path, value) {
+      if (path.length === 1 && path[0] === "checkin" && value === undefined) {
+        const bucket = { ...stash.get(ctx.layer) };
+        delete bucket.checkin; delete bucket.checkinCustomType;
+        stash.set(ctx.layer, bucket);
+      }
+      set(path, value);
+    } };
+    const own = ctx.layer.checkin, inherited = ctx.inherited.checkin;
+    const effective = L.mergeConfig({ checkin: clone(inherited) }, own === undefined ? {} : { checkin: own }).checkin;
+    const customType = (value) => ["module", "code"].includes(value?.type);
+    const mode = own === undefined ? "" : own === false ? "disabled" : customType(effective) ? "custom" : isObj(effective) ? effective.type : "invalid";
+    const label = (value) => value === undefined || value === false ? "关闭" : value?.type === "preset" ? "预设" : customType(value) ? "自定义" : "无效配置";
+    const switchMode = (next) => {
+      const bucket = { ...stash.get(ctx.layer) };
+      const current = L.mergeConfig({ checkin: clone(inherited) }, ctx.layer.checkin === undefined ? {} : { checkin: ctx.layer.checkin }).checkin;
+      if (isObj(current)) bucket.checkin = clone(current);
+      if (customType(current)) bucket.checkinCustomType = current.type;
+      stash.set(ctx.layer, bucket);
+      const previous = isObj(current) ? current : bucket.checkin ?? inherited;
+      ctx.set(["checkin"], L.checkinForMode(previous, next === "custom" ? bucket.checkinCustomType ?? "custom" : next));
+      renderMain(); touch();
+    };
+    const picker = h("select", { "aria-label": "签到方式", onchange: (e) => switchMode(e.target.value) },
+      h("option", { value: "", selected: mode === "" }, inherited === undefined ? "默认（关闭）" : `继承（${label(inherited)}）`),
+      h("option", { value: "disabled", selected: mode === "disabled" }, "关闭"),
+      h("option", { value: "preset", selected: mode === "preset" }, "预设"),
+      h("option", { value: "custom", selected: mode === "custom" }, "自定义"),
+      !["", "disabled", "preset", "custom"].includes(mode) ? h("option", { value: mode ?? "invalid", selected: true }, "无效配置，请选择方式") : null);
+    const active = isObj(effective), preset = effective?.type === "preset", custom = customType(effective), code = effective?.type === "code";
+    const omniai = preset && effective.preset === "omniai";
+    const sourceDef = { path: ["checkin", "source"], label: code ? "异步函数体（source）" : "本地模块路径（source）", wide: true,
+      hint: code ? "只填写 async function(ctx) 的函数体，可用 await / return；不要填写 export、完整函数或函数表达式。"
+        : "相对路径从插件包根目录解析，也可使用绝对路径（含 Windows 盘符）；不能填写 http:、file:、node: 等 URL。模块需 export default async function(ctx)。" };
+    const source = custom ? h(code ? "textarea" : "input", { type: code ? null : "text", rows: code ? 9 : null, class: code ? "mono" : null,
+      "aria-label": sourceDef.label, spellcheck: "false", value: effective.source ?? "",
+      placeholder: code ? "const response = await ctx.fetch(\"checkin\", { method: \"POST\", headers: ctx.headers });\nreturn { outcome: response.ok ? \"done\" : \"failed\" };" : "./checkin.mjs",
+      oninput(e) { ctx.set(["checkin", "source"], e.target.value); touch(); } }) : null;
+    return h("div", { class: "field wide stack" },
+      field(ctx, def, picker),
+      preset ? field(ctx, { path: ["checkin", "preset"], label: "签到预设", wide: true,
+        hint: omniai ? "OmniAI 每日签到：credential 填写网页 refresh token；首次换取 access token 后持久化，过期自动续期。仅访问首个 Base URL 的同源面板，不自动登录；refresh token 失效需手动更新。"
+          : "使用首个 Base URL 的同源面板 API 完成当日签到及有限次数的抽奖、开盲盒；credential 直接填写网页 refresh token，首次签到获取 access token。轮换后的令牌保存在私有签到状态，不回写原始配置；refresh token 失效需手动更新。" },
+      h("select", { "aria-label": "签到预设", onchange(e) { ctx.set(["checkin", "preset"], e.target.value); renderMain(); touch(); } },
+        h("option", { value: "xingchi", selected: effective.preset === "xingchi" }, "Xingchi（签到+抽奖+盲盒）"),
+        h("option", { value: "omniai", selected: omniai }, "OmniAI（refresh token 签到）"),
+        !["xingchi", "omniai"].includes(effective.preset) ? h("option", { value: effective.preset ?? "", selected: true }, "请选择有效预设") : null)) : null,
+      custom ? field(ctx, { path: ["checkin", "type"], label: "自定义方式", wide: true, hint: "两种自定义方式共用 source，切换时请检查内容。" },
+        h("select", { "aria-label": "自定义方式", onchange: (e) => switchMode(e.target.value) },
+          h("option", { value: "module", selected: !code }, "本地 JS / MJS 模块"),
+          h("option", { value: "code", selected: code }, "内联异步函数体"))) : null,
+      custom ? h("p", { class: "hint warn" }, "仅运行你信任的代码：签到在 Magpie 宿主执行，不是沙箱，可访问凭据及宿主资源。配置页不会导入、执行或预览代码。") : null,
+      active ? field(ctx, { path: ["checkin", "credential"], label: "签到凭据（credential）", wide: true,
+        hint: preset ? `${omniai ? "OmniAI" : "Xingchi"} 网页 refresh token，必填；不是 API key。首次签到时换取 access token，令牌轮换和过期续期由预设自动处理并保存在私有签到状态。清空输入会显式覆盖继承，重置恢复继承。`
+          : "可选的面板网页 access JWT，不是 API key；脚本通过 ctx.credential 读取（未配置时为空字符串）。清空输入会显式覆盖继承，重置恢复继承。" },
+        h("input", { type: "password", "aria-label": "签到凭据（credential）", autocomplete: "off", spellcheck: "false", value: effective.credential ?? "",
+          placeholder: preset ? `${omniai ? "OmniAI" : "Xingchi"} 网页 refresh token（必填）` : "可选凭据", oninput(e) { ctx.set(["checkin", "credential"], e.target.value); touch(); } })) : null,
+      active && !preset ? field(ctx, { path: ["checkin", "refreshToken"], label: "刷新令牌（refreshToken）", wide: true,
+        hint: "可选；脚本通过 ctx.refreshToken 读取（未配置时为空字符串），自定义签到不会自动刷新令牌。清空输入会显式覆盖继承，重置恢复继承。" },
+        h("input", { type: "password", "aria-label": "刷新令牌（refreshToken）", autocomplete: "off", spellcheck: "false", value: effective.refreshToken ?? "",
+          placeholder: "可选网页刷新令牌", oninput(e) { ctx.set(["checkin", "refreshToken"], e.target.value); touch(); } })) : null,
+      custom ? field(ctx, sourceDef, source) : null,
+      active ? simple(ctx, { type: "int", path: ["checkin", "timeoutMs"], label: "签到超时（ms）", min: 100, def: 15000, hint: "至少 100 的整数，默认 15000；0 不允许。留空继承或使用默认值。" }) : null,
+      custom ? h("details", {}, h("summary", {}, "ctx 与返回结果约定"),
+        h("div", { class: "stack" },
+          h("p", { class: "hint" }, "ctx 包含 id、baseURL、baseURLs、protocol、key、keys、credential、refreshToken、headers（Headers）、provider（宿主描述）、signal 和 fetch。ctx.credential 与 ctx.refreshToken 为配置的签到凭据和刷新令牌，未配置时为空字符串；不会自动用作请求认证，自定义签到不会自动刷新。"),
+          h("p", { class: "hint" }, "ctx.fetch 将相对路径解析到首个 API 根地址，沿用超时、http1Only 和 TLS 设置，redirect 为 error。它不会自动添加认证；如需认证，请显式传入 headers: ctx.headers。"),
+          h("p", { class: "hint" }, "返回 { outcome: \"done\" } 等结果。Magpie outcome：claimed、done、ineligible、inactive、captcha、failed。错误默认返回安全提示，不回显凭据。"))) : null);
   }
 
   function templatesField(ctx, def) {
@@ -564,10 +655,13 @@
       { type: "int", path: ["responses", "maxInputChars"], label: "历史前缀字符上限", min: 0, def: 2000000, hint: "0 为不限。" },
     ] });
     out.push({ title: "能力", fields: [
-      B(["balance"], "余额显示", "在首个地址汇总去重密钥池；部分失败时标记为部分余额，不影响推理或路由。同钱包多密钥可能重复计数，单位由上游决定，不保证美元。", { def: true }),
+      { type: "balance", path: ["balance"], label: "余额显示", def: "openai", hint: "选择余额查询接口样式；默认使用 OpenAI style。仅用于显示，不影响路由或推理。" },
       B(["enableSearch"], "通用搜索", "向 Magpie 注册搜索能力，支持 responses 和 anthropic。", { def: false, disabled: protocol === "chat" }),
       B(["enableAlphaSearch"], "Alpha 搜索", "仅 responses；宿主可能不转发，详见 README。", { def: false, disabled: responsesOnly() }),
       B(["enableWebSocket"], "WebSocket 传输", "仅 responses；声明支持 WebSocket 传输。", { def: false, disabled: responsesOnly() }),
+    ] });
+    out.push({ title: "供应商签到", fields: [
+      { type: "checkin", path: ["checkin"], label: "签到方式", wide: true, hint: "全局 → 引用模板（按顺序）→ 供应商递归合并；重置恢复继承，关闭会覆盖继承的签到配置。选择预设或自定义，切换保留凭据与草稿。" },
     ] });
     out.push({ title: "诊断与存储", fields: [
       B(["diagnostics"], "诊断日志", "记录结构与压缩结果到 diagnostics.jsonl，不含正文和凭据。", { def: false }),
@@ -583,6 +677,7 @@
       case "prompt": return promptField(ctx, def);
       case "templates": return templatesField(ctx, def);
       case "models": return modelsField(ctx, def);
+      case "checkin": return checkinField(ctx, def);
       default: return simple(ctx, def);
     }
   }

@@ -118,13 +118,40 @@
       // 实际传输协议由 Magpie 客户端和上游协商；启用此项不影响现有的 HTTP/SSE 传输。
       "enableWebSocket": false,
 
-      // Magpie 原生余额显示，布尔值；省略默认 true，false 关闭 auth.usage 余额显示。
-      // 查询兼容的 /v1/dashboard/billing/subscription 与 /v1/dashboard/billing/usage，兼容根路径 /dashboard/billing/...。
-      // 余额 = hard_limit_usd - total_usage / 100；单位与范围由上游兼容 billing 接口决定，可能是账户余额或密钥限额，不保证实际美元。
+      // Magpie 原生余额获取方式："openai"（默认）/ "sub2api" / "none"（不获取，不注册 auth.usage）。
+      // 兼容旧布尔配置：true = "openai"，false = "none"；支持全局、模板及供应商覆盖。
+      // OpenAI style：查询 /v1/dashboard/billing/subscription 与 usage，兼容根路径 /dashboard/billing/...。
+      // 余额 = hard_limit_usd - total_usage / 100；单位与范围由上游决定，不保证实际美元。
+      // Sub2API style：查询 API 根地址下的 GET usage（通常 /v1/usage），使用 API key Bearer 认证，读取 remaining，不除以 100。
+      // Sub2API 不探测根路径或 billing；缺失/无效余额和订阅无限额度标记不显示数值。
       // 在首个 baseURL 分别查询去重后的全部 key 并汇总，最多 4 个密钥并发，共享 8 秒超时；不查询备用地址。
       // 部分失败显示“余额（部分）”及成功数/总数，全部失败不显示数值；不修改推理 fallback 队列，不影响注册、推理或路由。
       // 同钱包多个密钥可能重复计数，请确保额度可相加且单位相同；无法通过上游接口可靠识别账户去重。
-      "balance": true,
+      "balance": "openai",
+
+      // 可选：注册 Magpie 原生签到；省略或 false 禁用。仅在宿主触发签到时执行，不在注册或推理时执行。
+      // 内置星驰预设：每日签到 + 转盘抽奖 + 开盲盒；credential 直接填写网页 refresh token，不是推理 API key。
+      // 首次签到先获取 access token，轮换后令牌保存到 stateDir/checkin/（明文私有文件），不改写配置：
+      // "checkin": { "type": "preset", "preset": "xingchi", "credential": "replace-with-web-refresh-token", "timeoutMs": 15000 },
+      // 先签到，优先开盒再抽奖（包括新抽中盲盒），相邻动作间隔 400 ms，最多 20 次活动动作，共享超时。
+      // 仅首个 baseURL 的 /api/v1 面板；401 可刷新重试一次；无网页登录/验证码，不重放网络错误或未知 POST 失败。
+      // refresh token 失效需重新登录手动更新。
+      // 页面可选预设/自定义并填写 credential/refreshToken；令牌明文保存在配置和本地状态中，勿提交真实值。
+      // OmniAI 使用 refresh token 作为 credential，自动获取并续期 access token，令牌对写入私有 stateDir/checkin/：
+      // "checkin": { "type": "preset", "preset": "omniai", "credential": "replace-with-omniai-refresh-token", "timeoutMs": 15000 },
+      // 访问同源 /api/v1/auth/refresh 与 /api/checkin；不自动网页登录。refresh token 失效后需手动更新配置。
+      // 以下两种自定义形式均为可信管理员代码，拥有宿主进程权限，不是沙箱；切勿运行不可信来源代码。
+      // 本地模块：默认导出 async function(ctx)，相对路径以插件根目录为基准，也可使用绝对路径；不支持 URL。
+      // "checkin": { "type": "module", "source": "./examples/checkin.mjs", "timeoutMs": 15000 },
+      // 内联代码：async 函数体，参数为 ctx，可直接使用 await / return（不要写 export default）。
+      // "checkin": { "type": "code", "source": "return { outcome: 'inactive', message: '请按站点接口实现签到' };", "timeoutMs": 15000 },
+      // 自定义可另填 "credential": "replace-with-checkin-credential"，通过 ctx.credential 读取，省略为 ""。
+      // ctx 提供 id/baseURL/baseURLs/protocol/key/keys/credential/refreshToken/headers/provider/signal/fetch；忽略宿主保存的旧密钥。
+      // 自定义 ctx.refreshToken 来自配置（省略为空字符串），刷新与持久化由自定义代码负责。
+      // ctx.fetch 默认不带认证；需要时显式传 headers: ctx.headers。仅使用首个地址，不自动重试或逐 key 签到。
+      // outcome: claimed/done/ineligible/inactive/captcha/failed，可附 credit/streak/message/until，详见 README。
+      // timeoutMs 默认 15000，至少 100，不支持 0；只能取消协作式异步任务，不能中断同步死循环。
+      "checkin": false,
 
       "timeoutMs": 120000, // 可省略；单事件静默超时：首个上游事件及流式事件之间的最长等待，单位 ms；0 为不限。
       // 持久状态包括对话内容、摘要和加密上下文，请为每个供应商使用独立目录。

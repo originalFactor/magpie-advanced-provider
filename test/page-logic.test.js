@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { providerSlot } from "../lib/provider-plugin.js";
+import { configurations, providerSlot } from "../lib/provider-plugin.js";
+import { runInNewContext } from "node:vm";
 import "../page/logic.js";
 
 const L = globalThis.AutocompactLogic;
@@ -66,22 +67,494 @@ test("页面校验与服务端接受/拒绝结果一致", async () => {
   }
 });
 
-test("balance 布尔值在供应商、全局与模板中的页面校验和服务端一致", async () => {
+test("余额样式在供应商、全局与模板中的页面校验和服务端一致", async () => {
   const placements = [
     (balance) => wrap({ ...base, balance }),
     (balance) => wrap({ ...base }, { global: { balance } }),
     (balance) => wrap({ ...base, templates: ["t"] }, { templates: { t: { balance } } }),
   ];
-  for (const place of placements) {
-    for (const balance of [undefined, true, false, null, "true", "false", 0, 1, {}, []]) {
-      const options = place(balance);
-      const expected = balance === undefined || typeof balance === "boolean";
-      const errors = L.validateAll(options);
-      assert.equal(errors.length === 0, expected, JSON.stringify(options));
-      assert.equal(await serverAccepts(options), expected, JSON.stringify(options));
-      if (!expected) assert.ok(errors.some((e) => e.field === "balance" && e.message === "必须是布尔值"));
-    }
+  const valid = [undefined, true, false, "openai", "sub2api", "none"];
+  const invalid = [null, "true", "false", "OpenAI", "", 0, 1, {}, []];
+  for (const place of placements) for (const [values, expected] of [[valid, true], [invalid, false]]) for (const balance of values) {
+    const options = place(balance);
+    const errors = L.validateAll(options);
+    assert.equal(errors.length === 0, expected, JSON.stringify(options));
+    assert.equal(await serverAccepts(options), expected, JSON.stringify(options));
+    if (!expected) assert.ok(errors.some((e) => e.field === "balance" && e.message === "必须是 openai、sub2api、none 或布尔值"));
   }
+});
+
+test("签到配置在供应商、全局与模板中的页面校验和服务端一致", async () => {
+  const placements = [
+    (checkin) => wrap({ ...base, checkin }),
+    (checkin) => wrap({ ...base }, { global: { checkin } }),
+    (checkin) => wrap({ ...base, templates: ["t"] }, { templates: { t: { checkin } } }),
+  ];
+  const valid = [undefined, false,
+    { type: "module", source: "./checkin.js" },
+    { type: "module", source: " ../supplier/checkin.mjs " },
+    { type: "module", source: "/opt/supplier/checkin.mjs" },
+    { type: "module", source: "C:\\supplier\\checkin.mjs" },
+    { type: "module", source: "z:/supplier/checkin.js" },
+    { type: "module", source: "\\\\server\\supplier\\checkin.mjs" },
+    { type: "code", source: "const response = await ctx.fetch(\"checkin\", { headers: ctx.headers }); return { outcome: \"done\" };" },
+    { type: "code", source: "return { outcome: \"inactive\" };", timeoutMs: 100 },
+    { type: "module", source: "./checkin.mjs", timeoutMs: 15000 },
+    { type: "module", source: "./checkin.mjs", credential: "" },
+    { type: "code", source: "return {};", credential: "custom-panel-jwt", preset: "ignored" },
+    { type: "preset", preset: "xingchi", credential: "panel-refresh-token" },
+    { type: "preset", preset: "omniai", credential: "web-refresh-token" },
+    { type: "preset", preset: "xingchi", credential: " panel-refresh-token ", timeoutMs: 100 },
+    ...["module", "code"].flatMap((type) => ["", "custom-refresh"].map((refreshToken) => ({ type, source: "return {};", refreshToken }))),
+    ...[null, false, 1, {}, [], "", "node:fs"].map((source) => ({ type: "preset", preset: "xingchi", credential: "panel-jwt", source })),
+  ];
+  const invalid = [null, true, 0, 1, "./checkin.mjs", [], {}, { timeoutMs: 15000 },
+    { source: "./checkin.mjs" }, { type: "module" }, { type: "code" },
+    { type: "other", source: "x" }, { type: false, source: "x" },
+    ...[undefined, null, "", " \n ", 42, [], {}].map((source) => ({ type: "code", source })),
+    ...["https://example.test/checkin.mjs", "http://example.test/checkin.js", "data:text/javascript,export default 1", "node:fs", "file:///tmp/checkin.mjs", "ftp://example.test/checkin.js", "custom+module:x", "HTTPS://example.test/checkin.js", "C:relative.js"].map((source) => ({ type: "module", source })),
+    ...[0, 99, -100, 100.5, "15000", true, null, Infinity, NaN, Number.MAX_SAFE_INTEGER + 1].flatMap((timeoutMs) => [
+      { type: "code", source: "return {};", timeoutMs }, { type: "preset", preset: "xingchi", credential: "panel-jwt", timeoutMs },
+    ]),
+    ...[undefined, null, "", "Xingchi", "other", 1, [], {}].map((preset) => ({ type: "preset", preset, credential: "panel-jwt" })),
+    ...[undefined, null, "", " \n ", 1, true, [], {}].map((credential) => ({ type: "preset", preset: "xingchi", credential })),
+    ...[undefined, null, "", " \n ", 1, true, [], {}].map((credential) => ({ type: "preset", preset: "omniai", credential })),
+    { type: "preset", preset: "omniai", credential: "refresh", refreshToken: 1 },
+    ...[null, 1, false, [], {}].flatMap((credential) => ["module", "code"].map((type) => ({ type, source: "./checkin.mjs", credential }))),
+    ...[null, 1, false, [], {}].flatMap((refreshToken) => ["preset", "module", "code"].map((type) => ({ type, preset: "xingchi", source: "return {};", credential: "panel-jwt", refreshToken }))),
+    ...[null, 1, false, [], {}].map((credential) => ({ type: "preset", preset: "xingchi", credential, refreshToken: "refresh-token" })),
+    ...[undefined, "", " \n "].flatMap((credential) => [undefined, "", " \t "].map((refreshToken) => ({ type: "preset", preset: "xingchi", credential, refreshToken }))),
+  ];
+  for (const place of placements) for (const [values, expected] of [[valid, true], [invalid, false]]) for (const checkin of values) {
+    const options = place(checkin);
+    assert.equal(L.validateAll(options).length === 0, expected, JSON.stringify(options));
+    assert.equal(await serverAccepts(options), expected, JSON.stringify(options));
+  }
+});
+
+test("签到错误使用 checkin.type/source/timeoutMs 字段，并要求有效的完整对象", () => {
+  const errors = L.validateLayer({ checkin: { timeoutMs: 0 } });
+  assert.deepEqual(errors.map((e) => e.field).sort(), ["checkin.source", "checkin.timeoutMs", "checkin.type"]);
+  assert.deepEqual(L.validateLayer({ checkin: { type: "module", source: "node:fs" } }).map((e) => e.field), ["checkin.source"]);
+  for (const [options, scope] of [
+    [wrap({ ...base, checkin: { type: "code", source: " " } }), "provider:main"],
+    [wrap({ ...base }, { global: { checkin: { type: "code", source: " " } } }), "global"],
+    [wrap({ ...base, templates: ["t"] }, { templates: { t: { checkin: { type: "code", source: " " } } } }), "template:t"],
+  ]) assert.ok(L.validateAll(options).some((e) => e.scope === scope && e.field === "checkin.source"));
+});
+
+test("签到按全局、模板顺序与供应商递归合并，并对合并后的字段交叉校验", async () => {
+  const global = { checkin: { type: "module", source: "./checkin.mjs", timeoutMs: 45000 } };
+  const templates = { code: { checkin: { type: "code" } }, body: { checkin: { source: "return { outcome: \"done\" };" } } };
+  const options = wrap({ ...base, templates: ["code", "body"], checkin: { timeoutMs: 100 } }, { global, templates });
+  const merged = L.mergedFor(options, options.providers.main);
+  assert.deepEqual(merged.checkin, { type: "code", source: "return { outcome: \"done\" };", timeoutMs: 100 });
+  assert.deepEqual(merged.checkin, configurations(options)[0].checkin);
+  assert.deepEqual(global.checkin, { type: "module", source: "./checkin.mjs", timeoutMs: 45000 }, "合并不改写继承配置");
+  const cases = [
+    [options, true],
+    [wrap({ ...base, checkin: { type: "code" } }, { global }), true],
+    [wrap({ ...base, checkin: { timeoutMs: 100 } }, { global }), true],
+    [wrap({ ...base, checkin: false }, { global }), true],
+    [wrap({ ...base, checkin: { timeoutMs: 100 } }), false],
+    [wrap({ ...base, checkin: {} }, { global: { checkin: false } }), false],
+    [wrap({ ...base, templates: ["url"] }, { global, templates: { url: { checkin: { source: "https://example.test/x.mjs" } } } }), false],
+    [wrap({ ...base, checkin: { type: "module" } }, { global: { checkin: { type: "code", source: "node:fs" } } }), false],
+    [wrap({ ...base, checkin: { type: "code", source: "return {};" } }, { global: { checkin: false } }), true],
+    [wrap({ ...base, enabled: false, checkin: { timeoutMs: 0 } }), true],
+  ];
+  for (const [config, expected] of cases) {
+    assert.equal(L.validateAll(config).length === 0, expected, JSON.stringify(config));
+    assert.equal(await serverAccepts(config), expected, JSON.stringify(config));
+  }
+  assert.ok(L.validateAll(cases[6][0]).some((e) => e.scope === "provider:main" && e.field === "checkin.source"), "URL 规则使用继承的 type");
+});
+
+test("签到模式切换共用 source，保留凭据和超时，关闭与重置遵循替换/删除约定", () => {
+  const original = { type: "module", source: "./checkin.mjs", timeoutMs: 23000, credential: "panel-jwt", refreshToken: "refresh-token" };
+  const code = L.checkinForMode(original, "code");
+  assert.deepEqual(code, { ...original, type: "code" });
+  assert.notEqual(code, original);
+  assert.equal(original.type, "module");
+  assert.deepEqual(L.checkinForMode(code, "module"), original);
+  const preset = L.checkinForMode(code, "preset");
+  assert.deepEqual(preset, { ...original, type: "preset", preset: "xingchi" });
+  assert.deepEqual(L.checkinForMode(preset, "code"), { ...code, preset: "xingchi" });
+  assert.deepEqual(L.checkinForMode(code, "custom"), code);
+  assert.deepEqual(L.checkinForMode(undefined, "preset"), { type: "preset", preset: "xingchi" });
+  assert.deepEqual(L.checkinForMode(false, "code"), { type: "code", source: "" });
+  assert.deepEqual(L.checkinForMode(undefined, "module"), { type: "module", source: "" });
+  assert.equal(L.checkinForMode(code, "disabled"), false);
+  assert.equal(L.checkinForMode(code, ""), undefined);
+  const options = wrap({ ...base, checkin: L.checkinForMode(code, "disabled") }, { global: { checkin: original } });
+  assert.equal(L.mergedFor(options, options.providers.main).checkin, false);
+  L.setPath(options.providers.main, ["checkin"], L.checkinForMode(code, ""));
+  assert.deepEqual(L.mergedFor(options, options.providers.main).checkin, original);
+  assert.equal(Object.hasOwn(options.providers.main, "checkin"), false);
+});
+
+test("预设签到允许分层补全，合并后检查预设、凭据和依赖 type 的 source", async () => {
+  const global = { checkin: { type: "preset", preset: "xingchi", credential: "global-jwt", timeoutMs: 20000 } };
+  const options = wrap({ ...base, templates: ["preset", "token"], checkin: { timeoutMs: 100 } }, {
+    global: { checkin: { type: "module", source: "./local.mjs" } },
+    templates: { preset: { checkin: { type: "preset", preset: "xingchi" } }, token: { checkin: { credential: "template-jwt" } } },
+  });
+  assert.deepEqual(L.mergedFor(options, options.providers.main).checkin, configurations(options)[0].checkin);
+  assert.equal(L.mergedFor(options, options.providers.main).checkin.credential, "template-jwt");
+  for (const [config, expected] of [
+    [options, true],
+    [wrap({ ...base, checkin: { credential: "provider-jwt" } }, { global }), true],
+    [wrap({ ...base, checkin: { source: null } }, { global }), true],
+    [wrap({ ...base, checkin: { type: "code", source: "return {};", credential: "" } }, { global }), true],
+    [wrap({ ...base, checkin: { credential: "" } }, { global }), false],
+    [wrap({ ...base, checkin: { type: "preset", credential: "provider-jwt" } }), false],
+    [wrap({ ...base, checkin: { type: "preset", preset: "xingchi" } }), false],
+    [wrap({ ...base, checkin: { preset: "other" } }, { global }), false],
+    [wrap({ ...base, checkin: { type: "module", source: "node:fs" } }, { global }), false],
+    [wrap({ ...base, checkin: false }, { global }), true],
+  ]) {
+    assert.equal(L.validateAll(config).length === 0, expected, JSON.stringify(config));
+    assert.equal(await serverAccepts(config), expected, JSON.stringify(config));
+  }
+  assert.deepEqual(L.validateLayer({ checkin: { type: "preset" } }, { partialCheckin: true }), []);
+  assert.deepEqual(L.validateLayer({ checkin: { preset: "xingchi", credential: "layer-jwt" } }, { partialCheckin: true }), []);
+  assert.deepEqual(L.validateLayer({ checkin: { type: "preset" } }).map((e) => e.field).sort(), ["checkin.credential", "checkin.preset"]);
+});
+
+test("预设从 credential 继承 refresh token，独立 refreshToken 不再满足凭据要求", async () => {
+  const global = { checkin: { type: "preset", preset: "xingchi", credential: "global-refresh" } };
+  const options = wrap({ ...base, templates: ["first", "second"], checkin: { timeoutMs: 100 } }, {
+    global,
+    templates: { first: { checkin: { credential: "first-refresh" } }, second: { checkin: { credential: "second-refresh" } } },
+  });
+  assert.deepEqual(L.mergedFor(options, options.providers.main).checkin, {
+    type: "preset", preset: "xingchi", credential: "second-refresh", timeoutMs: 100,
+  });
+  assert.deepEqual(L.mergedFor(options, options.providers.main).checkin, configurations(options)[0].checkin);
+  assert.equal(global.checkin.credential, "global-refresh", "合并不改写原始刷新令牌");
+  const cases = [
+    [options, true],
+    [wrap({ ...base, checkin: { credential: "provider-refresh" } }, { global }), true],
+    [wrap({ ...base, checkin: { credential: "" } }, { global }), false],
+    [wrap({ ...base, checkin: { type: "preset", preset: "xingchi", refreshToken: "legacy-refresh" } }), false],
+    [wrap({ ...base, checkin: { refreshToken: "unused-legacy-refresh" } }, { global }), true],
+    [wrap({ ...base, checkin: { refreshToken: "" } }, { global: { checkin: { type: "module", source: "./custom.mjs", refreshToken: "global-refresh" } } }), true],
+    [wrap({ ...base, checkin: false }, { global }), true],
+  ];
+  for (const [config, expected] of cases) {
+    assert.equal(L.validateAll(config).length === 0, expected, JSON.stringify(config));
+    assert.equal(await serverAccepts(config), expected, JSON.stringify(config));
+  }
+  for (const checkin of [{ credential: "refresh-only" }, { type: "preset", credential: "" }, { type: "preset", refreshToken: "" }]) {
+    assert.deepEqual(L.validateLayer({ checkin }, { partialCheckin: true }), [], "图层不提前要求凭据，允许从其他图层补全");
+  }
+  for (const type of [undefined, "preset", "module", "code"]) {
+    assert.deepEqual(L.validateLayer({ checkin: { type, refreshToken: null } }, { partialCheckin: true }).map((e) => e.field), ["checkin.refreshToken"]);
+  }
+  assert.ok(L.validateAll(cases[2][0]).some((e) => e.scope === "provider:main" && e.field === "checkin.credential"));
+});
+
+test("浏览器签到校验不编译、执行用户代码或导入本地模块", () => {
+  const sandbox = { URL, Function() { throw new Error("不能编译代码"); }, eval() { throw new Error("不能执行代码"); } };
+  runInNewContext(readFileSync(new URL("../page/logic.js", import.meta.url), "utf8"), sandbox, {
+    importModuleDynamically() { throw new Error("不能导入模块"); },
+  });
+  for (const checkin of [
+    { type: "module", source: "./does-not-exist.mjs", credential: "panel-jwt" },
+    { type: "preset", preset: "xingchi", credential: "panel-jwt", source: "globalThis.executed = true;" },
+    { type: "code", source: "globalThis.executed = true; throw new Error('must not run');" },
+    { type: "code", source: "return await (" },
+    { type: "code", source: "export default async function(ctx) {}" },
+    { type: "code", source: "async (ctx) => { return {}; }" },
+  ]) assert.equal(sandbox.AutocompactLogic.validateAll(wrap({ ...base, checkin })).length, 0, "浏览器只检查非空文本，不做 JS 语法分析");
+  assert.equal(sandbox.executed, undefined);
+});
+
+// 最小 DOM 驱动真实 app.js 的控件事件；不加载或执行用户签到代码。
+async function loadPage(options) {
+  class Element {
+    constructor(tag) { this.tag = tag; this.children = []; this.attrs = {}; this.events = {}; this.text = ""; this.className = ""; this.scrollTop = 0; this.dataset = {}; this.classList = { toggle() {}, add() {}, remove() {} }; }
+    append(...nodes) { for (const node of nodes) { node.parentElement = this; this.children.push(node); } }
+    replaceChildren(...nodes) { this.children = []; this.text = ""; this.append(...nodes); }
+    setAttribute(name, value) { this.attrs[name] = String(value); }
+    addEventListener(name, handler) { this.events[name] = handler; }
+    set textContent(value) { this.text = String(value); this.children = []; }
+    get textContent() { return this.text + this.children.map((node) => node.textContent).join(""); }
+    fire(name, value) { if (value !== undefined) this.value = value; return this.events[name]?.({ target: this, currentTarget: this }); }
+  }
+  const roots = Object.fromEntries(["sidebar", "main", "status", "save", "revert"].map((id) => [id, new Element("div")]));
+  let saved;
+  const sandbox = { URL, Node: Element, AutocompactLogic: L, setTimeout, clearTimeout,
+    addEventListener() {}, window: { scrollTo() {} },
+    document: { getElementById: (id) => roots[id], createElement: (tag) => new Element(tag), createTextNode: (text) => { const el = new Element("#text"); el.textContent = text; return el; } },
+    magpie: { ready: Promise.resolve(), options: { get: async () => options, set: async (value) => { saved = L.clone(value); return value; } } },
+  };
+  await runInNewContext(readFileSync(new URL("../page/app.js", import.meta.url), "utf8"), sandbox);
+  assert.doesNotMatch(roots.status.textContent, /初始化失败/);
+  const all = (root = roots.main) => [root, ...root.children.flatMap((child) => all(child))];
+  const byLabel = (label) => all().find((el) => el.attrs["aria-label"] === label);
+  const field = (label) => all().find((el) => el.children[0]?.className === "field-head" && el.children[0].children[0]?.textContent === label);
+  const nav = (name) => all(roots.sidebar).find((el) => el.tag === "button" && el.children.some((child) => child.className === "nav-label" && child.textContent === name));
+  const json = () => { nav("JSON 源码").fire("click"); return JSON.parse(all().find((el) => el.attrs.id === "json").value); };
+  return { roots, all, byLabel, field, nav, json, saved: () => saved };
+}
+
+test("余额样式 UI 支持全局、模板、供应商继承/覆盖/重置并保存字符串选项", async () => {
+  const defaultPage = await loadPage(wrap({ ...base }));
+  assert.equal(defaultPage.byLabel("余额显示").children.find((option) => option.selected).textContent, "默认（OpenAI style）");
+
+  const page = await loadPage(wrap({ ...base, templates: ["t"] }, {
+    global: { balance: "openai" }, templates: { t: { balance: "sub2api" } },
+  }));
+  const selected = (select) => select.children.find((option) => option.selected);
+  const select = () => page.byLabel("余额显示");
+  assert.equal(selected(select()).value, "", "供应商使用继承项而不是写入模板值");
+  assert.equal(selected(select()).textContent, "继承（Sub2API style）", "供应商继承模板值");
+  assert.deepEqual(select().children.slice(1, 4).map((option) => option.textContent), ["OpenAI style", "Sub2API style", "不获取"]);
+
+  select().fire("change", "none");
+  await page.roots.save.fire("click");
+  assert.equal(page.saved().providers.main.balance, "none");
+  page.field("余额显示").children[0].children.find((el) => el.tag === "button").fire("click");
+  assert.equal(selected(select()).value, "", "供应商重置后恢复模板继承");
+  await page.roots.save.fire("click");
+  assert.equal(Object.hasOwn(page.saved().providers.main, "balance"), false);
+
+  page.nav("t").fire("click");
+  assert.equal(selected(select()).value, "sub2api");
+  page.field("余额显示").children[0].children.find((el) => el.tag === "button").fire("click");
+  assert.equal(selected(select()).value, "");
+  assert.equal(selected(select()).textContent, "继承（OpenAI style）", "模板界面继承全局值");
+  await page.roots.save.fire("click");
+  assert.equal(Object.hasOwn(page.saved().templates.t, "balance"), false);
+
+  page.nav("全局设置").fire("click");
+  assert.equal(selected(select()).value, "openai");
+  select().fire("change", "none");
+  await page.roots.save.fire("click");
+  assert.equal(page.saved().global.balance, "none");
+  page.nav("t").fire("click");
+  assert.equal(selected(select()).textContent, "继承（不获取）");
+  page.nav("main").fire("click");
+  assert.equal(selected(select()).textContent, "继承（不获取）", "供应商继承模板和全局更新后的配置");
+});
+
+test("旧余额布尔值显示等效选项且未编辑保存时保留原值", async () => {
+  const enabled = await loadPage(wrap({ ...base, balance: true }));
+  const selectedEnabled = enabled.byLabel("余额显示").children.find((option) => option.selected);
+  assert.equal(selectedEnabled.value, "openai");
+  await enabled.roots.save.fire("click");
+  assert.equal(enabled.saved().providers.main.balance, true, "未编辑时不迁移旧值");
+  enabled.byLabel("余额显示").fire("change", "sub2api");
+  await enabled.roots.save.fire("click");
+  assert.equal(enabled.saved().providers.main.balance, "sub2api");
+
+  const disabled = await loadPage(wrap({ ...base, balance: false }));
+  assert.equal(disabled.byLabel("余额显示").children.find((option) => option.selected).value, "none");
+  await disabled.roots.save.fire("click");
+  assert.equal(disabled.saved().providers.main.balance, false, "旧 false 显示为不获取但保留原值");
+});
+
+test("无效余额配置保持可见并阻止保存", async () => {
+  const page = await loadPage(wrap({ ...base, balance: "unknown-style" }));
+  const selector = page.byLabel("余额显示");
+  assert.equal(selector.children.find((option) => option.selected).value, "__invalid_balance__");
+  assert.match(selector.children.find((option) => option.selected).textContent, /unknown-style/);
+  await page.roots.save.fire("click");
+  assert.equal(page.saved(), undefined);
+  assert.match(page.roots.status.textContent, /openai、sub2api、none 或布尔值/);
+});
+
+test("签到 UI 切换预设/自定义保留 source、凭据、刷新令牌和超时，关闭恢复草稿，重置恢复继承", async () => {
+  const inherited = { type: "module", source: "./checkin.mjs", timeoutMs: 25000, credential: "global-jwt", refreshToken: "global-refresh" };
+  const page = await loadPage(wrap({ ...base }, { global: { checkin: inherited } }));
+  assert.equal(page.byLabel("本地模块路径（source）").value, inherited.source);
+  assert.ok(page.byLabel("签到方式").children.find((el) => el.value === "" && el.selected));
+  assert.deepEqual(page.byLabel("签到方式").children.map((el) => el.value), ["", "disabled", "preset", "custom"]);
+  assert.match(page.roots.main.textContent, /不是沙箱/);
+  assert.match(page.roots.main.textContent, /不会自动添加认证/);
+  assert.match(page.roots.main.textContent, /ctx.credential/);
+  assert.match(page.roots.main.textContent, /ctx.refreshToken/);
+  assert.match(page.roots.main.textContent, /未配置时为空字符串/);
+  assert.match(page.roots.main.textContent, /自定义签到不会自动刷新/);
+  for (const [label, value] of [["签到凭据（credential）", inherited.credential], ["刷新令牌（refreshToken）", inherited.refreshToken]]) {
+    const input = page.byLabel(label);
+    assert.equal(input.attrs.type, "password");
+    assert.equal(input.attrs.autocomplete, "off");
+    assert.equal(input.value, value);
+    assert.equal(page.roots.main.textContent.includes(value), false, "继承令牌不出现在提示文本中");
+  }
+  page.byLabel("签到方式").fire("change", "custom");
+  page.byLabel("自定义方式").fire("change", "code");
+  const body = "return { outcome: \"done\", message: \"<img src=x>\" };";
+  page.byLabel("异步函数体（source）").fire("input", body);
+  page.byLabel("签到凭据（credential）").fire("input", "latest-jwt");
+  page.byLabel("刷新令牌（refreshToken）").fire("input", "latest-refresh");
+  page.field("签到超时（ms）").children.find((el) => el.tag === "input").fire("input", "1234");
+  page.byLabel("自定义方式").fire("change", "module");
+  assert.equal(page.byLabel("本地模块路径（source）").value, body, "不丢失未重新渲染的最新输入");
+  assert.equal(page.byLabel("刷新令牌（refreshToken）").value, "latest-refresh");
+  page.byLabel("自定义方式").fire("change", "code");
+  page.byLabel("签到方式").fire("change", "preset");
+  assert.equal(page.byLabel("异步函数体（source）"), undefined);
+  assert.equal(page.byLabel("签到凭据（credential）").value, "latest-jwt");
+  assert.equal(page.byLabel("刷新令牌（refreshToken）"), undefined);
+  assert.ok(page.byLabel("签到预设").children.find((el) => el.value === "xingchi" && el.selected));
+  assert.match(page.roots.main.textContent, /签到\+抽奖\+盲盒/);
+  assert.match(page.roots.main.textContent, /credential 直接填写网页 refresh token/);
+  assert.match(page.roots.main.textContent, /私有签到状态，不回写原始配置/);
+  assert.match(page.roots.main.textContent, /refresh token 失效需手动更新/);
+  assert.match(page.roots.main.textContent, /不是 API key/);
+  assert.doesNotMatch(page.roots.main.textContent, /不刷新凭据|不会自动登录或刷新/);
+  page.byLabel("签到方式").fire("change", "disabled");
+  assert.equal(page.byLabel("签到凭据（credential）"), undefined);
+  assert.equal(page.byLabel("刷新令牌（refreshToken）"), undefined);
+  page.byLabel("签到方式").fire("change", "custom");
+  assert.equal(page.byLabel("异步函数体（source）").value, body, "恢复上次的自定义 code 子模式");
+  assert.equal(page.byLabel("签到凭据（credential）").value, "latest-jwt");
+  assert.equal(page.byLabel("刷新令牌（refreshToken）").value, "latest-refresh");
+  await page.roots.save.fire("click");
+  assert.deepEqual(page.saved().providers.main.checkin, { type: "code", source: body, timeoutMs: 1234, credential: "latest-jwt", refreshToken: "latest-refresh", preset: "xingchi" });
+  assert.equal(page.all().some((el) => el.tag === "img"), false, "源码只显示为文本");
+  page.field("签到方式").children[0].children.find((el) => el.tag === "button").fire("click");
+  assert.equal(page.byLabel("本地模块路径（source）").value, inherited.source);
+  assert.equal(page.byLabel("签到凭据（credential）").value, inherited.credential);
+  assert.equal(page.byLabel("刷新令牌（refreshToken）").value, inherited.refreshToken);
+  assert.equal(Object.hasOwn(page.json().providers.main, "checkin"), false);
+});
+
+test("新建 Xingchi 预设在 credential 填写 refresh token，重置清除旧草稿", async () => {
+  const page = await loadPage(wrap({ ...base }));
+  page.byLabel("签到方式").fire("change", "preset");
+  assert.equal(page.byLabel("本地模块路径（source）"), undefined);
+  assert.equal(page.byLabel("自定义方式"), undefined);
+  assert.equal(page.byLabel("刷新令牌（refreshToken）"), undefined);
+  assert.match(page.field("签到凭据（credential）").textContent, /Xingchi 网页 refresh token，必填/);
+  await page.roots.save.fire("click");
+  assert.equal(page.saved(), undefined);
+  page.byLabel("签到凭据（credential）").fire("input", " \t ");
+  await page.roots.save.fire("click");
+  assert.equal(page.saved(), undefined);
+  page.byLabel("签到凭据（credential）").fire("input", "new-refresh-token");
+  await page.roots.save.fire("click");
+  assert.deepEqual(page.saved().providers.main.checkin, { type: "preset", preset: "xingchi", credential: "new-refresh-token" });
+  page.byLabel("签到方式").fire("change", "disabled");
+  page.field("签到方式").children[0].children.find((el) => el.tag === "button").fire("click");
+  page.byLabel("签到方式").fire("change", "preset");
+  assert.equal(page.byLabel("签到凭据（credential）").value, "", "整项重置不恢复已清除的旧凭据草稿");
+  assert.equal(page.byLabel("刷新令牌（refreshToken）"), undefined);
+});
+
+test("OmniAI 预设使用 credential 作为 refresh token 并隐藏独立刷新令牌字段", async () => {
+  const page = await loadPage(wrap({ ...base, checkin: { type: "preset", preset: "omniai", credential: "web-refresh-token" } }));
+  assert.ok(page.byLabel("签到预设").children.find((el) => el.value === "omniai" && el.selected));
+  assert.equal(page.byLabel("签到凭据（credential）").value, "web-refresh-token");
+  assert.equal(page.byLabel("刷新令牌（refreshToken）"), undefined);
+  assert.match(page.roots.main.textContent, /OmniAI 网页 refresh token，必填/);
+  assert.match(page.roots.main.textContent, /过期续期由预设自动处理/);
+  page.byLabel("签到凭据（credential）").fire("input", "updated-refresh-token");
+  await page.roots.save.fire("click");
+  assert.deepEqual(page.saved().providers.main.checkin, { type: "preset", preset: "omniai", credential: "updated-refresh-token" });
+  assert.deepEqual(L.validateAll(page.saved()), []);
+});
+
+test("签到凭据空字符串覆盖继承，嵌套重置恢复继承，预设和自定义草稿按图层隔离", async () => {
+  const global = { checkin: { type: "preset", preset: "xingchi", credential: "global-panel-jwt" } };
+  const page = await loadPage(wrap({ ...base, templates: ["t"] }, { global, templates: { t: {} } }));
+  page.nav("t").fire("click");
+  assert.equal(page.byLabel("签到凭据（credential）").value, global.checkin.credential);
+  page.byLabel("签到凭据（credential）").fire("input", "template-panel-jwt");
+  page.byLabel("签到方式").fire("change", "custom");
+  page.byLabel("自定义方式").fire("change", "code");
+  page.byLabel("异步函数体（source）").fire("input", "globalThis.executed = true; throw new Error('must not run');");
+  page.byLabel("签到凭据（credential）").fire("input", "");
+  await page.roots.save.fire("click");
+  assert.equal(page.saved().templates.t.checkin.credential, "", "不能将空字符串当成删除，否则会泄漏继承凭据给脚本");
+  assert.equal(L.mergedFor(page.saved(), page.saved().providers.main).checkin.credential, "");
+  page.field("签到凭据（credential）").children[0].children.find((el) => el.tag === "button").fire("click");
+  assert.equal(page.byLabel("签到凭据（credential）").value, global.checkin.credential);
+  await page.roots.save.fire("click");
+  assert.equal(Object.hasOwn(page.saved().templates.t.checkin, "credential"), false);
+  page.byLabel("签到方式").fire("change", "disabled");
+  page.nav("全局设置").fire("click");
+  assert.equal(page.byLabel("签到凭据（credential）").value, global.checkin.credential);
+  assert.equal(page.byLabel("自定义方式"), undefined);
+  page.nav("t").fire("click");
+  page.byLabel("签到方式").fire("change", "custom");
+  assert.equal(page.byLabel("签到凭据（credential）").value, global.checkin.credential);
+  assert.match(page.byLabel("异步函数体（source）").value, /must not run/);
+  page.byLabel("签到方式").fire("change", "preset");
+  await page.roots.save.fire("click");
+  assert.equal(page.saved().templates.t.checkin.credential, global.checkin.credential);
+  assert.equal(page.saved().templates.t.checkin.type, "preset");
+  assert.equal(page.saved().global.checkin.credential, global.checkin.credential);
+});
+
+test("刷新令牌空字符串覆盖继承，嵌套重置恢复继承，草稿按图层隔离", async () => {
+  const global = { checkin: { type: "code", source: "return {};", refreshToken: "global-refresh-token" } };
+  const page = await loadPage(wrap({ ...base, templates: ["t"] }, { global, templates: { t: {} } }));
+  page.nav("t").fire("click");
+  assert.equal(page.byLabel("刷新令牌（refreshToken）").value, global.checkin.refreshToken);
+  page.byLabel("刷新令牌（refreshToken）").fire("input", "template-refresh-token");
+  await page.roots.save.fire("click");
+  assert.deepEqual(page.saved().templates.t.checkin, { refreshToken: "template-refresh-token" }, "局部图层只保存刷新令牌");
+  page.byLabel("签到方式").fire("change", "custom");
+  page.byLabel("自定义方式").fire("change", "code");
+  page.byLabel("异步函数体（source）").fire("input", "return { outcome: 'done' };");
+  page.byLabel("刷新令牌（refreshToken）").fire("input", "");
+  await page.roots.save.fire("click");
+  assert.equal(page.saved().templates.t.checkin.refreshToken, "", "空字符串不删除，防止脚本获得继承的刷新令牌");
+  assert.equal(L.mergedFor(page.saved(), page.saved().providers.main).checkin.refreshToken, "");
+  page.field("刷新令牌（refreshToken）").children[0].children.find((el) => el.tag === "button").fire("click");
+  assert.equal(page.byLabel("刷新令牌（refreshToken）").value, global.checkin.refreshToken);
+  await page.roots.save.fire("click");
+  assert.equal(Object.hasOwn(page.saved().templates.t.checkin, "refreshToken"), false);
+  page.byLabel("签到方式").fire("change", "disabled");
+  page.nav("全局设置").fire("click");
+  assert.equal(page.byLabel("刷新令牌（refreshToken）").value, global.checkin.refreshToken);
+  page.nav("t").fire("click");
+  page.byLabel("签到方式").fire("change", "custom");
+  assert.equal(page.byLabel("刷新令牌（refreshToken）").value, global.checkin.refreshToken);
+  page.byLabel("签到方式").fire("change", "custom");
+  await page.roots.save.fire("click");
+  assert.equal(page.saved().templates.t.checkin.refreshToken, global.checkin.refreshToken);
+  assert.equal(page.saved().global.checkin.refreshToken, global.checkin.refreshToken);
+  page.nav("main").fire("click");
+  page.byLabel("刷新令牌（refreshToken）").fire("input", "provider-refresh-token");
+  await page.roots.save.fire("click");
+  assert.deepEqual(page.saved().providers.main.checkin, { refreshToken: "provider-refresh-token" });
+  assert.equal(page.saved().templates.t.checkin.refreshToken, global.checkin.refreshToken, "供应商输入不修改模板");
+  page.byLabel("刷新令牌（refreshToken）").fire("input", "");
+  await page.roots.save.fire("click");
+  assert.equal(page.saved().providers.main.checkin.refreshToken, "", "自定义签到允许显式清空继承刷新令牌");
+  page.field("刷新令牌（refreshToken）").children[0].children.find((el) => el.tag === "button").fire("click");
+  assert.equal(page.byLabel("刷新令牌（refreshToken）").value, global.checkin.refreshToken);
+  await page.roots.save.fire("click");
+  assert.equal(Object.hasOwn(page.saved().providers.main, "checkin"), false);
+});
+
+test("全局与模板签到编辑器可用，超时 0 阻止保存，重置嵌套字段恢复全局继承", async () => {
+  const page = await loadPage(wrap({ ...base, templates: ["t"] }, {
+    global: { checkin: { type: "module", source: "./global.mjs", timeoutMs: 15000 } }, templates: { t: {} },
+  }));
+  page.nav("全局设置").fire("click");
+  assert.equal(page.byLabel("本地模块路径（source）").value, "./global.mjs");
+  page.nav("t").fire("click");
+  assert.equal(page.byLabel("本地模块路径（source）").value, "./global.mjs");
+  page.byLabel("签到方式").fire("change", "custom");
+  page.byLabel("自定义方式").fire("change", "code");
+  page.byLabel("异步函数体（source）").fire("input", "return { outcome: \"done\" };");
+  page.field("签到超时（ms）").children.find((el) => el.tag === "input").fire("input", "0");
+  assert.match(page.field("签到超时（ms）").textContent, /至少 100/);
+  await page.roots.save.fire("click");
+  assert.equal(page.saved(), undefined);
+  assert.match(page.roots.status.textContent, /无法保存/);
+  page.field("签到超时（ms）").children[0].children.find((el) => el.tag === "button").fire("click");
+  page.field("异步函数体（source）").children[0].children.find((el) => el.tag === "button").fire("click");
+  assert.equal(page.byLabel("异步函数体（source）").value, "./global.mjs");
+  await page.roots.save.fire("click");
+  assert.deepEqual(page.saved().templates.t.checkin, { type: "code" });
+  assert.deepEqual(L.validateAll(page.saved()), []);
 });
 
 test("摘要引用另一供应商时页面与服务端一致", async () => {

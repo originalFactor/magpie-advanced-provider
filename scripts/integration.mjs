@@ -187,7 +187,8 @@ for (const base of ["a", "b"]) {
   fallbackUpstreams.push(server);
 }
 const fallbackURLs = fallbackUpstreams.map((server) => `http://127.0.0.1:${server.address().port}/v1`);
-const balanceRequests = [], balanceInference = [];
+const balanceRequests = [], balanceInference = [], checkinRequests = [], presetRequests = [], omniaiRequests = [];
+let presetSigned = false, presetTickets = 1, presetBoxes = 1;
 const balanceFailure = "private-billing-body-with-balance-error-key";
 const balanceAccounts = new Map([
   ["balance-key-a", { limit: 50, used: 1234 }],
@@ -201,6 +202,53 @@ const billingUpstream = createServer(async (req, res) => {
   const url = new URL(req.url, "http://localhost"), path = url.pathname;
   const key = req.headers.authorization?.replace(/^Bearer /, "");
   res.setHeader("content-type", "application/json");
+  if (path.startsWith("/api/v1/")) {
+    const isOmniRefresh = path === "/api/v1/auth/refresh" && JSON.parse(raw).refresh_token === "omniai-refresh-seed";
+    (isOmniRefresh ? omniaiRequests : presetRequests).push({ path, key, method: req.method, apiKey: req.headers["x-api-key"], cookie: req.headers.cookie });
+    if (path === "/api/v1/auth/refresh") {
+      assert.equal(key, undefined);
+      if (isOmniRefresh) {
+        assert.deepEqual(JSON.parse(raw), { refresh_token: "omniai-refresh-seed" });
+        assert.equal(req.headers["x-api-key"], undefined);
+        assert.equal(req.headers.cookie, undefined);
+        res.end(JSON.stringify({ code: 0, data: { access_token: "omniai-panel-access", refresh_token: "omniai-refresh-rotated", expires_in: 3600 } })); return;
+      }
+      assert.deepEqual(JSON.parse(raw), { refresh_token: "preset-refresh-seed" });
+      res.end(JSON.stringify({ code: 0, data: { access_token: "preset-panel-jwt", refresh_token: "preset-refresh-rotated" } })); return;
+    }
+    if (key !== "preset-panel-jwt") { res.writeHead(401).end(JSON.stringify({ code: 1 })); return; }
+    let data;
+    if (path === "/api/v1/user/checkin") {
+      if (req.method === "POST") { presetSigned = true; data = { amount: 2, status: { total_count: 3 } }; }
+      else data = { enabled: true, claimed_today: presetSigned, next_claim_at: "2027-01-01T00:00:00Z" };
+    } else if (path === "/api/v1/lottery") data = { enabled: true, available_tickets: presetTickets, available_blind_boxes: presetBoxes };
+    else if (path === "/api/v1/lottery/blind-box") data = { enabled: true, available: presetBoxes };
+    else if (path === "/api/v1/lottery/blind-box/open") { presetBoxes--; data = { prize_kind: "balance", prize_amount: 1, available: presetBoxes }; }
+    else if (path === "/api/v1/lottery/draw") { presetTickets--; presetBoxes++; data = { prize_kind: "blind_box", available_tickets: presetTickets, available_blind_boxes: presetBoxes }; }
+    else { res.writeHead(404).end("{}"); return; }
+    res.end(JSON.stringify({ code: 0, data })); return;
+  }
+  if (path === "/api/checkin/status") {
+    omniaiRequests.push({ path, key, method: req.method, apiKey: req.headers["x-api-key"], cookie: req.headers.cookie });
+    if (key !== "omniai-panel-access") { res.writeHead(401).end(JSON.stringify({ code: 1 })); return; }
+    res.end(JSON.stringify({ code: 0, data: { enabled: true, checked_in: false, can_checkin: true,
+      next_reset_at: "2027-01-01T00:00:00Z", streak: 2 } })); return;
+  }
+  if (path === "/api/checkin") {
+    omniaiRequests.push({ path, key, method: req.method, apiKey: req.headers["x-api-key"], cookie: req.headers.cookie });
+    if (key !== "omniai-panel-access") { res.writeHead(401).end(JSON.stringify({ code: 1 })); return; }
+    res.end(JSON.stringify({ code: 0, data: { amount: 5, streak: 3 } })); return;
+  }
+  if (path === "/checkin") {
+    checkinRequests.push({ key, method: req.method });
+    res.end(JSON.stringify({ credit: 1.25 })); return;
+  }
+  if (["balance-sub2api-key", "balance-none-key"].includes(key)) {
+    balanceRequests.push({ path, key, method: req.method, apiKey: req.headers["x-api-key"] });
+    if (path === "/proxy/v1/usage" && key === "balance-sub2api-key") res.end(JSON.stringify({ mode: "unrestricted", isValid: true, remaining: 18.75, balance: 18.75, unit: "USD" }));
+    else res.writeHead(404).end("{}");
+    return;
+  }
   if (path.endsWith("/dashboard/billing/subscription") || path.endsWith("/dashboard/billing/usage")) {
     balanceRequests.push({ path, key, method: req.method, start: url.searchParams.get("start_date"), end: url.searchParams.get("end_date"), apiKey: req.headers["x-api-key"] });
     if (["balance-error-key", "balance-error-key-2", "balance-partial-error-key"].includes(key)) { res.writeHead(503).end(JSON.stringify({ error: { message: balanceFailure } })); return; }
@@ -248,7 +296,7 @@ const env = { ...launchEnv, ...(process.platform === "win32" ? { MAGPIE_COM: "1"
   MAGPIE_ADDR: addr, MAGPIE_NO_ACCOUNTS: "1" };
 
 let expectedProviders = [];
-function command(args, input = "") {
+function command(args, input = "", expectedCode = 0) {
   return new Promise((resolveCommand, reject) => {
     const child = spawn(magpie, args, { env, stdio: ["pipe", "pipe", "pipe"] });
     child.stdin.end(input);
@@ -262,7 +310,7 @@ function command(args, input = "") {
       // Plugin hosts may inherit a CLI pipe after the CLI itself exits. Keep
       // collecting output without letting those inherited handles pin Node.
       child.stdout.unref?.(); child.stderr.unref?.();
-      if (code === 0) {
+      if (code === expectedCode) {
         if (args[0] === "plugin" && args[1] === "options") expectedProviders = Object.entries(JSON.parse(args[3]).providers ?? {})
           .filter(([, config]) => config.enabled !== false).map(([id]) => id);
         resolveCommand(out);
@@ -588,12 +636,74 @@ async function testSessions() {
   assert.equal(upstreamCredentials.at(-1), "Bearer configured-key-b");
 }
 
+async function testCheckins() {
+  await stopGateway();
+  const source = `
+    if (ctx.credential !== "custom-panel-token") throw new Error("missing custom credential");
+    const response = await ctx.fetch("/checkin", { method: "POST", headers: ctx.headers });
+    if (!response.ok) throw new Error("private-checkin-error");
+    return { outcome: "claimed", credit: (await response.json()).credit, message: ctx.id + " signed in" };
+  `;
+  const shared = { models: { test: {} }, baseURL: `${billingURL}/v1`, balance: false, http1Only: true, icon: `${upstreamURL}/favicon.ico` };
+  await command(["plugin", "options", "magpie-autocompact", JSON.stringify({ providers: {
+    checkin_code: { ...shared, key: "checkin-code-key", checkin: { type: "code", source, credential: "custom-panel-token" } },
+    checkin_preset: { ...shared, key: "preset-inference-secret", headers: { cookie: "preset-inference-cookie" },
+      checkin: { type: "preset", preset: "xingchi", credential: "preset-refresh-seed" } },
+    checkin_omniai: { ...shared, key: "omniai-inference-secret", headers: { cookie: "omniai-inference-cookie" },
+      checkin: { type: "preset", preset: "omniai", credential: "omniai-refresh-seed" } },
+    checkin_module: { ...shared, key: "checkin-module-key", checkin: { type: "module", source: "./test/fixtures/checkin.mjs" } },
+    checkin_failed: { ...shared, key: "checkin-private-key", checkin: { type: "code", source: 'throw new Error("checkin-private-key private-checkin-body");' } },
+    checkin_off: { ...shared, key: "checkin-off-key", checkin: false },
+  } })]);
+  assert.equal(checkinRequests.length + presetRequests.length + omniaiRequests.length, 0, "registration must not execute checkin code or presets");
+  await startGateway();
+  assert.equal(checkinRequests.length + presetRequests.length + omniaiRequests.length, 0, "checkin stays opt-in in the host");
+  // The deliberately failing hook makes the CLI exit 1, while persisting all
+  // all outcomes. That exit is part of the expected host behavior.
+  const text = await command(["accounts", "checkin"], "", 1);
+  assert.deepEqual(checkinRequests, [{ key: "checkin-code-key", method: "POST" }]);
+  assert.match(text, /checkin_code/);
+  assert.match(text, /checkin_module/);
+  assert.match(text, /checkin_preset/);
+  assert.match(text, /checkin_omniai/);
+  assert.deepEqual(presetRequests.filter((row) => row.method === "POST").map((row) => row.path), [
+    "/api/v1/auth/refresh", "/api/v1/user/checkin", "/api/v1/lottery/blind-box/open", "/api/v1/lottery/draw", "/api/v1/lottery/blind-box/open",
+  ]);
+  assert.deepEqual(omniaiRequests.map((row) => row.path), ["/api/v1/auth/refresh", "/api/checkin/status", "/api/checkin"]);
+  assert.ok(omniaiRequests.every((row) => row.key === (row.path === "/api/v1/auth/refresh" ? undefined : "omniai-panel-access")
+    && row.apiKey === undefined && row.cookie === undefined));
+  assert.ok(presetRequests.every((row) => row.key === (row.path.endsWith("/auth/refresh") ? undefined : "preset-panel-jwt") && row.apiKey === undefined && row.cookie === undefined));
+  assert.doesNotMatch(text, /checkin-private-key|private-checkin-body|private-checkin-error|preset-panel-jwt|preset-refresh-seed|preset-refresh-rotated|omniai-panel-access|omniai-refresh-seed|omniai-refresh-rotated|custom-panel-token|preset-inference-secret|omniai-inference-secret/);
+  const state = await readFile(join(sandbox, ".config/magpie/plugin-checkin.json"), "utf8");
+  assert.match(state, /claimed/);
+  assert.match(state, /done/);
+  assert.match(state, /failed/);
+  assert.match(state, /checkin_preset/);
+  assert.match(state, /开盲盒 2 个/);
+  assert.doesNotMatch(state, /checkin-private-key|private-checkin-body|preset-panel-jwt|preset-refresh-seed|preset-refresh-rotated|omniai-panel-access|omniai-refresh-seed|omniai-refresh-rotated|custom-panel-token|preset-inference-secret|omniai-inference-secret/);
+  const before = presetRequests.length, beforeOmni = omniaiRequests.length;
+  // A new CLI process must load the durable rotated session, not spend the
+  // original refresh seed again. Clear only this sandbox's host scheduling
+  // record (already inspected above), leaving the plugin's auth cache intact.
+  await stopGateway();
+  await rm(join(sandbox, ".config/magpie/plugin-checkin.json"));
+  await startGateway();
+  await command(["accounts", "checkin"], "", 1);
+  assert.ok(presetRequests.length > before, "second manual checkin actually invoked preset again");
+  assert.ok(omniaiRequests.length > beforeOmni, "second manual checkin actually invoked OmniAI preset again");
+  assert.equal(presetRequests.filter((row) => row.path.endsWith("/auth/refresh")).length, 1, "new host reuses persisted Xingchi access token");
+  assert.equal(omniaiRequests.filter((row) => row.path === "/api/v1/auth/refresh").length, 1, "new host reuses persisted OmniAI access token");
+  console.log("PASS: native auth.checkin in real Magpie/Bun: refresh-token Xingchi and OmniAI presets, durable rotated tokens across host processes, sign-in/draw/boxes, independent credentials, lazy custom code/modules, safe failures.");
+}
+
 async function testBalances() {
   await stopGateway();
   const shared = { models: { test: { name: "Local balance model" } }, http1Only: true, icon: `${upstreamURL}/favicon.ico` };
   await command(["plugin", "options", "magpie-autocompact", JSON.stringify({ providers: {
     balance_a: { ...shared, baseURL: [`${billingURL}/v1`, `${billingURL}/backup/v1`], key: ["balance-key-a", "balance-fallback-key", " balance-key-a "] },
-    balance_b: { ...shared, baseURL: `${billingURL}/v1`, apiKey: "balance-key-b" },
+    balance_b: { ...shared, baseURL: `${billingURL}/v1`, apiKey: "balance-key-b", balance: "openai" },
+    balance_sub2api: { ...shared, baseURL: [`${billingURL}/proxy/v1`, `${billingURL}/backup/v1`], key: "balance-sub2api-key", balance: "sub2api", protocol: "anthropic" },
+    balance_none: { ...shared, baseURL: `${billingURL}/v1`, key: "balance-none-key", balance: "none" },
     balance_root: { ...shared, baseURL: `${billingURL}/v1`, key: "balance-root-key", protocol: "anthropic" },
     balance_partial: { ...shared, baseURL: `${billingURL}/v1`, key: ["balance-partial-key", "balance-partial-error-key", "balance-partial-key"] },
     balance_off: { ...shared, baseURL: `${billingURL}/v1`, key: "balance-disabled-key", balance: false },
@@ -610,7 +720,7 @@ async function testBalances() {
   const text = await response.text();
   assert.equal(response.status, 200, text);
   const quotas = JSON.parse(text).data;
-  const expected = new Map([["balance_a", 50.16], ["balance_b", 0], ["balance_root", 7.75]]);
+  const expected = new Map([["balance_a", 50.16], ["balance_b", 0], ["balance_root", 7.75], ["balance_sub2api", 18.75]]);
   const allowed = new Set([...expected.keys(), "balance_partial", "balance_error"]);
   assert.ok(Array.isArray(quotas));
   assert.ok(quotas.every((card) => allowed.has(card.provider)), "Quota cards must belong only to the isolated mock providers");
@@ -639,6 +749,8 @@ async function testBalances() {
   assert.ok(balanceRequests.some((row) => row.key === "balance-key-a"), "Magpie must invoke the provider's native auth.usage hook");
   assert.ok(balanceRequests.some((row) => row.key === "balance-fallback-key"), "Balance must include every distinct configured key, not only the inference winner");
   assert.ok(!balanceRequests.some((row) => row.key === "balance-disabled-key"), "balance:false must not issue billing requests");
+  assert.ok(!balanceRequests.some((row) => row.key === "balance-none-key"), "balance:none must not issue usage requests");
+  assert.deepEqual(balanceRequests.filter((row) => row.key === "balance-sub2api-key").map((row) => row.path), ["/proxy/v1/usage"], "Sub2API must query only usage under the first API base");
   assert.ok(balanceRequests.every((row) => row.method === "GET" && row.apiKey === undefined), "Billing always uses Bearer auth, including Anthropic providers");
   assert.ok(balanceRequests.every((row) => !row.path.startsWith("/backup/")), "Every pool key must use only the first configured billing base");
   for (const key of ["balance-key-a", "balance-key-b", "balance-fallback-key", "balance-partial-key"]) {
@@ -647,18 +759,18 @@ async function testBalances() {
   assert.deepEqual(balanceRequests.filter((row) => row.key === "balance-root-key").map((row) => row.path).sort(), [
     "/dashboard/billing/subscription", "/dashboard/billing/usage", "/v1/dashboard/billing/subscription", "/v1/dashboard/billing/usage",
   ]);
-  for (const row of balanceRequests.filter((entry) => entry.path.endsWith("/usage"))) {
+  for (const row of balanceRequests.filter((entry) => entry.path.endsWith("/dashboard/billing/usage"))) {
     assert.equal(row.start, "1970-01-01");
     assert.match(row.end, /^\d{4}-\d{2}-\d{2}$/);
   }
-  for (const secret of [...balanceAccounts.keys(), "balance-disabled-key", "balance-error-key", "balance-error-key-2", "balance-partial-error-key", balanceFailure]) {
+  for (const secret of [...balanceAccounts.keys(), "balance-disabled-key", "balance-sub2api-key", "balance-none-key", "balance-error-key", "balance-error-key-2", "balance-partial-error-key", balanceFailure]) {
     assert.ok(!text.includes(secret), "Quota output must not expose credentials or upstream error bodies");
     assert.ok(!logs.includes(secret), "Host logs must not expose credentials or upstream error bodies");
   }
   const zeroReply = await request("responses", { model: "balance_b/test", input: "zero balance is informational", store: false, stream: false });
   assert.match(zeroReply, /balance inference reply/);
   assert.deepEqual(balanceInference.at(-1), { path: "/v1/responses", key: "balance-key-b" });
-  console.log("PASS: native auth.usage in real Magpie/Bun: deduplicated key-pool totals, partial balances with safe counts, all-failed errors, zero-balance inference, disabled balance, first-base isolation, root billing fallback, and redacted failures.");
+  console.log("PASS: native auth.usage in real Magpie/Bun: OpenAI/Sub2API/none mode selection, deduplicated key-pool totals, partial balances with safe counts, all-failed errors, zero-balance inference, disabled balance, first-base isolation, root billing fallback, and redacted failures.");
   await stopGateway();
 }
 
@@ -807,10 +919,11 @@ try {
   const fresh = JSON.parse(await command(["plugin", "list", "--json"]));
   assert.deepEqual(fresh.loaded.find((p) => p.spec === resolve(".")).provides ?? [], []);
   await command(["provider", "add", "Plain", "id=plain", `url=${upstreamURL}/v1`, "key=local-plain-key", "models=test", "list=off"]);
-  const balanceOnly = process.argv.includes("--balance-only"), fallbackOnly = process.argv.includes("--fallback-only");
-  if (!balanceOnly) await testFallback();
-  if (!fallbackOnly && !balanceOnly) await testSessions();
-  if (!fallbackOnly) await testBalances();
+  const balanceOnly = process.argv.includes("--balance-only"), fallbackOnly = process.argv.includes("--fallback-only"), checkinOnly = process.argv.includes("--checkin-only");
+  if (!balanceOnly && !checkinOnly) await testFallback();
+  if (!fallbackOnly && !balanceOnly && !checkinOnly) await testSessions();
+  if (!fallbackOnly && !checkinOnly) await testBalances();
+  if (!fallbackOnly && !balanceOnly) await testCheckins();
 
   // Empty configuration removes all registrations without reviving the old
   // form/account metadata path. Previously saved credentials are retained.
@@ -819,9 +932,10 @@ try {
   const empty = JSON.parse(await command(["plugin", "list", "--json"]));
   assert.deepEqual(empty.loaded.find((p) => p.spec === resolve(".")).provides ?? [], []);
   const retainedCredentials = JSON.parse(await readFile(join(sandbox, ".config/magpie/plugin-auth.json"), "utf8"));
-  if (!balanceOnly) assert.ok(Object.values(retainedCredentials).some((a) => a.key === "local-fallback-key-1"));
-  if (!fallbackOnly && !balanceOnly) assert.ok(Object.values(retainedCredentials).some((a) => a.key === "rotated-key-a"));
-  if (!fallbackOnly) assert.ok(Object.values(retainedCredentials).some((a) => a.key === "balance-key-a"));
+  if (!balanceOnly && !checkinOnly) assert.ok(Object.values(retainedCredentials).some((a) => a.key === "local-fallback-key-1"));
+  if (!fallbackOnly && !balanceOnly && !checkinOnly) assert.ok(Object.values(retainedCredentials).some((a) => a.key === "rotated-key-a"));
+  if (!fallbackOnly && !checkinOnly) assert.ok(Object.values(retainedCredentials).some((a) => a.key === "balance-key-a"));
+  if (!fallbackOnly && !balanceOnly) assert.ok(Object.values(retainedCredentials).some((a) => a.key === "checkin-code-key"));
   await startGateway();
   const remaining = await fetch(`http://${addr}/v1/models`, { headers: { authorization: "Bearer magpie" }, signal: AbortSignal.timeout(5000) });
   assert.equal(remaining.status, 200);
@@ -830,7 +944,7 @@ try {
   // Magpie retains historical model listings independently of plugin hooks;
   // the empty `provides` above verifies this plugin no longer registers any.
   assert.doesNotMatch(logs, /SyntaxError|ReferenceError/i);
-  if (!fallbackOnly && !balanceOnly) console.log("PASS: real Magpie Provider + Bun: Responses, Chat Completions and Anthropic Messages upstreams via providers-only configuration without login, isolated credentials, summary/pack, disabled native compression for message upstreams, trigger > compact > summary > optional pack, stable IDs on compaction, independent request-count rotation, no-threshold passthrough, exhausted-policy errors without host retries, tool calls, previous_response_id, conversations, JSON/SSE, and restart.");
+  if (!fallbackOnly && !balanceOnly && !checkinOnly) console.log("PASS: real Magpie Provider + Bun: Responses, Chat Completions and Anthropic Messages upstreams via providers-only configuration without login, isolated credentials, summary/pack, disabled native compression for message upstreams, trigger > compact > summary > optional pack, stable IDs on compaction, independent request-count rotation, no-threshold passthrough, exhausted-policy errors without host retries, tool calls, previous_response_id, conversations, JSON/SSE, and restart.");
 } catch (error) { console.error(logs); console.error(error); throw error; }
 finally {
   await stopGateway();
