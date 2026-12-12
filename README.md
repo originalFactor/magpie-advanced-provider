@@ -158,7 +158,7 @@ magpie models
 
 可在供应商、全局或模板中配置 `checkin`。配置后注册 Magpie 原生 `auth.checkin`，由宿主提供签到入口与调度；可运行 `magpie accounts checkin` 手动签到，自动签到须在 Magpie 设置中启用。本插件不额外创建定时任务，不在加载配置、模型发现或推理时执行签到。供应商设置 `"checkin": false` 可以关闭继承的签到能力。
 
-配置页可选择「预设」或「自定义」。Xingchi、OmniAI 和 apikey.casa 预设都将网页 refresh token 填在 `credential`，预设首次签到时自动换取 access token；也可用 `credentials` 字符串数组为多个账号逐个签到（配置后优先于单个 `credential`），共用签到超时并依次执行。自定义代码仍可单独使用 `credential` / `refreshToken`，多账号时宿主会为每个凭据调用一次代码，并提供完整 `ctx.credentials` 数组。以上都是签到用的独立网页凭据，与推理 `key` / `apiKey` 无关；配置中的令牌以明文保存，页面使用密码输入框表单，不要将真实令牌提交到版本库。页面仅提供代码编辑和语法高亮，不会执行签到代码，修改配置后须由宿主重载生效。
+配置页可选择「预设」或「自定义」。Xingchi、OmniAI 和 apikey.casa 预设都将网页 refresh token 填在 `credential`，预设首次签到时自动换取 access token；AgentRouter 预设将 GitHub 登录 Cookie 填在 `credential`，通过 GitHub OAuth 登录完成签到；也可用 `credentials` 字符串数组为多个账号逐个签到（配置后优先于单个 `credential`），共用签到超时并依次执行。自定义代码仍可单独使用 `credential` / `refreshToken`，多账号时宿主会为每个凭据调用一次代码，并提供完整 `ctx.credentials` 数组。以上都是签到用的独立网页凭据，与推理 `key` / `apiKey` 无关；配置中的令牌以明文保存，页面使用密码输入框表单，不要将真实令牌提交到版本库。页面仅提供代码编辑和语法高亮，不会执行签到代码，修改配置后须由宿主重载生效。
 
 #### 内置预设：星驰（Xingchi）
 
@@ -182,6 +182,25 @@ magpie models
 - 相邻活动动作间隔 400 ms，单次最多执行 20 次抽奖/开盒，并共享 `timeoutMs`。只对明确的 `LOTTERY_BUSY` 拒绝退避重试（最多 3 次），不会重试网络错误或未知 POST 失败。达到上限或部分失败会提示稍后重试，已完成的签到奖励仍会保留在结果中。
 - 返回签到、抽奖及盲盒的汇总；`credit` 只累计签到奖励和普通余额奖励，专属额度单独在提示中显示。令牌仅发往配置的面板，不携带推理认证、Cookie 或跟随重定向；不输出上游错误正文。无独立后台轮询，活动只随 Magpie 签到入口执行。
 
+#### 内置预设：AgentRouter
+
+AgentRouter 在登录时发放每日奖励，没有独立的签到接口。预设通过 GitHub OAuth 重新登录，根据站点返回的 `checked_in` 判断是否发放奖励；不校验返回账号 ID：
+
+```json
+"checkin": {
+  "type": "preset",
+  "preset": "agentrouter",
+  "credential": "user_session=...; logged_in=yes",
+  "timeoutMs": 15000
+}
+```
+
+- `credential` 是 GitHub 网站 Cookie（需包含 `user_session` 或 `__Host-user_session_same_site`），不是 AgentRouter 站点 Cookie、API Key 或站点访问令牌。此流程不匹配 GitHub 登录账号与当前 AgentRouter 账号；请自行确认 Cookie 对应账号。
+- 使用 `baseURL` 的 HTTPS 根站点（去除末尾 `/v1`）请求站点 OAuth 配置和 state，再将 GitHub Cookie 仅发送到 `github.com`。只接受预期站点的 OAuth 回调；`checked_in: true` 返回 claimed，`checked_in: false` 返回 done。
+- GitHub 登录态失效、需授权或二次验证时，需先在浏览器完成操作并更新 Cookie。流程不读取宿主已保存登录态，不转发站点 Cookie，不自动跟随重定向，也不会访问 `/api/user/checkin`（该路径不是签到接口）。
+
+#### 内置预设：apikey.casa
+@@
 #### 内置预设：apikey.casa
 
 apikey.casa 使用网页登录后获取的网页 refresh token 作为独立签到凭据；它不是推理 API key：

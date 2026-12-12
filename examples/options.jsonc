@@ -140,6 +140,9 @@
       // 仅首个 baseURL 的 /api/v1 面板；401 可刷新重试一次；无网页登录/验证码，不重放网络错误或未知 POST 失败。
       // refresh token 失效需重新登录手动更新。
       // 页面可选预设/自定义并填写 credential/refreshToken；令牌明文保存在配置和本地状态中，勿提交真实值。
+      // AgentRouter 登录时发放每日奖励：credential 填 GitHub 登录 Cookie；要求 HTTPS baseURL 指向站点根或 /v1。
+      // 不校验 GitHub 登录账号与当前 AgentRouter 账号是否相同，请确认 Cookie 对应账号。不是站点 Cookie、API Key 或站点访问令牌。
+      // "checkin": { "type": "preset", "preset": "agentrouter", "credential": "user_session=...; logged_in=yes", "timeoutMs": 15000 },
       // apikey.casa 每日签到使用网页 refresh token 作为 credential；首次签到及明确 401 时获取/续期 access token，轮换令牌写入私有 stateDir/checkin/：
       // "checkin": { "type": "preset", "preset": "apikey-casa", "credential": "replace-with-apikey-casa-refresh-token", "timeoutMs": 15000 },
       // 查询同源 /api/v1/redeem/checkin，未签到且有奖励时领取；不携带推理认证或 Cookie，不回写配置。
