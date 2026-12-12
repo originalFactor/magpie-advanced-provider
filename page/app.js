@@ -199,10 +199,20 @@
     return value === undefined ? undefined : value;
   }
 
+  const isInheritedScope = (ctx) => ctx.kind !== "global";
+  const effectiveInherited = (ctx, def) => {
+    const value = inheritedText(ctx, def.path);
+    return value === undefined ? def.def : value;
+  };
+  const inheritLabel = (ctx, def, value = effectiveInherited(ctx, def)) => {
+    const shown = value === undefined ? "未设置" : typeof value === "object" ? "已配置" : String(value);
+    return isInheritedScope(ctx) ? `继承（${shown}）` : `默认（${shown}）`;
+  };
+
   function control(ctx, def) {
     const value = getPath(ctx.layer, def.path);
-    const inherit = inheritedText(ctx, def.path);
-    const placeholder = def.placeholder ?? (inherit !== undefined && typeof inherit !== "object" ? `继承：${inherit}` : def.def !== undefined ? `默认：${def.def}` : "");
+    const inherit = effectiveInherited(ctx, def);
+    const placeholder = def.placeholder ?? (inherit === undefined || typeof inherit === "object" ? inheritLabel(ctx, def) : (isInheritedScope(ctx) ? "继承：" : "默认：") + inherit);
     const commit = (v) => { ctx.set(def.path, v); touch(); };
     switch (def.type) {
       case "text":
@@ -219,7 +229,8 @@
         return h("input", { type: "number", value: value ?? "", placeholder, min: def.min, max: def.max, step: def.type === "ratio" ? "0.05" : "1", oninput: (e) => commit(numberOf(e.target)) });
       case "bool": {
         const current = value === undefined ? "" : String(value);
-        const base = inherit !== undefined ? `继承（${inherit ? "开启" : "关闭"}）` : `默认（${def.def ? "开启" : "关闭"}）`;
+        const inheritedBool = inherit === undefined ? def.def : inherit;
+        const base = inheritLabel(ctx, def, inheritedBool).replace(String(inheritedBool), inheritedBool ? "开启" : "关闭");
         return h("select", { onchange: (e) => commit(e.target.value === "" ? undefined : e.target.value === "true") },
           h("option", { value: "", selected: current === "" }, base),
           h("option", { value: "true", selected: current === "true" }, "开启"),
@@ -227,21 +238,21 @@
       }
       case "select":
         return h("select", { onchange: (e) => { commit(e.target.value === "" ? undefined : e.target.value); if (def.rerender) renderMain(); } },
-          h("option", { value: "", selected: value === undefined }, inherit !== undefined ? `继承（${inherit}）` : `默认（${def.def}）`),
+          h("option", { value: "", selected: value === undefined }, inheritLabel(ctx, def, inherit)),
           def.options.map((o) => h("option", { value: o, selected: value === o }, o)));
       case "balance": {
-        const inheritedBalance = state.sel.kind === "template" ? state.options.global?.balance : inherit;
+        const inheritedBalance = inherit;
         const choiceOf = (v) => v === true || v === "openai" ? "openai"
           : v === false || v === "none" ? "none" : v === "sub2api" ? "sub2api" : undefined;
         const display = (v) => choiceOf(v) === "openai" ? "OpenAI style"
           : choiceOf(v) === "sub2api" ? "Sub2API style" : choiceOf(v) === "none" ? "不获取" : "无效配置";
         const current = value === undefined ? "" : choiceOf(value) ?? "__invalid_balance__";
-        const inheritLabel = inheritedBalance === undefined ? "默认（OpenAI style）" : `继承（${display(inheritedBalance)}）`;
+        const balanceLabel = isInheritedScope(ctx) ? `继承（${display(inheritedBalance)}）` : `默认（${display(inheritedBalance)}）`;
         return h("select", { "aria-label": def.label, onchange: (e) => {
           if (e.target.value === "__invalid_balance__") return;
           commit(e.target.value === "" ? undefined : e.target.value);
         } },
-          h("option", { value: "", selected: current === "" }, inheritLabel),
+          h("option", { value: "", selected: current === "" }, balanceLabel),
           h("option", { value: "openai", selected: current === "openai" }, "OpenAI style"),
           h("option", { value: "sub2api", selected: current === "sub2api" }, "Sub2API style"),
           h("option", { value: "none", selected: current === "none" }, "不获取"),
@@ -249,9 +260,11 @@
       }
       case "providerRef": {
         const ids = Object.entries(state.options.providers ?? {}).filter(([id, c]) => id !== ctx.name && isObj(c) && c.enabled !== false).map(([id]) => id);
+        const inherited = getPath(ctx.inherited, def.path);
         const stale = value !== undefined && !ids.includes(value);
+        const ownLabel = isInheritedScope(ctx) ? `继承（${inherited ?? "当前供应商本身"}）` : "默认（当前供应商本身）";
         return h("select", { onchange: (e) => commit(e.target.value === "" ? undefined : e.target.value) },
-          h("option", { value: "", selected: value === undefined }, "当前供应商本身"),
+          h("option", { value: "", selected: value === undefined }, ownLabel),
           stale ? h("option", { value, selected: true }, `${value}（不可用）`) : null,
           ids.map((id) => h("option", { value: id, selected: value === id }, id)));
       }
@@ -348,16 +361,20 @@
   function promptField(ctx, def) {
     const value = getPath(ctx.layer, def.path);
     const mode = value === undefined ? "" : value === false ? "off" : value === true ? "builtin" : "custom";
-    const area = h("textarea", { rows: 4, spellcheck: "false", value: typeof value === "string" ? value : "", placeholder: "自定义提示词；{n} 会替换为 maxMessages",
+    const inheritedValue = getPath(ctx.inherited, def.path);
+    const inherited = inheritedValue === undefined ? false : inheritedValue;
+    const effective = value === undefined ? inherited : value;
+    const inheritedMode = effective === false ? "关闭" : effective === true ? "内置提示词" : "自定义提示词";
+    const area = h("textarea", { rows: 4, spellcheck: "false", value: typeof effective === "string" ? effective : "", placeholder: "自定义提示词；{n} 会替换为 maxMessages",
       oninput: (e) => { ctx.set(def.path, e.target.value === "" ? "" : e.target.value); touch(); } });
-    area.hidden = mode !== "custom";
+    area.hidden = effective !== "custom" && typeof effective !== "string";
     const select = h("select", { onchange(e) {
       const v = e.target.value;
       ctx.set(def.path, v === "" ? undefined : v === "off" ? false : v === "builtin" ? true : (area.value || "当前自动压缩窗口为 {n} 条消息，工具调用和结果也计数。超过窗口后历史会自动压缩，请减少工具调用轮次，尽量批量调用工具。"));
       if (v === "custom" && !area.value) area.value = getPath(ctx.layer, def.path);
       area.hidden = v !== "custom"; touch();
     } },
-      h("option", { value: "", selected: mode === "" }, "默认（关闭）"),
+      h("option", { value: "", selected: mode === "" }, isInheritedScope(ctx) ? `继承（${inheritedMode}）` : "默认（关闭）"),
       h("option", { value: "off", selected: mode === "off" }, "关闭"),
       h("option", { value: "builtin", selected: mode === "builtin" }, "使用内置提示词"),
       h("option", { value: "custom", selected: mode === "custom" }, "自定义"));
@@ -395,7 +412,7 @@
       renderMain(); touch();
     };
     const picker = h("select", { "aria-label": "签到方式", onchange: (e) => switchMode(e.target.value) },
-      h("option", { value: "", selected: mode === "" }, inherited === undefined ? "默认（关闭）" : `继承（${label(inherited)}）`),
+      h("option", { value: "", selected: mode === "" }, isInheritedScope(ctx) ? `继承（${label(inherited)}）` : `默认（${label(inherited)}）`),
       h("option", { value: "disabled", selected: mode === "disabled" }, "关闭"),
       h("option", { value: "preset", selected: mode === "preset" }, "预设"),
       h("option", { value: "custom", selected: mode === "custom" }, "自定义"),
@@ -713,7 +730,7 @@
       { type: "text", path: ["icon"], label: "图标 URL / 路径", hint: "留空则自动获取站点图标。" },
       { type: "templates", path: ["templates"], label: "引用模板", wide: true, hint: "按顺序覆盖全局设置，供应商自身优先。" },
     ] });
-    if (provider) out.push({ title: "连接", fields: [
+    out.push({ title: "连接", fields: [
       { type: "urls", path: ["baseURL"], label: "Base URL", wide: true, addLabel: "添加备用地址", placeholder: "https://example.com/v1", hint: "API 根地址（如 /v1），多个地址按顺序故障转移。" },
       { type: "keys", path: ["key"], label: "密钥", wide: true, secret: true, addLabel: "添加备用密钥", placeholder: "sk-…", hint: "多个密钥按顺序轮换；也可在下方定义多个按模型选择的密钥池。" },
       { type: "keyPools", path: ["keyPools"], label: "密钥池", wide: true, hint: "按池分组管理密钥；模型可选择一个或多个池，未指定时所有池均可用。" },
@@ -722,14 +739,14 @@
       B(["rejectUnauthorized"], "校验 HTTPS 证书", "关闭会跳过证书校验，仅用于自签名的开发环境。", { def: true }),
       { type: "int", path: ["timeoutMs"], label: "静默超时（ms）", min: 0, def: 120000, hint: "两个事件之间的最长等待，0 为不限。" },
     ] });
-    if (provider) out.push({ title: "模型", fields: [{ type: "models", path: ["models"], label: "模型列表", wide: true, noReset: false }] });
+    out.push({ title: "模型", fields: [{ type: "models", path: ["models"], label: "模型列表", wide: true, noReset: false }] });
     out.push({ title: "压缩策略", fields: [
-      { type: "int", path: ["maxMessages"], label: "消息数上限", min: 0, max: 100000, def: "0（不压缩）", hint: "消息数超过该值才压缩；0 或留空表示不压缩。" },
+      { type: "int", path: ["maxMessages"], label: "消息数上限", min: 0, max: 100000, def: 0, hint: "消息数超过该值才压缩；0 或留空表示不压缩。" },
       { type: "ratio", path: ["compactionTargetRatio"], label: "压缩目标比例", min: 0, max: 1, def: 0.5, hint: "压缩后保留 maxMessages 的此比例（0–1）。" },
       { type: "ratio", path: ["maxRetainedRatio"], label: "强制压缩阈值", min: 0, max: 1, hint: "保留比例超过此值时强制压缩整个历史；留空则禁用。" },
       B(["enablePack"], "启用 pack", "最后一级压缩；关闭后全部失败会返回 422。", { def: true }),
       B(["compactionNotice"], "压缩后输出提示", "压缩成功后先输出一条提示。", { def: false }),
-      { type: "int", path: ["maxRequests"], label: "session ID 轮换（请求数）", min: 0, max: 100000, def: "0（永不轮换）", hint: "每成功推理这么多次后更换 session ID。" },
+      { type: "int", path: ["maxRequests"], label: "session ID 轮换（请求数）", min: 0, max: 100000, def: 0, hint: "每成功推理这么多次后更换 session ID。" },
       { type: "prompt", path: ["contextWindowPrompt"], label: "节约上下文提示词", wide: true, hint: "提示模型节约上下文，仅在 maxMessages > 0 时注入。" },
     ] });
     out.push({ title: "摘要", fields: [
@@ -780,8 +797,8 @@
     const { kind, name } = state.sel;
     const layer = layerOf(state.sel);
     const provider = kind === "provider";
-    const ctx = { layer, name, set: (path, value) => setPath(layer, path, value), inherited: provider ? mergedFor(state.options, { templates: layer.templates }) : kind === "template" ? {} : {} };
-    const protocol = provider ? (layer.protocol ?? ctx.inherited.protocol ?? "responses") : (layer.protocol ?? undefined);
+    const ctx = { kind, layer, name, set: (path, value) => setPath(layer, path, value), inherited: provider ? mergedFor(state.options, { templates: layer.templates }) : kind === "template" ? state.options.global ?? {} : {} };
+    const protocol = provider ? (layer.protocol ?? ctx.inherited.protocol ?? "responses") : (layer.protocol ?? ctx.inherited.protocol);
     const title = kind === "global" ? "全局设置" : kind === "template" ? `模板：${name}` : (layer.name || name);
     const intro = kind === "global" ? "所有供应商共用的默认值，供应商或模板中的同名选项优先。"
       : kind === "template" ? "可复用的配置片段，由供应商引用。"
@@ -794,10 +811,7 @@
     const actions = kind === "provider" ? [h("button", { type: "button", class: "secondary", onclick: () => duplicateProvider(name) }, "复制"), armed("删除", () => removeEntry(kind, name))]
       : kind === "template" ? [armed("删除", () => removeEntry(kind, name))] : [];
     errorSlots = new Map();
-    const defs = sections(kind, protocol).filter((s) => {
-      if (kind === "provider") return true;
-      return !["基本", "连接", "模型"].includes(s.title);
-    });
+    const defs = sections(kind, protocol);
     fill(main, 
       h("div", { class: "page-head" }, h("div", {}, h("h2", {}, title), h("p", { class: "intro" }, intro)), h("div", { class: "actions" }, actions)),
       identityRow ? h("section", { class: "card" }, h("h3", {}, kind === "provider" ? "标识" : "名称"), h("div", { class: "grid" }, identityRow)) : null,

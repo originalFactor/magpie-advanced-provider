@@ -312,9 +312,38 @@ async function loadPage(options) {
   return { roots, all, byLabel, field, nav, json, saved: () => saved };
 }
 
+
+test("全局和模板显示完整公共配置并正确呈现继承值", async () => {
+  const page = await loadPage(wrap({ ...base, templates: ["t"] }, {
+    global: { baseURL: "https://global.example/v1", maxMessages: 80, diagnostics: true, compactionTargetRatio: 0.7,
+      responses: { enabled: false, timeoutMs: 9000 } },
+    templates: { t: { maxMessages: 40 } },
+  }));
+  const checkFields = () => {
+    for (const label of ["Base URL", "密钥", "模型列表", "消息数上限", "诊断日志", "启用原生压缩", "单次尝试超时（ms）"]) {
+      assert.ok(page.field(label), `${label} 字段应出现在完整表单中`);
+    }
+  };
+  page.nav("全局设置").fire("click");
+  checkFields();
+  assert.equal(page.byLabel("Base URL"), undefined, "Base URL 使用自定义列表控件");
+  assert.equal(page.field("消息数上限").children.find((el) => el.tag === "input").value, 80);
+  page.nav("t").fire("click");
+  checkFields();
+  assert.equal(page.field("消息数上限").children.find((el) => el.tag === "input").value, 40);
+  assert.equal(page.field("压缩目标比例").children.find((el) => el.tag === "input").attrs.placeholder, "继承：0.7");
+  const selected = (label) => page.all(page.field(label)).find((el) => el.tag === "select").children.find((option) => option.selected);
+  assert.equal(selected("诊断日志").textContent, "继承（开启）");
+  assert.equal(selected("启用原生压缩").textContent, "继承（关闭）");
+  assert.equal(page.field("单次尝试超时（ms）").children.find((el) => el.tag === "input").attrs.placeholder, "继承：9000");
+  page.nav("main").fire("click");
+  assert.equal(page.field("消息数上限").children.find((el) => el.tag === "input").attrs.placeholder, "继承：40", "供应商解析到所引用模板的有效继承值");
+  assert.equal(page.field("压缩目标比例").children.find((el) => el.tag === "input").attrs.placeholder, "继承：0.7", "供应商同时继承全局未被模板覆盖的字段");
+});
+
 test("余额样式 UI 支持全局、模板、供应商继承/覆盖/重置并保存字符串选项", async () => {
   const defaultPage = await loadPage(wrap({ ...base }));
-  assert.equal(defaultPage.byLabel("余额显示").children.find((option) => option.selected).textContent, "默认（OpenAI style）");
+  assert.equal(defaultPage.byLabel("余额显示").children.find((option) => option.selected).textContent, "继承（OpenAI style）");
 
   const page = await loadPage(wrap({ ...base, templates: ["t"] }, {
     global: { balance: "openai" }, templates: { t: { balance: "sub2api" } },
