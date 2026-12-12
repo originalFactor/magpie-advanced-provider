@@ -63,6 +63,8 @@ test("presets and independent credentials validate without executing code", asyn
     assert.throws(() => providerSettings({ ...base, checkin }, base.id), /checkin/);
   for (const checkin of [{ type: "preset", preset: "xingchi", credential: "panel-refresh" },
     { type: "preset", preset: "omniai", credentials: ["panel-refresh", "second-refresh"] },
+    { type: "preset", preset: "omniai", credentials: ["panel-refresh", "second-refresh"] },
+    { type: "preset", preset: "apikey-casa", credential: "casa-refresh" },
     { ...code("return {};"), credentials: ["first", "second"] }, { ...code("return {};"), credential: "" },
     { type: "module", source: "./unused.mjs", credential: "panel-jwt" }])
     assert.doesNotThrow(() => providerSettings({ ...base, checkin }, base.id));

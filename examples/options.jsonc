@@ -140,6 +140,9 @@
       // 仅首个 baseURL 的 /api/v1 面板；401 可刷新重试一次；无网页登录/验证码，不重放网络错误或未知 POST 失败。
       // refresh token 失效需重新登录手动更新。
       // 页面可选预设/自定义并填写 credential/refreshToken；令牌明文保存在配置和本地状态中，勿提交真实值。
+      // apikey.casa 每日签到使用网页 refresh token 作为 credential；首次签到及明确 401 时获取/续期 access token，轮换令牌写入私有 stateDir/checkin/：
+      // "checkin": { "type": "preset", "preset": "apikey-casa", "credential": "replace-with-apikey-casa-refresh-token", "timeoutMs": 15000 },
+      // 查询同源 /api/v1/redeem/checkin，未签到且有奖励时领取；不携带推理认证或 Cookie，不回写配置。
       // OmniAI 使用 refresh token 作为 credential，自动获取并续期 access token，令牌对写入私有 stateDir/checkin/：
       // "checkin": { "type": "preset", "preset": "omniai", "credential": "replace-with-omniai-refresh-token", "timeoutMs": 15000 },
       // 访问同源 /api/v1/auth/refresh 与 /api/checkin；不自动网页登录。refresh token 失效后需手动更新配置。

@@ -105,6 +105,7 @@ test("签到配置在供应商、全局与模板中的页面校验和服务端�
     { type: "code", source: "return {};", credential: "custom-panel-jwt", preset: "ignored" },
     { type: "preset", preset: "xingchi", credential: "panel-refresh-token" },
     { type: "preset", preset: "omniai", credential: "web-refresh-token" },
+    { type: "preset", preset: "apikey-casa", credential: "casa-refresh-token" },
     { type: "preset", preset: "xingchi", credential: " panel-refresh-token ", timeoutMs: 100 },
     { type: "preset", preset: "xingchi", credentials: ["first-refresh-token", "second-refresh-token"] },
     { type: "code", source: "return {};", credentials: ["first-jwt", "second-jwt"] },
@@ -485,6 +486,20 @@ test("OmniAI 预设使用 credential 作为 refresh token 并隐藏独立刷新�
   assert.deepEqual(page.saved().providers.main.checkin, { type: "preset", preset: "omniai", credential: "updated-refresh-token" });
   assert.deepEqual(L.validateAll(page.saved()), []);
 });
+
+test("apikey.casa 预设在配置页使用网页 refresh token 凭据", async () => {
+  const page = await loadPage(wrap({ ...base, checkin: { type: "preset", preset: "apikey-casa", credential: "casa-refresh-token" } }));
+  assert.ok(page.byLabel("签到预设").children.find((el) => el.value === "apikey-casa" && el.selected));
+  assert.equal(page.byLabel("签到凭据（credential）").value, "casa-refresh-token");
+  assert.equal(page.byLabel("刷新令牌（refreshToken）"), undefined);
+  assert.match(page.roots.main.textContent, /apikey\.casa 网页 refresh token，必填/);
+  assert.match(page.roots.main.textContent, /明确 401 时刷新并重试一次/);
+  page.byLabel("签到凭据（credential）").fire("input", "updated-casa-refresh-token");
+  await page.roots.save.fire("click");
+  assert.deepEqual(page.saved().providers.main.checkin, { type: "preset", preset: "apikey-casa", credential: "updated-casa-refresh-token" });
+  assert.deepEqual(L.validateAll(page.saved()), []);
+});
+
 test("旧单个签到凭据自动显示为表单行并可扩展为多个账号", async () => {
   const page = await loadPage(wrap({ ...base, checkin: { type: "preset", preset: "xingchi", credential: "legacy-refresh" } }));
   assert.equal(page.byLabel("签到凭据（credential）").value, "legacy-refresh");

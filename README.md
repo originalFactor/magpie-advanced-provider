@@ -119,7 +119,7 @@ magpie models
 - `icon`：可选的非空供应商图标 URL 或路径，用于 Magpie 界面显示。省略时从 `baseURL` 的站点根目录（不含 `/v1` 等 API 路径；数组取首个地址）获取 `/favicon.ico`，若不是图片则读取首页声明的图标（如 `/logo.svg`）。只缓存验证为图片的成功结果，失败可在重新加载时重试；公开图标探测不携带 API 密钥或自定义请求头。图标最终由 Magpie 客户端加载，客户端也须能访问该 URL。
 - `enableWebSocket`：设为 `true` 时向 Magpie 注册 WebSocket 传输支持；默认 `false`，仅支持 Responses 协议。实际传输协议由 Magpie 客户端和上游协商；启用此项不影响现有的 HTTP/SSE 传输。
 - `balance`：余额获取方式，`"openai"`（OpenAI style，默认）、`"sub2api"`（Sub2API style）或 `"none"`（不获取）；通过 Magpie 原生 `auth.usage` 在侧栏显示余额。兼容旧配置：`true` 等同 `"openai"`，`false` 等同 `"none"`。仅用于展示，不参与路由或推理决策，详见下方“余额显示”。
-- `checkin`：可选，省略或 `false` 禁用；注册 Magpie 原生 `auth.checkin`，支持星驰签到/抽奖/盲盒内置预设、上传 JavaScript 模块和配置内代码（兼容旧本地模块配置）；`checkin.credential` 填写独立签到凭据，详见下方“供应商签到：内置预设与自定义”。
+- `checkin`：可选，省略或 `false` 禁用；注册 Magpie 原生 `auth.checkin`，支持 Xingchi、OmniAI、apikey.casa 内置预设、上传 JavaScript 模块和配置内代码（兼容旧本地模块配置）；`checkin.credential` 填写独立签到凭据，详见下方“供应商签到：内置预设与自定义”。
 - `enableAlphaSearch`：设为 `true` 时启用 Codex 原生的 `/alpha/search` 端点；默认 `false`，仅支持 Responses 协议。上游须实现原生接口。
 - `enableSearch`：设为 `true` 时启用联网搜索支持；默认 `false`，支持 Responses 和 Anthropic Messages 协议。对于 Responses，与 `enableAlphaSearch` 效果相同；对于 Anthropic，声明搜索能力，实际搜索通过工具调用实现。
 - `models`：模型列表和别名。省略时尝试从接口获取。
@@ -158,7 +158,7 @@ magpie models
 
 可在供应商、全局或模板中配置 `checkin`。配置后注册 Magpie 原生 `auth.checkin`，由宿主提供签到入口与调度；可运行 `magpie accounts checkin` 手动签到，自动签到须在 Magpie 设置中启用。本插件不额外创建定时任务，不在加载配置、模型发现或推理时执行签到。供应商设置 `"checkin": false` 可以关闭继承的签到能力。
 
-配置页可选择「预设」或「自定义」。Xingchi 和 OmniAI 预设都将网页 refresh token 填在 `credential`，预设首次签到时自动换取 access token；也可用 `credentials` 字符串数组为多个账号逐个签到（配置后优先于单个 `credential`），共用签到超时并依次执行。自定义代码仍可单独使用 `credential` / `refreshToken`，多账号时宿主会为每个凭据调用一次代码，并提供完整 `ctx.credentials` 数组。以上都是签到用的独立网页凭据，与推理 `key` / `apiKey` 无关；配置中的令牌以明文保存，页面使用密码输入框表单，不要将真实令牌提交到版本库。页面仅提供代码编辑和语法高亮，不会执行签到代码，修改配置后须由宿主重载生效。
+配置页可选择「预设」或「自定义」。Xingchi、OmniAI 和 apikey.casa 预设都将网页 refresh token 填在 `credential`，预设首次签到时自动换取 access token；也可用 `credentials` 字符串数组为多个账号逐个签到（配置后优先于单个 `credential`），共用签到超时并依次执行。自定义代码仍可单独使用 `credential` / `refreshToken`，多账号时宿主会为每个凭据调用一次代码，并提供完整 `ctx.credentials` 数组。以上都是签到用的独立网页凭据，与推理 `key` / `apiKey` 无关；配置中的令牌以明文保存，页面使用密码输入框表单，不要将真实令牌提交到版本库。页面仅提供代码编辑和语法高亮，不会执行签到代码，修改配置后须由宿主重载生效。
 
 #### 内置预设：星驰（Xingchi）
 
@@ -181,6 +181,23 @@ magpie models
 - 每次宿主签到先查询每日签到状态，未领取时领取；已签到或签到活动关闭时，仍检查转盘和盲盒。优先开现有盲盒，再抽转盘，抽中的新盲盒也会继续开启；受站点每日次数限制约束。
 - 相邻活动动作间隔 400 ms，单次最多执行 20 次抽奖/开盒，并共享 `timeoutMs`。只对明确的 `LOTTERY_BUSY` 拒绝退避重试（最多 3 次），不会重试网络错误或未知 POST 失败。达到上限或部分失败会提示稍后重试，已完成的签到奖励仍会保留在结果中。
 - 返回签到、抽奖及盲盒的汇总；`credit` 只累计签到奖励和普通余额奖励，专属额度单独在提示中显示。令牌仅发往配置的面板，不携带推理认证、Cookie 或跟随重定向；不输出上游错误正文。无独立后台轮询，活动只随 Magpie 签到入口执行。
+
+#### 内置预设：apikey.casa
+
+apikey.casa 使用网页登录后获取的网页 refresh token 作为独立签到凭据；它不是推理 API key：
+
+```json
+"checkin": {
+  "type": "preset",
+  "preset": "apikey-casa",
+  "credential": "replace-with-apikey-casa-refresh-token",
+  "timeoutMs": 15000
+}
+```
+
+- 首次签到向同源 `POST /api/v1/auth/refresh` 发送 `{ "refresh_token": "..." }` 获取 access/refresh token；轮换的令牌对写入私有 `stateDir/checkin/`，不回写配置。收到明确 HTTP 401 时最多刷新并重试一次；不会因 403、网络异常或不明确的 POST 失败重放请求。
+- 查询 `GET /api/v1/redeem/checkin`，仅当站点显示尚未签到且有正奖励时发送 `POST /api/v1/redeem/checkin`。签到奖励作为 `credit`；站点未开启签到时返回 inactive。
+- 仅访问首个 `baseURL` 的同源面板，不携带推理认证、Cookie 或跟随重定向；不自动登录。refresh token 失效后需重新登录并更新 `credential`。
 
 #### 内置预设：OmniAI
 
