@@ -106,6 +106,7 @@ test("签到配置在供应商、全局与模板中的页面校验和服务端�
     { type: "preset", preset: "xingchi", credential: "panel-refresh-token" },
     { type: "preset", preset: "omniai", credential: "web-refresh-token" },
     { type: "preset", preset: "apikey-casa", credential: "casa-refresh-token" },
+    { type: "preset", preset: "agentrouter", credential: "user_session=test; logged_in=yes" },
     { type: "preset", preset: "xingchi", credential: " panel-refresh-token ", timeoutMs: 100 },
     { type: "preset", preset: "xingchi", credentials: ["first-refresh-token", "second-refresh-token"] },
     { type: "code", source: "return {};", credentials: ["first-jwt", "second-jwt"] },
@@ -497,6 +498,23 @@ test("apikey.casa 预设在配置页使用网页 refresh token 凭据", async ()
   page.byLabel("签到凭据（credential）").fire("input", "updated-casa-refresh-token");
   await page.roots.save.fire("click");
   assert.deepEqual(page.saved().providers.main.checkin, { type: "preset", preset: "apikey-casa", credential: "updated-casa-refresh-token" });
+  assert.deepEqual(L.validateAll(page.saved()), []);
+});
+
+test("AgentRouter 预设显示 GitHub Cookie 说明并支持多个 Cookie，无 userId 字段", async () => {
+  const first = "user_session=first; logged_in=yes", second = "user_session=second; logged_in=yes";
+  const page = await loadPage(wrap({ ...base, checkin: { type: "preset", preset: "agentrouter", credential: first } }));
+  const selector = page.byLabel("签到预设");
+  assert.ok(selector.children.find((option) => option.value === "agentrouter" && option.selected));
+  assert.match(page.roots.main.textContent, /没有独立签到接口/);
+  assert.match(page.roots.main.textContent, /不校验 GitHub 账号与当前 AgentRouter 账号/);
+  assert.match(page.field("签到凭据（credential）").textContent, /GitHub 登录 Cookie/);
+  assert.equal(page.byLabel("本站用户 ID"), undefined);
+  const form = page.field("签到凭据（credential）").children.find((child) => child.className === "list");
+  form.children.at(-1).fire("click");
+  page.byLabel("签到凭据（credential） 2").fire("input", second);
+  await page.roots.save.fire("click");
+  assert.deepEqual(page.saved().providers.main.checkin, { type: "preset", preset: "agentrouter", credentials: [first, second] });
   assert.deepEqual(L.validateAll(page.saved()), []);
 });
 
