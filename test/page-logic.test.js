@@ -530,6 +530,17 @@ test("apikey.casa 预设在配置页使用网页 refresh token 凭据", async ()
   assert.deepEqual(L.validateAll(page.saved()), []);
 });
 
+test("Zenshi 预设显示网页 Cookie 说明并保存有效配置", async () => {
+  const page = await loadPage(wrap({ ...base, checkin: { type: "preset", preset: "zenshi", credential: "zenshi_session=0123456789abcdef" } }));
+  const selector = page.byLabel("签到预设");
+  assert.ok(selector.children.find((option) => option.value === "zenshi" && option.selected));
+  assert.match(page.field("签到凭据（credential）").textContent, /Zenshi 网页 Cookie/);
+  assert.match(page.roots.main.textContent, /北京时间日界限的本地防重标记/);
+  assert.match(page.roots.main.textContent, /最多开启 20 次免费宝箱机会/);
+  assert.equal(page.byLabel("刷新令牌（refreshToken）"), undefined);
+  assert.deepEqual(L.validateAll(page.json()), []);
+});
+
 test("AgentRouter 预设显示 GitHub Cookie 说明并支持多个 Cookie，无 userId 字段", async () => {
   const first = "user_session=first; logged_in=yes", second = "user_session=second; logged_in=yes";
   const page = await loadPage(wrap({ ...base, checkin: { type: "preset", preset: "agentrouter", credential: first } }));

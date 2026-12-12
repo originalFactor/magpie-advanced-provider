@@ -421,6 +421,7 @@
     const omniai = preset && effective.preset === "omniai";
     const apikeyCasa = preset && effective.preset === "apikey-casa";
     const agentrouter = preset && effective.preset === "agentrouter";
+    const zenshi = preset && effective.preset === "zenshi";
     const legacy = effective?.type === "module";
     const sourceDef = { path: ["checkin", "source"], label: code ? "异步函数体（source）" : "模块代码（source）", wide: true,
       hint: code ? "只填写 async function(ctx) 的函数体，可用 await / return；不要填写 export、完整函数或函数表达式。上传文件会切换为模块代码。"
@@ -452,14 +453,16 @@
       preset ? field(ctx, { path: ["checkin", "preset"], label: "签到预设", wide: true,
         hint: agentrouter ? "AgentRouter 在 GitHub 登录时发放每日奖励，没有独立签到接口。credential 填 GitHub 登录 Cookie（需包含 user_session 或 __Host-user_session_same_site），只发往 github.com；不校验 GitHub 账号与当前 AgentRouter 账号是否一致。支持多个 Cookie 逐一签到。Base URL 必须为 HTTPS 站点根或 /v1。"
           : omniai ? "OmniAI 每日签到：credential 填写网页 refresh token；首次换取 access token 后持久化，过期自动续期。仅访问首个 Base URL 的同源面板，不自动登录；refresh token 失效需手动更新。"
-            : apikeyCasa ? "apikey.casa 每日签到：credential 填写网页 refresh token；首次换取 access token 后持久化，收到明确 401 时刷新并重试一次。仅访问首个 Base URL 的同源面板，不自动登录；refresh token 失效需手动更新。"
+            : zenshi ? "Zenshi 每日签到和点数宝箱：credential 填写 zenshi_session 网页 Cookie；仅访问固定 Zenshi 官方站点，先确认账户与签到状态，再提交一次并回读确认；随后最多开启 20 次免费宝箱机会。不购买机会；使用北京时间日界限的本地防重标记；不支持 API Key 登录。"
+              : apikeyCasa ? "apikey.casa 每日签到：credential 填写网页 refresh token；首次换取 access token 后持久化，收到明确 401 时刷新并重试一次。仅访问首个 Base URL 的同源面板，不自动登录；refresh token 失效需手动更新。"
               : "使用首个 Base URL 的同源面板 API 完成当日签到及有限次数的抽奖、开盲盒；credential 直接填写网页 refresh token，首次签到获取 access token。轮换后的令牌保存在私有签到状态，不回写原始配置；refresh token 失效需手动更新。" },
       h("select", { "aria-label": "签到预设", onchange(e) { ctx.set(["checkin", "preset"], e.target.value); renderMain(); touch(); } },
         h("option", { value: "xingchi", selected: effective.preset === "xingchi" }, "Xingchi（签到+抽奖+盲盒）"),
         h("option", { value: "omniai", selected: omniai }, "OmniAI（refresh token 签到）"),
         h("option", { value: "apikey-casa", selected: apikeyCasa }, "apikey.casa（每日签到）"),
         h("option", { value: "agentrouter", selected: agentrouter }, "AgentRouter（GitHub OAuth 签到）"),
-        !["xingchi", "omniai", "apikey-casa", "agentrouter"].includes(effective.preset) ? h("option", { value: effective.preset ?? "", selected: true }, "请选择有效预设") : null)) : null,
+        h("option", { value: "zenshi", selected: zenshi }, "Zenshi（网页 Cookie 每日签到）"),
+        ! ["xingchi", "omniai", "apikey-casa", "agentrouter", "zenshi"].includes(effective.preset) ? h("option", { value: effective.preset ?? "", selected: true }, "请选择有效预设") : null)) : null,
       custom ? field(ctx, { path: ["checkin", "type"], label: "自定义方式", wide: true, hint: "函数体与模块共用 source，切换后请按对应格式检查代码。" },
         h("select", { "aria-label": "自定义方式", onchange: (e) => switchMode(e.target.value) },
           h("option", { value: "code", selected: code }, "异步函数体"),
@@ -473,9 +476,10 @@
       active ? field(ctx, { path: ["checkin", "credential"], label: "签到凭据（credential）", ariaLabel: "签到凭据（credential）", wide: true,
         hint: preset ? (agentrouter
           ? "GitHub 登录 Cookie，需包含 user_session 或 __Host-user_session_same_site；不是 AgentRouter 站点 Cookie、API Key 或站点访问令牌。不会校验 GitHub 登录账号与当前 AgentRouter 账号是否相同，请确认 Cookie 对应账号。可添加多组 Cookie 逐一签到。"
-          : `${omniai ? "OmniAI" : apikeyCasa ? "apikey.casa" : "Xingchi"} 网页 refresh token，必填；不是 API key。首次签到时换取 access token，令牌轮换和过期续期由预设自动处理并保存在私有签到状态。旧版单个 credential 自动显示为一行；可添加多行依次签到。`)
+          : zenshi ? "Zenshi 网页 Cookie，需包含 zenshi_session；不是 API key。仅向 https://zenshi.cc.cd 发送此 Cookie。签到前校验平台账户与当日状态，POST 后回读确认，并在 stateDir/checkin-attempts/ 保存每日防重标记。"
+            : `${omniai ? "OmniAI" : apikeyCasa ? "apikey.casa" : "Xingchi"} 网页 refresh token，必填；不是 API key。首次签到时换取 access token，令牌轮换和过期续期由预设自动处理并保存在私有签到状态。旧版单个 credential 自动显示为一行；可添加多行依次签到。`)
           : "可选的面板网页 access JWT，不是 API key；脚本通过 ctx.credential 读取（未配置时为空字符串）。旧版单个 credential 自动显示为一行；可添加多行依次调用脚本。清空输入会显式覆盖继承，重置恢复继承。" },
-        listEditor(ctx, { secret: true, label: "签到凭据（credential）", ariaLabel: "签到凭据（credential）", addLabel: "添加签到凭据", placeholder: preset ? (agentrouter ? "GitHub 登录 Cookie（user_session=…）" : `${omniai ? "OmniAI" : apikeyCasa ? "apikey.casa" : "Xingchi"} 网页 refresh token（必填）`) : "可选凭据" }, {
+        listEditor(ctx, { secret: true, label: "签到凭据（credential）", ariaLabel: "签到凭据（credential）", addLabel: "添加签到凭据", placeholder: preset ? (agentrouter ? "GitHub 登录 Cookie（user_session=…）" : zenshi ? "Zenshi 网页 Cookie（zenshi_session=…，必填）" : `${omniai ? "OmniAI" : apikeyCasa ? "apikey.casa" : "Xingchi"} 网页 refresh token（必填）`) : "可选凭据" }, {
           read: () => {
             const local = ctx.layer.checkin;
             if (Array.isArray(local?.credentials)) return local.credentials.map(String);

@@ -81,7 +81,7 @@
     if (checkin.credentials !== undefined && (!Array.isArray(checkin.credentials) || !checkin.credentials.length
       || checkin.credentials.some((value) => typeof value !== "string" || !value.trim()))) add("checkin.credentials", "必须是非空字符串数组");
     if (checkin.type === "preset") {
-      if ((!partial || checkin.preset !== undefined) && !["xingchi", "omniai", "apikey-casa", "agentrouter"].includes(checkin.preset)) add("checkin.preset", "必须是 xingchi、omniai、apikey-casa 或 agentrouter");
+      if ((!partial || checkin.preset !== undefined) && !["xingchi", "omniai", "apikey-casa", "agentrouter", "zenshi"].includes(checkin.preset)) add("checkin.preset", "必须是 xingchi、omniai、apikey-casa、agentrouter 或 zenshi");
       if (!partial && !errors.some((e) => e.field === "checkin.credential" || e.field === "checkin.credentials")
         && (!checkin.credential?.trim() && !checkin.credentials?.length)) add("checkin.credential", "内置预设需要在 credential 或 credentials 填写凭据");
     } else if (!partial || ["module", "code", "upload"].includes(checkin.type)) {
