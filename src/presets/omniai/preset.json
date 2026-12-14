@@ -1,0 +1,14 @@
+{
+  "id": "omniai",
+  "name": "OmniAI",
+  "description": "refresh token 签到",
+  "order": 20,
+  "credential": {
+    "mode": "token",
+    "label": "网页 refresh token",
+    "placeholder": "OmniAI 网页 refresh token"
+  },
+  "ui": {
+    "hint": "OmniAI 每日签到：对应 API key 对象的 cred 填网页 refresh token；首次换取 access token 后持久化，过期自动续期。仅访问首个 Base URL 的同源面板，不自动登录；refresh token 失效需手动更新。"
+  }
+}

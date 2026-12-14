@@ -59,7 +59,7 @@ Magpie 的高级 Provider 插件，支持多供应商管理、自动上下文压
 
 - 已安装 Magpie，且 `magpie` 命令可用；插件运行在 Magpie 的 Bun 宿主内。
 - 使用下方命令导入带注释的配置时，需要 PowerShell 7 或更高版本。
-- 仅开发和测试需要 Node.js 22.13 或更高版本；插件没有 npm 运行时依赖，无需构建。
+- 从源码构建和测试需要 Node.js 22.13 或更高版本和 npm。发布包已包含编译后的 JavaScript，插件没有 npm 运行时依赖。
 
 ### 快速开始
 
@@ -68,10 +68,12 @@ Magpie 的高级 Provider 插件，支持多供应商管理、自动上下文压
 ```powershell
 git clone https://github.com/originalFactor/magpie-advanced-provider.git
 Set-Location magpie-advanced-provider
+npm ci
+npm run build
 magpie plugin add "$PWD"
 ```
 
-若已下载源码，直接在插件目录运行 `magpie plugin add "$PWD"` 即可。本地路径安装时，Magpie 按目录名识别插件。插件图标使用随包发布的 [`logo.svg`](logo.svg)，并在 `package.json` 的 `magpie.icon` 中内嵌为 SVG data URI，无需外部图床。
+若已下载源码，从 `npm ci` 开始执行。更新源码后重新运行 `npm run build`；若依赖锁文件有变化，先运行 `npm ci`。本地路径安装时，Magpie 按目录名识别插件。插件图标使用随包发布的 [`logo.svg`](logo.svg)，并在 `package.json` 的 `magpie.icon` 中内嵌为 SVG data URI，无需外部图床。
 
 ## 使用
 
@@ -396,10 +398,14 @@ export default async function checkin(ctx) {
 
 ## 开发
 
-需要 Node.js 22.13 或更高版本。
+插件 TypeScript 源码位于 `src/`。`npm run build` 先生成签到预设注册表和页面元数据，再编译 Magpie 入口 `autocompact.provider.js`、类型声明和 `lib/`、`presets/`、`page/`、`scripts/` 下的 JavaScript。修改配置页时，直接编辑 `page/index.html`、`page/style.css` 和 `src/page/` 下的 TypeScript；离线目录由 `npm run update:catalog` 更新。
 
 ```sh
-npm test
+npm ci
+npm run typecheck  # 构建插件并检查生成器和测试代码的类型
+npm test           # 编译并运行单元测试
+npm pack           # 自动构建并打包
+npm run clean      # 清理编译产物，保留离线目录和静态资源
 ```
 
 安装 Magpie 后，可运行集成测试：
@@ -413,6 +419,48 @@ npm run test:integration -- --fallback-only
 # 仅验证供应商签到（星驰预设 / 独立 credential / 自定义代码 / 安全错误）
 npm run test:integration -- --checkin-only
 ```
+
+### 自动构建与发布
+
+向任意分支推送时，[Build & Deploy](https://github.com/originalFactor/magpie-advanced-provider/actions/workflows/build-deploy.yml) 为每个改动源码、页面、测试、构建工具、示例或打包配置的提交分别构建，跳过纯文档提交。类型检查和单元测试通过后，从运行页面的 **Artifacts** 下载对应的 `nightly-<commit SHA>`，保留 14 天。解压下载的 ZIP，再解开其中的 `.tgz`，即可用 `magpie plugin add ./package` 安装。
+
+**首版在本地发布。** 在项目根目录执行以下命令。`prepack` 会自动构建插件。首版发布后跳过同版本的 Git 标签，避免工作流重复发布。
+
+```sh
+npm ci
+npm run typecheck
+npm test
+npm login --registry=https://registry.npmjs.org
+npm publish --access public --dry-run --registry=https://registry.npmjs.org
+npm publish --access public --registry=https://registry.npmjs.org
+```
+
+**后续版本使用 [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/)。** 在下一次发布前，进入 npm 包 `magpie-advanced-provider` 的 Settings，添加 GitHub Actions 作为 Trusted Publisher。用户填 `originalFactor`，仓库填 `magpie-advanced-provider`，工作流文件名填 `build-deploy.yml`，Environment 留空，允许 `npm publish`。工作流通过 OIDC 授权，无需配置 npm 密钥。新授权需在 2 天内完成首次成功发布。
+
+同步更新并提交 `package.json` 和 `package-lock.json` 的版本号，再推送对应的 Git 标签，例如 `v1.0.1` 或 `1.0.1`。工作流校验标签与包版本一致后，将本次构建的 `.tgz` 发布到 npm。正式版使用 `latest`，预发布版（如 `v1.1.0-rc.1`）使用 `next`。
+
+### 新增签到预设
+
+在 `src/presets/<id>/` 创建两个文件，运行 `npm run build` 即可在服务端和配置页使用新预设。移除预设时删除对应源码目录并重新构建。已保存配置按 ID 引用预设，改名或删除后需要更新引用。
+
+1. `preset.json` 声明展示信息。例如 `src/presets/example/preset.json`：
+
+   ```json
+   {
+     "id": "example",
+     "name": "Example",
+     "description": "每日签到",
+     "order": 100,
+     "credential": { "mode": "token", "label": "签到令牌", "placeholder": "填写签到令牌" },
+     "ui": { "hint": "在对应 API key 的 cred 字段填写签到令牌。" }
+   }
+   ```
+
+   ID 与目录名一致，使用小写英文字母、数字和单个连字符分隔的片段。页面按 `order` 升序排列，同序按 ID 排列。所有声明中恰好一项设为 `"default": true`。`credential.mode` 选择 `token`（令牌或 Cookie）或 `login`（账号和口令），可用 `credential.hint` 补充填写说明。声明会随页面发布，只填写公开信息。
+
+2. `index.ts` 从 [`../../lib/checkin/sdk.js`](src/lib/checkin/sdk.ts) 导入 `definePreset`，默认导出 `definePreset({ async run(ctx) { … } })`。`run` 返回与自定义签到相同的结果。需要持久化轮换令牌时，使用 `definePanelPreset(async (ctx, session) => { … })`，收到新令牌后先 `await session.save?.(tokens)` 再发起后续请求。可参考 [OmniAI](src/presets/omniai/index.ts)。
+
+`npm run generate:presets` 可单独校验声明并生成注册表。构建阶段只读取声明，宿主在首次签到时加载对应实现。生成文件无需手工修改或提交。
 
 ## 参与贡献
 

@@ -1,0 +1,14 @@
+{
+  "id": "agentrouter",
+  "name": "AgentRouter",
+  "description": "GitHub OAuth 签到",
+  "order": 50,
+  "credential": {
+    "mode": "token",
+    "label": "GitHub 登录 Cookie",
+    "placeholder": "含 user_session 或 __Host-user_session_same_site 的 Cookie"
+  },
+  "ui": {
+    "hint": "AgentRouter 在 GitHub 登录时发放每日奖励，没有独立签到接口。对应 API key 对象的 cred 填 GitHub 登录 Cookie（需包含 user_session 或 __Host-user_session_same_site），只发往 github.com；不校验 GitHub 账号与当前 AgentRouter 账号是否一致。Base URL 必须为 HTTPS 站点根或 /v1。"
+  }
+}

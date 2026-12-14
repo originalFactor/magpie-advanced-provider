@@ -1,0 +1,19 @@
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "module": "NodeNext",
+    "moduleDetection": "legacy",
+    "lib": ["ES2023", "ES2024.Promise", "DOM", "DOM.Iterable", "DOM.AsyncIterable"],
+    "types": ["node"],
+    "rootDir": "src",
+    "outDir": ".",
+    "strict": true,
+    "composite": true,
+    "tsBuildInfoFile": ".state/runtime.tsbuildinfo",
+    "noEmitOnError": true,
+    "forceConsistentCasingInFileNames": true,
+    "skipLibCheck": true
+  },
+  "include": ["src/**/*.ts"],
+  "exclude": ["src/test"]
+}

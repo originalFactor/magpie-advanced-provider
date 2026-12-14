@@ -1,0 +1,14 @@
+{
+  "id": "zenshi",
+  "name": "Zenshi",
+  "description": "网页 Cookie 每日签到",
+  "order": 70,
+  "credential": {
+    "mode": "token",
+    "label": "zenshi_session 网页 Cookie",
+    "placeholder": "zenshi_session=…"
+  },
+  "ui": {
+    "hint": "Zenshi 每日签到和点数宝箱：对应 API key 对象的 cred 填 zenshi_session 网页 Cookie；仅访问固定 Zenshi 官方站点，先确认账户与签到状态，再提交一次并回读确认；随后最多开启 20 次免费宝箱机会。不购买机会；使用北京时间日界限的本地防重标记；不支持 API Key 登录。"
+  }
+}

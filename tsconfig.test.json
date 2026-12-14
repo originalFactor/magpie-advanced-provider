@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": "src/test",
+    "outDir": "test",
+    "strict": false,
+    "alwaysStrict": true,
+    "composite": false,
+    "incremental": true,
+    "tsBuildInfoFile": ".state/test.tsbuildinfo"
+  },
+  "references": [{ "path": "./tsconfig.json" }],
+  "include": ["src/test/**/*.ts", "page/*.d.ts", "src/page/bridge.d.ts", "src/bun.d.ts"],
+  "exclude": []
+}

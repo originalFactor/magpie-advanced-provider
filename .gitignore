@@ -3,3 +3,21 @@ node_modules/
 .env
 coverage/
 .state/
+
+# TypeScript output (paths are part of the Magpie package contract)
+/autocompact.provider.js
+/autocompact.provider.d.ts
+/lib/*.d.ts
+/page/*.d.ts
+/scripts/*.d.ts
+/lib/*.js
+/lib/checkin/
+/presets/
+/src/lib/checkin/registry.generated.ts
+/src/page/presets.generated.ts
+/page/presets.generated.js
+/page/app.js
+/page/logic.js
+/page/model-editor.js
+/scripts/*.js
+/test/*.test.js

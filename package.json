@@ -1,26 +1,40 @@
 {
   "name": "magpie-advanced-provider",
   "version": "1.0.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/originalFactor/magpie-advanced-provider.git"
+  },
   "description": "Advanced provider management with conversation compaction, balance queries and check-in for the Magpie gateway",
   "type": "module",
   "main": "./autocompact.provider.js",
+  "types": "./autocompact.provider.d.ts",
   "exports": {
     ".": "./autocompact.provider.js",
     "./server": "./autocompact.provider.js"
   },
   "files": [
     "autocompact.provider.js",
+    "autocompact.provider.d.ts",
     "lib",
-    "page",
+    "presets",
+    "page/*.js",
+    "page/index.html",
+    "page/style.css",
     "logo.svg",
     "examples",
     "README.md",
     "LICENSE"
   ],
   "scripts": {
-    "test": "node --test test/*.test.js",
-    "test:integration": "node scripts/integration.mjs",
-    "update:catalog": "node scripts/update-catalog.mjs"
+    "generate:presets": "node --experimental-strip-types tools/generate-presets.mts",
+    "build": "npm run generate:presets && tsc -b tsconfig.json",
+    "clean": "tsc -b tsconfig.test.json tsconfig.tools.json --clean && npm run generate:presets -- --clean",
+    "typecheck": "npm run build && tsc -p tsconfig.tools.json && tsc -p tsconfig.test.json --noEmit",
+    "prepack": "npm run build",
+    "test": "npm run build && tsc -p tsconfig.test.json && node --experimental-strip-types --test tools/*.test.mts test/*.test.js",
+    "test:integration": "npm run build && node scripts/integration.js",
+    "update:catalog": "npm run build && node scripts/update-catalog.js"
   },
   "engines": {
     "node": ">=22.13"
@@ -46,5 +60,9 @@
       },
       "file": "page/index.html"
     }
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "typescript": "~5.9.3"
   }
 }

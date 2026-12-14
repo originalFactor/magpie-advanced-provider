@@ -1,0 +1,15 @@
+{
+  "id": "xingchi",
+  "name": "Xingchi",
+  "description": "签到+抽奖+盲盒",
+  "order": 10,
+  "default": true,
+  "credential": {
+    "mode": "token",
+    "label": "网页 refresh token",
+    "placeholder": "Xingchi 网页 refresh token"
+  },
+  "ui": {
+    "hint": "使用首个 Base URL 的同源面板 API 完成当日签到及有限次数的抽奖、开盲盒；对应 API key 对象的 cred 填网页 refresh token，首次签到获取 access token。轮换后的令牌保存在私有签到状态，不回写原始配置；refresh token 失效需手动更新。"
+  }
+}
