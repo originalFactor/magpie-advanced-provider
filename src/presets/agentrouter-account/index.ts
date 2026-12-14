@@ -1,17 +1,8 @@
 import { definePreset, type CheckinContext, type CheckinResult, type JsonObject } from "../../lib/checkin/sdk.js";
+import { accountCredential } from "../../lib/provider-config.js";
 
 const object = (value: unknown): value is JsonObject => value !== null && typeof value === "object" && !Array.isArray(value);
 const fail = (message: string): CheckinResult => ({ outcome: "failed", message: `AgentRouter：${message}` });
-
-function accountCredential(value: unknown) {
-  if (typeof value !== "string" || Buffer.byteLength(value, "utf8") > 32 * 1024) return null;
-  let parsed: unknown;
-  try { parsed = JSON.parse(value); } catch { return null; }
-  if (!object(parsed) || typeof parsed.username !== "string" || typeof parsed.secret !== "string"
-    || !parsed.username.trim() || !parsed.secret || parsed.username.length > 512 || parsed.secret.length > 16 * 1024
-    || /[\x00-\x1f\x7f]/.test(parsed.username) || /[\x00-\x1f\x7f]/.test(parsed.secret)) return null;
-  return { username: parsed.username.trim(), secret: parsed.secret };
-}
 
 async function agentRouterAccountCheckin(ctx: CheckinContext): Promise<CheckinResult> {
   const account = accountCredential(ctx.credential);

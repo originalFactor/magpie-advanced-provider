@@ -1,4 +1,5 @@
-import { accountHeaders, balanceStyle, providerBaseURLs, providerBalanceCredentials, type ProviderConfig } from "./provider-config.js";
+import { accountHeaders, balanceStyle, hasCheckinCredential, providerBaseURLs, providerBalanceCredentials, providerCredential, type ProviderConfig } from "./provider-config.js";
+import { anyRouterAccount } from "./anyrouter.js";
 import type { JsonObject } from "./types.js";
 
 export interface ProviderUsage {
@@ -54,7 +55,7 @@ async function sub2apiBalance(base: string, headers: Headers, options: RequestIn
 // subscription limit's unit. Proxies may use currency or tokens despite the USD
 // field name, so do not invent a unit. Query the whole history: many compatible
 // gateways expose a lifetime quota and ignore the date parameters.
-async function billingBalance(base: string, headers: Headers, options: RequestInit) {
+async function billingBalance(base: string, headers: Headers, options: RequestInit, anyRouter = false) {
   const subscriptionURL = new URL("dashboard/billing/subscription", base);
   const usageURL = new URL("dashboard/billing/usage", base);
   usageURL.searchParams.set("start_date", "1970-01-01");
@@ -75,6 +76,8 @@ async function billingBalance(base: string, headers: Headers, options: RequestIn
   if (!subscription || !usage || subscription.error || usage.error || subscription.success === false || usage.success === false) return;
   const limit = amount(subscription.hard_limit_usd), used = amount(usage.total_usage);
   if (limit === undefined || used === undefined) return;
+  // New API reports a synthetic limit for unlimited keys.
+  if (anyRouter && limit === 100000000) return;
   const balance = limit - used / 100;
   if (Number.isFinite(balance)) return balance;
 }
@@ -83,11 +86,21 @@ async function billingBalance(base: string, headers: Headers, options: RequestIn
 // normalized key, without rotating inference credentials or backup base URLs.
 export async function providerUsage(config: ProviderConfig & { id: string }): Promise<ProviderUsage> {
   const style = balanceStyle(config);
-  if (style === "none") return { windows: [] };
+  if (style === "none" || (style === "anyrouter" && !hasCheckinCredential(config))) return { windows: [] };
   const base = new URL(providerBaseURLs(config)[0]);
+  const signal = AbortSignal.timeout(TIMEOUT_MS);
+  if (style === "anyrouter") {
+    const result = await anyRouterAccount(config, "balance", signal);
+    if ("balance" in result) return { windows: [{ name: "余额", balance: result.balance, aside: true }] };
+    if (result.billingHeaders && !signal.aborted) {
+      const headers = accountHeaders(result.billingHeaders, providerCredential(config, config.id), "chat");
+      const remaining = await billingBalance(base.href, headers, { signal, ...(config.http1Only ? { protocol: "http1.1" } : {}) }, true);
+      if (remaining !== undefined && !signal.aborted) return { windows: [{ name: "密钥额度", balance: remaining, aside: true }] };
+    }
+    return { error: result.message, windows: [] };
+  }
   const keys = providerBalanceCredentials(config, config.id);
   if (!keys.length) return { windows: [] };
-  const signal = AbortSignal.timeout(TIMEOUT_MS);
   const options = { signal,
     ...(config.http1Only === true ? { protocol: "http1.1" } : {}),
     ...(config.rejectUnauthorized === false ? { tls: { rejectUnauthorized: false } } : {}),

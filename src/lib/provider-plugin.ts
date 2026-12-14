@@ -297,10 +297,11 @@ export async function providerSlot(slot: number, input: HostInput, options: Prov
     if (typeof key !== "string" || !key) return null;
     return accounts.find(({ account }) => providerCredentials(account.config, id).includes(key)) ?? null;
   };
-  const balanceConfigured = accounts.some(({ account }) =>
-    balanceStyle(account.config) !== "none" && providerBalanceCredentials(account.config, id).length > 0);
-  const checkinConfigured = config.checkin !== undefined && config.checkin !== false
-    && accounts.some(({ account }) => hasCheckinCredential(account.config));
+  const style = balanceStyle(config);
+  const hasCred = accounts.some(({ account }) => hasCheckinCredential(account.config));
+  const balanceConfigured = style === "anyrouter" ? hasCred
+    : style !== "none" && accounts.some(({ account }) => providerBalanceCredentials(account.config, id).length > 0);
+  const checkinConfigured = config.checkin && hasCred;
   let upstreams = upstreamCache.get(options);
   if (!upstreams) { upstreams = new Map(); upstreamCache.set(options, upstreams); }
   // The provider-wide queue is the first account's: foreign summary callers use

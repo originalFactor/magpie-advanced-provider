@@ -8,6 +8,7 @@ export function executePreset(preset: CheckinPreset, config: ProviderConfig, con
   secrets: string[], fetchManualRedirect: FetchImpl) {
   return preset.run({
     ...context,
+    http1Only: config.http1Only,
     get stateDir() { return providerStateDir(config); },
     fetchManualRedirect,
     redact(value) { secrets.push(value); },

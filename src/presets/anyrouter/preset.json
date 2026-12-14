@@ -1,0 +1,14 @@
+{
+  "id": "anyrouter",
+  "name": "AnyRouter",
+  "description": "每日签到",
+  "order": 65,
+  "credential": {
+    "mode": "login",
+    "label": "站点登录账号和口令",
+    "hint": "仅登录 anyrouter.top。"
+  },
+  "ui": {
+    "hint": "使用账号或密钥池顶层的 cred 登录 anyrouter.top，仅在今日未签到时提交。"
+  }
+}

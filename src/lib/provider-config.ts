@@ -136,6 +136,7 @@ export function apiBase(value: string | URL) {
   if (!["http:", "https:"].includes(base.protocol) || base.username || base.password || base.search || base.hash) throw new Error("Base URL 不能含凭据、查询参数或片段");
   if (/\/(responses|chat\/completions|messages)\/?$/.test(base.pathname)) throw new Error("请填写 API 根地址（例如 /v1），不要包含 /responses、/chat/completions 或 /messages");
   base.pathname = base.pathname.replace(/\/+$/, "") + "/";
+  if (base.href === "https://anyrouter.top/") base.pathname = "/v1/";
   return base;
 }
 
@@ -295,6 +296,17 @@ export function hasCheckinCredential(config: ProviderConfig) {
   return typeof config.cred === "string" && config.cred.trim().length > 0;
 }
 
+export function accountCredential(value: unknown) {
+  if (typeof value !== "string" || Buffer.byteLength(value, "utf8") > 32 * 1024) return null;
+  let parsed: unknown;
+  try { parsed = JSON.parse(value); } catch { return null; }
+  if (!parsed || typeof parsed !== "object" || !("username" in parsed) || !("secret" in parsed)
+    || typeof parsed.username !== "string" || typeof parsed.secret !== "string"
+    || !parsed.username.trim() || !parsed.secret || parsed.username.length > 512 || parsed.secret.length > 16 * 1024
+    || /[\x00-\x1f\x7f]/.test(parsed.username) || /[\x00-\x1f\x7f]/.test(parsed.secret)) return null;
+  return { username: parsed.username.trim(), secret: parsed.secret };
+}
+
 export function validateCheckin(checkin?: false | JsonObject, credential?: unknown): asserts checkin is false | CheckinConfig | undefined {
   if (checkin === undefined || checkin === false) return;
   if (!checkin || typeof checkin !== "object" || Array.isArray(checkin)) throw new Error("checkin 必须是 false 或签到配置对象");
@@ -313,12 +325,12 @@ export function providerStateDir(config: ProviderConfig, id = config.id!) {
   return resolve(config.stateDir ?? join(process.env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "magpie-autocompact", id));
 }
 
-export function balanceStyle(config: JsonObject): "openai" | "sub2api" | "newapi" | "none" {
+export function balanceStyle(config: JsonObject): "openai" | "sub2api" | "newapi" | "anyrouter" | "none" {
   const value = config.balance;
   if (value === undefined || value === true) return "openai";
   if (value === false) return "none";
-  if (["openai", "sub2api", "newapi", "none"].includes(value)) return value;
-  throw new Error("balance 必须是 openai、sub2api、newapi、none 或布尔值");
+  if (["openai", "sub2api", "newapi", "anyrouter", "none"].includes(value)) return value;
+  throw new Error("balance 必须是 openai、sub2api、newapi、anyrouter、none 或布尔值");
 }
 
 export function providerSettings(raw: JsonObject, id: string) {
@@ -349,6 +361,12 @@ export function providerSettings(raw: JsonObject, id: string) {
   if (config.enableAlphaSearch !== undefined && typeof config.enableAlphaSearch !== "boolean") throw new Error("enableAlphaSearch 必须是布尔值");
   if (config.enableSearch !== undefined && typeof config.enableSearch !== "boolean") throw new Error("enableSearch 必须是布尔值");
   const base = new URL(providerBaseURLs(config)[0]);
+  const preset = config.checkin && config.checkin.type === "preset" ? config.checkin.preset : undefined;
+  if (config.balance === "anyrouter" || preset === "anyrouter") {
+    if (base.href !== "https://anyrouter.top/v1/") throw new Error("AnyRouter 的首个 Base URL 必须是 https://anyrouter.top/v1");
+    if (preset && preset !== "anyrouter") throw new Error("AnyRouter 余额不能与其他站点的签到预设共用 cred");
+    if (hasCheckinCredential(config) && !accountCredential(config.cred)) throw new Error("AnyRouter 的 cred 必须包含用户名和登录口令");
+  }
   const protocol = protocolOf(config), { path, npm } = PROTOCOLS[protocol];
   if (config.enableAlphaSearch === true && protocol !== "responses") throw new Error("enableAlphaSearch 仅支持 responses 上游");
   if (config.enableWebSocket === true && protocol !== "responses") throw new Error("enableWebSocket 仅支持 responses 上游");

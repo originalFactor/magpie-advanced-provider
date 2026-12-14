@@ -237,21 +237,17 @@
                 return h("select", { onchange: (e) => { commit(e.target.value === "" ? undefined : e.target.value); if (def.rerender)
                         renderMain(); } }, h("option", { value: "", selected: value === undefined }, inheritLabel(ctx, def, inherit)), def.options.map((o) => h("option", { value: o, selected: value === o }, o)));
             case "balance": {
-                const inheritedBalance = inherit;
-                const choiceOf = (v) => v === true || v === "openai" ? "openai"
-                    : v === false || v === "none" ? "none" : v === "sub2api" || v === "newapi" ? v : undefined;
-                const display = (v) => choiceOf(v) === "openai" ? "OpenAI style"
-                    : choiceOf(v) === "sub2api" ? "Sub2API style" : choiceOf(v) === "newapi" ? "NewAPI style"
-                        : choiceOf(v) === "none" ? "不获取" : "无效配置";
-                const current = value === undefined ? "" : choiceOf(value) ?? "__invalid_balance__";
-                const balanceLabel = isInheritedScope(ctx) ? `继承（${display(inheritedBalance)}）` : `默认（${display(inheritedBalance)}）`;
+                const inheritedBalance = balanceChoice(inherit);
+                const display = inheritedBalance ? BALANCE_SPECS[inheritedBalance].name : "无效配置";
+                const current = value === undefined ? "" : balanceChoice(value) ?? "__invalid_balance__";
+                const balanceLabel = isInheritedScope(ctx) ? `继承（${display}）` : `默认（${display}）`;
                 return h("select", { "aria-label": def.label, onchange: (e) => {
                         if (e.target.value === "__invalid_balance__")
                             return;
                         commit(e.target.value === "" ? undefined : e.target.value);
                         renderMain();
                         touch();
-                    } }, h("option", { value: "", selected: current === "" }, balanceLabel), h("option", { value: "openai", selected: current === "openai" }, "OpenAI style"), h("option", { value: "sub2api", selected: current === "sub2api" }, "Sub2API style"), h("option", { value: "newapi", selected: current === "newapi" }, "NewAPI style"), h("option", { value: "none", selected: current === "none" }, "不获取"), current === "__invalid_balance__" ? h("option", { value: "__invalid_balance__", selected: true }, `无效配置（${String(value)}）`) : null);
+                    } }, h("option", { value: "", selected: current === "" }, balanceLabel), Object.entries(BALANCE_SPECS).map(([value, spec]) => h("option", { value, selected: current === value }, spec.name)), current === "__invalid_balance__" ? h("option", { value: "__invalid_balance__", selected: true }, `无效配置（${String(value)}）`) : null);
             }
             case "providerRef": {
                 const ids = Object.entries(state.options.providers ?? {}).filter(([id, c]) => id !== ctx.name && isObj(c) && c.enabled !== false).map(([id]) => id);
@@ -317,13 +313,16 @@
         openai: { name: "OpenAI style", tag: "可选", summary: "balance_key 可选，留空使用账号 API key 查询。", hint: "留空时使用该账号的 API key 查询余额；仅在余额接口需要专用令牌时填写。" },
         sub2api: { name: "Sub2API style", tag: "可选", summary: "balance_key 可选，留空使用账号 API key 查询。", hint: "留空时使用该账号的 API key（Bearer）查询 usage；仅在需要专用令牌时填写。" },
         newapi: { name: "NewAPI style", tag: "必填", summary: "balance_key 必填系统访问令牌，用户 ID 可选。", hint: "填写系统访问令牌，不要使用模型 key。站点提示 New-Api-User 错误时再填写用户 ID，保存为 JSON 字符串。" },
+        anyrouter: { name: "AnyRouter", tag: "未使用", summary: "用 cred 查询账号余额。站点要求验证时，仅显示首个 API key 的有限额度。", hint: "AnyRouter 不使用 balance_key。" },
         none: { name: "不获取", tag: "未使用", summary: "不查询余额，无需填写 balance_key。", hint: "余额查询已关闭，该值暂不使用。" },
     };
     const mergedCheckin = (ctx) => L.mergeConfig({ checkin: clone(ctx.inherited.checkin) }, ctx.layer.checkin === undefined ? {} : { checkin: ctx.layer.checkin }).checkin;
-    const balanceStyleOf = (ctx) => {
-        const value = ctx.layer.balance ?? ctx.inherited.balance;
-        return value === false || value === "none" ? "none" : value === "sub2api" || value === "newapi" ? value : "openai";
-    };
+    function balanceChoice(value) {
+        if (typeof value === "boolean")
+            return value ? "openai" : "none";
+        if (typeof value === "string" && Object.hasOwn(BALANCE_SPECS, value))
+            return value;
+    }
     function credSpec(checkin) {
         if (!isObj(checkin))
             return { mode: "none", title: "未启用" };
@@ -371,7 +370,7 @@
                 : spec.mode === "login" && value !== undefined && value !== "" && !login ? "当前 cred 不是账号登录 JSON；填写用户名或口令后将覆盖原值。"
                     : spec.mode === "token" && login ? "当前 cred 是账号登录 JSON，与所选预设不匹配；编辑后将替换为令牌。" : null;
             const hint = spec.hint ?? (spec.mode === "token" ? "每个账号单独签到，凭据失效后需手动更新。" : null);
-            fill(box, bindingHead("签到凭据 cred", spec.title), picker, body, warn ? h("p", { class: "hint warn" }, warn) : null, hint ? h("p", { class: "hint" }, hint) : null, h("button", { type: "button", class: "link", onclick() { set(undefined); render(); touch(); } }, `清除 ${label}（使用默认凭据）`));
+            fill(box, bindingHead(spec.mode === "login" ? "登录凭据 cred" : "签到凭据 cred", spec.title), picker, body, warn ? h("p", { class: "hint warn" }, warn) : null, hint ? h("p", { class: "hint" }, hint) : null, h("button", { type: "button", class: "link", onclick() { set(undefined); render(); touch(); } }, `清除 ${label}（使用默认凭据）`));
         };
         render();
         return box;
@@ -379,7 +378,8 @@
     // balance_key 与 cred 一样存储字符串；只有编辑时才重写 JSON，保留原文和附加元数据。
     // NewAPI style 直接显示令牌与用户 ID；其他方式显示单个令牌，已有 JSON 字符串时仍显示用户 ID 以便保留。
     function balanceBinding(read, write, label, style, note) {
-        if (style === "none" && read() === undefined)
+        const unused = style === "none" || style === "anyrouter";
+        if (unused && read() === undefined)
             return null;
         const spec = BALANCE_SPECS[style];
         const box = h("div", { class: "binding" });
@@ -416,7 +416,7 @@
                 ? h("div", { class: "model-grid" }, secretInput(label, entry ? (typeof entry.key === "string" ? entry.key : JSON.stringify(entry.key)) : typeof value === "string" || value === undefined ? value : JSON.stringify(value), writeKey, { caption: `${label}（系统访问令牌）`, placeholder: "系统访问令牌" }), h("label", { class: "inline" }, `${label} 用户 ID`, h("input", { type: "text", inputmode: "numeric", pattern: "[0-9]*", value: entry?.user_id ?? "", placeholder: "可选，正整数", "aria-label": `${label} 用户 ID`, autocomplete: "off", spellcheck: "false",
                     oninput(e) { writeUserId(e.target.value); touch(); } })))
                 : secretInput(label, typeof value === "string" || value === undefined ? value : JSON.stringify(value), write, { placeholder: "留空使用 API key" });
-            const warn = style === "none" ? spec.hint : entry && style !== "newapi" ? "JSON 字符串中的 user_id 仅 NewAPI style 使用。" : null;
+            const warn = unused ? spec.hint : entry && style !== "newapi" ? "JSON 字符串中的 user_id 仅 NewAPI style 使用。" : null;
             fill(box, bindingHead("余额令牌 balance_key", `${spec.name} · ${spec.tag}`, style === "newapi"), body, warn ? h("p", { class: "hint warn" }, warn) : h("p", { class: "hint" }, spec.hint), note ? h("p", { class: "hint" }, note) : null, h("button", { type: "button", class: "link", onclick() { write(undefined); render(); touch(); } }, `清除 ${label}（使用默认余额凭据）`));
         };
         render();
@@ -495,8 +495,11 @@
             next[index] = value;
             write(Array.isArray(read()) || next.length !== 1 ? next : next[0]);
         };
-        const spec = credSpec(mergedCheckin(ctx)), style = balanceStyleOf(ctx);
-        const summary = h("div", { class: "binding-summary" }, h("p", { class: "hint" }, h("strong", {}, "签到："), credSummary(spec)), h("p", { class: "hint" }, h("strong", {}, "余额："), `${BALANCE_SPECS[style].name}，${BALANCE_SPECS[style].summary}`));
+        const style = balanceChoice(ctx.layer.balance ?? ctx.inherited.balance) ?? "openai";
+        const checkin = mergedCheckin(ctx);
+        const anyRouter = style === "anyrouter" || (checkin?.type === "preset" && checkin.preset === "anyrouter");
+        const spec = style === "anyrouter" ? { ...L.PRESETS.get("anyrouter").credential, title: BALANCE_SPECS.anyrouter.name } : credSpec(checkin);
+        const summary = h("div", { class: "binding-summary" }, h("p", { class: "hint" }, h("strong", {}, anyRouter ? "账号：" : "签到："), credSummary(spec)), h("p", { class: "hint" }, h("strong", {}, "余额："), `${BALANCE_SPECS[style].name}，${BALANCE_SPECS[style].summary}`));
         const render = () => {
             fill(wrap, summary, read() === undefined ? h("p", { class: "hint" }, inherited === undefined ? "尚未配置 API key。" : "正在继承 API key；添加或编辑前可复制继承配置。") : null, ...entries().map((entry, index) => {
                 const get = () => entries()[index];
@@ -531,14 +534,14 @@
                             put("key", value);
                         else
                             set("keys", poolKeys().map((item, i) => i === keyIndex ? value : item));
-                    }), credentialBinding(() => bindingValue(current(), "cred"), (value) => put("cred", value), `${keyLabel} cred`, spec), balanceBinding(() => bindingValue(current(), "balance_key"), (value) => put("balance_key", value), `${keyLabel} balance_key`, style), h("button", { type: "button", class: "link", onclick() { set("keys", poolKeys().filter((_, i) => i !== keyIndex)); renderKeys(); touch(); } }, `移除 ${keyLabel}`));
+                    }), !anyRouter && credentialBinding(() => bindingValue(current(), "cred"), (value) => put("cred", value), `${keyLabel} cred`, spec), balanceBinding(() => bindingValue(current(), "balance_key"), (value) => put("balance_key", value), `${keyLabel} balance_key`, style), h("button", { type: "button", class: "link", onclick() { set("keys", poolKeys().filter((_, i) => i !== keyIndex)); renderKeys(); touch(); } }, `移除 ${keyLabel}`));
                 }), h("button", { type: "button", class: "ghost", onclick() { set("keys", [...poolKeys(), ""]); renderKeys(); touch(); } }, `添加 ${label} 池密钥`));
                 if (pool)
                     renderKeys();
                 return h("div", { class: "model account" }, h("div", { class: "row" }, h("strong", { class: "grow" }, pool ? `${label} · 密钥池` : label), h("button", { type: "button", class: "icon", "aria-label": `移除 ${label}`, onclick() { const next = entries().filter((_, i) => i !== index); write(next.length ? next : undefined); render(); touch(); } }, "✕")), h("div", { class: "model-grid" }, metadata("id", "账号 ID（可选）"), metadata("name", "显示名称（可选）")), pool ? keys : secretInput(`${label} API key`, isObj(entry) ? entry.key : entry, (value) => { if (isObj(get()))
                     set("key", value);
                 else
-                    update(index, value); }), pool ? null : credentialBinding(() => bindingValue(get(), "cred"), (value) => set("cred", value), `${label} cred`, spec), pool ? null : balanceBinding(() => bindingValue(get(), "balance_key"), (value) => set("balance_key", value), `${label} balance_key`, style));
+                    update(index, value); }), pool && !anyRouter ? null : credentialBinding(() => bindingValue(get(), "cred"), (value) => set("cred", value), `${label} cred`, spec), pool ? null : balanceBinding(() => bindingValue(get(), "balance_key"), (value) => set("balance_key", value), `${label} balance_key`, style));
             }), h("div", { class: "model-toolbar" }, inherited !== undefined && read() === undefined ? h("button", { type: "button", class: "secondary small", onclick() { write(clone(inherited)); render(); touch(); } }, "复制继承的账号配置") : null, h("button", { type: "button", class: "ghost", onclick() { write([...entries(), ""]); render(); touch(); } }, "添加 API key 账号"), h("button", { type: "button", class: "ghost", onclick() { write([...entries(), { keys: [""] }]); render(); touch(); } }, "添加账号池")));
         };
         render();

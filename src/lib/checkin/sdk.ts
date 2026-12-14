@@ -6,6 +6,7 @@ export type { CheckinContext, CheckinResult, CheckinSession } from "./types.js";
 
 export interface PresetContext extends CheckinContext {
   readonly stateDir: string;
+  readonly http1Only?: boolean;
   fetchManualRedirect: FetchImpl;
   redact(value: string): void;
   withSession(run: PanelCheckin): Promise<CheckinResult>;

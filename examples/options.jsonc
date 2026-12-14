@@ -136,7 +136,7 @@
       // 实际传输协议由 Magpie 客户端和上游协商；启用此项不影响现有的 HTTP/SSE 传输。
       "enableWebSocket": false,
 
-      // Magpie 原生余额获取方式："openai"（默认）/ "sub2api" / "newapi" / "none"（不获取，不注册 auth.usage）。
+      // Magpie 原生余额获取方式："openai"（默认）/ "sub2api" / "newapi" / "anyrouter" / "none"（不获取，不注册 auth.usage）。
       // 兼容旧布尔配置：true = "openai"，false = "none"；支持全局、模板及供应商覆盖。
       // OpenAI style：查询 /v1/dashboard/billing/subscription 与 usage，兼容根路径 /dashboard/billing/...。
       // 余额 = hard_limit_usd - total_usage / 100；单位与范围由上游决定。
@@ -156,7 +156,7 @@
       "balance": "openai",
 
       // 可选：注册 Magpie 原生签到；省略或 false 禁用。仅在宿主触发签到时执行，不在注册或推理时执行。
-      // 内置预设的签到凭据写在对应 API key 对象的 cred 字段；每个 API key 账号单独注册签到。
+      // 内置预设的签到凭据写在对应 API key 对象的 cred 字段；供应商共用一个 auth.checkin，按当前账号独立签到。
       // 首次签到先获取 access token，轮换后令牌保存到 stateDir/checkin/（明文私有文件），不改写配置：
       // "checkin": { "type": "preset", "preset": "xingchi", "timeoutMs": 15000 },
       // 先签到，优先开盒再抽奖（包括新抽中盲盒），相邻动作间隔 400 ms，最多 20 次活动动作，共享超时。
@@ -277,6 +277,21 @@
       "maxMessages": 80,
       "enablePack": true,
       "enableSearch": false // 可选：启用后向 Magpie 注册搜索能力；实际搜索通过工具调用实现。
+    },
+
+    "anyrouter": {
+      "enabled": false,
+      "name": "AnyRouter",
+      "protocol": "anthropic",
+      "baseURL": "https://anyrouter.top/v1",
+      // 省略 models，使用 API key 请求 /v1/models。
+      "key": {
+        "key": "replace-with-model-api-key",
+        "cred": "{\"username\":\"example-user\",\"secret\":\"replace-with-login-secret\"}"
+      },
+      // 余额与签到共用账号 cred。面板要求验证时，签到返回 captcha。
+      "balance": "anyrouter",
+      "checkin": { "type": "preset", "preset": "anyrouter" }
     },
 
     "passthrough-example": {

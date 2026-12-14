@@ -123,7 +123,7 @@ test("余额样式在供应商、全局与模板中的页面校验和服务端�
                 assert.equal(errors.length === 0, expected, JSON.stringify(options));
                 assert.equal(await serverAccepts(options), expected, JSON.stringify(options));
                 if (!expected)
-                    assert.ok(errors.some((e) => e.field === "balance" && e.message === "必须是 openai、sub2api、newapi、none 或布尔值"));
+                    assert.ok(errors.some((e) => e.field === "balance" && e.message === "必须是 openai、sub2api、newapi、anyrouter、none 或布尔值"));
             }
 });
 test("签到配置在供应商、全局与模板中的页面校验和服务端一致", async () => {
@@ -173,8 +173,12 @@ test("签到配置在供应商、全局与模板中的页面校验和服务端�
         for (const [values, expected] of [[valid, true], [invalid, false]])
             for (const checkin of values) {
                 const options = place(checkin);
-                if (expected && typeof checkin === "object" && checkin && "type" in checkin && checkin.type === "preset")
-                    options.providers.main.key = { key: "k", cred: "preset-cred" };
+                if (expected && typeof checkin === "object" && checkin && "type" in checkin && checkin.type === "preset") {
+                    const anyRouter = "preset" in checkin && checkin.preset === "anyrouter";
+                    if (anyRouter)
+                        options.providers.main.baseURL = "https://anyrouter.top/v1";
+                    options.providers.main.key = { key: "k", cred: anyRouter ? JSON.stringify({ username: "alice", secret: "fixture" }) : "preset-cred" };
+                }
                 assert.equal(L.validateAll(options).length === 0, expected, JSON.stringify(options));
                 assert.equal(await serverAccepts(options), expected, JSON.stringify(options));
             }
@@ -379,7 +383,7 @@ test("余额样式 UI 支持全局、模板、供应商继承/覆盖/重置并�
     const select = () => page.byLabel("余额显示");
     assert.equal(selected(select()).value, "", "供应商使用继承项而不是写入模板值");
     assert.equal(selected(select()).textContent, "继承（Sub2API style）", "供应商继承模板值");
-    assert.deepEqual(select().children.slice(1).map((option) => option.textContent), ["OpenAI style", "Sub2API style", "NewAPI style", "不获取"]);
+    assert.deepEqual(select().children.slice(1).map((option) => option.textContent), ["OpenAI style", "Sub2API style", "NewAPI style", "AnyRouter", "不获取"]);
     select().fire("change", "newapi");
     await page.roots.save.fire("click");
     assert.equal(page.saved().providers.main.balance, "newapi");
@@ -432,7 +436,7 @@ test("无效余额配置保持可见并阻止保存", async () => {
     assert.match(selector.children.find((option) => option.selected).textContent, /unknown-style/);
     await page.roots.save.fire("click");
     assert.equal(page.saved(), undefined);
-    assert.match(page.roots.status.textContent, /openai、sub2api、newapi、none 或布尔值/);
+    assert.match(page.roots.status.textContent, /openai、sub2api、newapi、anyrouter、none 或布尔值/);
 });
 test("旧版签到凭据迁移按钮会绑定各账号凭据并自动保存", async () => {
     const page = await loadPage(wrap({ ...base, key: ["key-one", "key-two"], checkin: {
@@ -513,6 +517,40 @@ test("账号卡片的 cred 与 balance_key 随签到预设和余额方式切换�
     assert.ok(!labels().includes("账号 2 池密钥 1 balance_key"), "无值时不显示");
     await page.roots.save.fire("click");
     assert.deepEqual(page.saved().providers.main.key[0], { key: "k1", cred: JSON.stringify({ username: "alice", secret: "pw" }), balance_key: JSON.stringify({ key: "tok", user_id: "7" }) });
+});
+test("AnyRouter 余额和签到独立启用，共用池账号的登录凭据", async () => {
+    const page = await loadPage(wrap({ baseURL: "https://anyrouter.top/", key: { keys: ["a", "b"] } }));
+    page.byLabel("余额显示").fire("change", "anyrouter");
+    assert.equal(page.byLabel("账号 1 balance_key"), undefined);
+    assert.equal(page.byLabel("账号 1 池密钥 1 cred 用户名"), undefined);
+    page.byLabel("账号 1 cred 用户名").fire("input", "alice");
+    await page.roots.save.fire("click");
+    assert.equal(page.saved(), undefined);
+    assert.equal(page.byLabel("账号 1 cred 登录口令").attrs.type, "password");
+    page.byLabel("账号 1 cred 登录口令").fire("input", "fixture");
+    await page.roots.save.fire("click");
+    const saved = page.saved().providers.main;
+    assert.equal(saved.balance, "anyrouter");
+    assert.equal(saved.checkin, undefined);
+    assert.deepEqual(saved.key, { keys: ["a", "b"], cred: JSON.stringify({ username: "alice", secret: "fixture" }) });
+    page.byLabel("签到方式").fire("change", "preset");
+    page.byLabel("签到预设").fire("change", "anyrouter");
+    page.byLabel("余额显示").fire("change", "none");
+    await page.roots.save.fire("click");
+    assert.equal(page.saved().providers.main.checkin.preset, "anyrouter");
+    assert.equal(page.saved().providers.main.key.cred, saved.key.cred);
+    assert.equal(await serverAccepts(page.saved()), true);
+});
+test("AnyRouter 继承配置校验首个地址、凭据和签到预设", async () => {
+    const cred = JSON.stringify({ username: "user", secret: "fixture" });
+    const provider = { baseURL: ["https://anyrouter.top/v1", base.baseURL], key: { key: "k", cred }, templates: ["t"] };
+    for (const [change, valid] of [[{}, true], [{ baseURL: "https://anyrouter.top.example/v1" }, false],
+        [{ baseURL: "http://anyrouter.top/v1" }, false], [{ key: [provider.key, "missing"] }, true],
+        [{ key: { key: "k", cred: "not-json" } }, false], [{ checkin: { type: "preset", preset: "agentrouter-account" } }, false]]) {
+        const options = wrap({ ...provider, ...change }, { templates: { t: { balance: "anyrouter" } } });
+        assert.equal(L.validateAll(options).length === 0, valid);
+        assert.equal(await serverAccepts(options), valid);
+    }
 });
 test("签到 UI 使用每个 API key 绑定的 cred，不提供独立签到凭据字段", async () => {
     const page = await loadPage(wrap({ ...base, key: { key: "api-key", cred: "account-refresh" }, checkin: { type: "preset", preset: "xingchi" } }));
