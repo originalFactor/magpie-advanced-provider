@@ -3,7 +3,7 @@
 ## 环境要求
 
 - Node.js 22.13+ 与 npm。
-- WAF 处理使用同级仓库 `../wafer-ts`（0.2.0）。`package.json` 对外声明 `wafer-ts: ^0.2.0`，`pnpm-workspace.yaml` 通过 `overrides` 在本地与 CI 安装中链接同级源码，并允许 `esbuild` 与 `@parcel/watcher` 的构建脚本。
+- WAF 处理使用同级仓库 `../wafer-ts`（0.2.0）。`package.json` 将 `wafer-ts` 声明为 v0.2.0 的 GitHub Release 压缩包地址，`pnpm-workspace.yaml` 通过 `overrides` 在本地与 CI 安装中链接同级源码，并允许 `esbuild` 与 `@parcel/watcher` 的构建脚本。
 - Magpie 使用 Bun 宿主直接加载 `src/autocompact.provider.ts`。
 - 配置页前端是用 Vue 3 + shadcn-vue（`new-york-v4` 配方的 render 函数移植）+ Tailwind CSS v4 + vue-echarts 编写的单页应用，源码在 `src/page/editor/`，纯逻辑在 `src/page/logic.ts`。仓库不提交 `page/editor/` 构建产物：发布包在 CI 中执行 `build:page` 生成预构建产物并内置，页面服务在源哈希一致时直接使用；从仓库/GitHub 或本地源码安装没有预构建时，在首次请求时运行时构建（Magpie 的 Bun 宿主用 `Bun.build`，Node 宿主回退到 `esbuild`），`logic.js`、`checkin-cron.js`、`service-bridge.js` 由 `src/page/*.ts` 去类型；运行时构建失败则回退已有预构建。构建依赖 `@lucide/vue`、`class-variance-authority`、`clsx`、`echarts`、`esbuild`、`reka-ui`、`tailwind-merge`、`vue`、`vue-echarts` 声明在 `dependencies` 中供源码安装使用，发布打包前由 `strip:page-build-deps` 剥离；`tailwindcss` 与 `@tailwindcss/cli` 在 `devDependencies` 中，供 `build:page` 将 `src/page/editor/styles.css` 编译为已提交的 `page/style.css`。
 - 配置页编辑器打包为经典脚本 IIFE（`<script src="editor/app.js" defer>`），不使用 `type="module"`：Magpie 在沙箱 iframe（不透明源）中加载配置页，而静态资源不返回 CORS 头，模块脚本会被拦截。
@@ -37,7 +37,7 @@ npm pack
   - `--images-only`：同一供应商的生图与文本模型。
   - `--fallback-only`：多地址与密钥 fallback。
   - `--checkin-only`：供应商签到。
-- 推送代码时，[Build & Deploy](https://github.com/originalFactor/magpie-advanced-provider/actions/workflows/build-deploy.yml) 检出并构建固定提交的 `wafer-ts`，创建同级目录链接后安装 pnpm 依赖、检查类型、测试、执行 `build:page` 生成预构建产物、`strip:page-build-deps` 剥离构建依赖后打包。发布包声明 `wafer-ts: ^0.2.0`，发布插件前需先发布对应版本的 `wafer-ts`。推送与 `package.json` 版本一致的标签后发布到 npm。
+- 推送代码时，[Build & Deploy](https://github.com/originalFactor/magpie-advanced-provider/actions/workflows/build-deploy.yml) 检出并构建固定提交的 `wafer-ts`，创建同级目录链接后安装 pnpm 依赖、检查类型、测试、执行 `build:page` 生成预构建产物、`strip:page-build-deps` 剥离构建依赖后打包。发布包中的 `wafer-ts` 依赖使用 v0.2.0 的 GitHub Release 压缩包地址。推送与 `package.json` 版本一致的标签后发布到 npm。
 
 ## 配置文件
 
