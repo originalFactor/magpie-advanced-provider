@@ -1,6 +1,5 @@
 allowBuilds:
-  "@parcel/watcher": false
+  '@parcel/watcher': true
   esbuild: true
-
-minimumReleaseAgeExclude:
-  - wafer-ts@0.1.0
+overrides:
+  wafer-ts: file:../wafer-ts

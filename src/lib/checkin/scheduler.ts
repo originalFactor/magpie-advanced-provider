@@ -17,6 +17,7 @@ export interface ScheduledCheckin {
 
 const prefix = "[magpie-advanced-provider] advanced-checkin";
 const minuteMs = 60_000;
+const checkinConcurrency = 4;
 
 function prepare({ account, telegram, baseURL, matches, nextAt, onResult }: ScheduledCheckin) {
   const { config, keyId } = account;
@@ -84,7 +85,15 @@ export class CheckinScheduler {
     const due = this.jobs.filter((job) => job.matches(date));
     if (!due.length) return;
     const signal = AbortSignal.any([this.controller.signal, AbortSignal.timeout(minuteMs - now % minuteMs)]);
-    const task = Promise.all(due.map((job) => job.run(minute, signal))).then(() => {});
+    let next = 0;
+    const task = Promise.all(Array.from({ length: Math.min(checkinConcurrency, due.length) }, async () => {
+      for (;;) {
+        if (signal.aborted) return;
+        const job = due[next++];
+        if (!job) return;
+        await job.run(minute, signal);
+      }
+    })).then(() => {});
     this.active.add(task);
     try { await task; } finally { this.active.delete(task); }
   }

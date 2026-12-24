@@ -3,7 +3,10 @@ import test from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { RequestHistoryStore, REQUEST_HISTORY_BUCKET_MS, REQUEST_HISTORY_WINDOW_MS } from "../lib/request-history.ts";
+import {
+  FAILURE_BODY_LIMIT, FAILURE_HISTORY_MAX_RECORDS, FAILURE_READ_LIMIT, FAILURE_READ_MAX,
+  RequestHistoryStore, REQUEST_HISTORY_BUCKET_MS, REQUEST_HISTORY_WINDOW_MS,
+} from "../lib/request-history.ts";
 
 test("request history aggregates per account and 30-minute bucket, persists, and prunes beyond 30 days", async t => {
   const directory = await mkdtemp(join(tmpdir(), "provider-request-history-"));
@@ -45,4 +48,29 @@ test("failure history keeps only current local day and roundtrips structured det
   assert.equal(records[0].responseBody, "data: boom");
   assert.deepEqual(records[0].responseHeaders, { "content-type": "text/event-stream" });
   await store.close();
+});
+
+test("failure history prunes volume, truncates fields and bounds reads", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "provider-failure-limits-"));
+  const file = join(directory, "request-history", "requests.sqlite");
+  const store = new RequestHistoryStore(file);
+  t.after(async () => { await store.close(); await rm(directory, { recursive: true, force: true }); });
+  const now = Date.now(), huge = "x".repeat(200 * 1024);
+  for (let index = 0; index < FAILURE_HISTORY_MAX_RECORDS + 5; index++) {
+    const large = index === FAILURE_HISTORY_MAX_RECORDS + 4;
+    await store.recordFailure("provider-a", "key-1", {
+      eventId: `e-${index}`, at: now, method: "POST", url: "https://test/v1/responses", status: 502,
+      contentType: "text/plain", error: "http_error", errorMessage: "failed",
+      requestHeaders: { authorization: "[REDACTED]" }, requestBody: large ? huge : "small",
+      responseHeaders: null, responseBody: large ? huge : "small",
+    });
+  }
+  const bounded = await store.readFailures(now, FAILURE_READ_MAX * 10);
+  assert.equal(bounded.length, FAILURE_HISTORY_MAX_RECORDS);
+  assert.equal(bounded[0].eventId, `e-${FAILURE_HISTORY_MAX_RECORDS + 4}`);
+  assert.equal(bounded.at(-1).eventId, "e-5");
+  assert.equal(bounded[0].requestBody?.length, FAILURE_BODY_LIMIT);
+  assert.equal(bounded[0].responseBody?.length, FAILURE_BODY_LIMIT);
+  assert.equal((await store.readFailures(now)).length, FAILURE_READ_LIMIT);
+  assert.equal((await store.readFailures(now, 0)).length, 1);
 });

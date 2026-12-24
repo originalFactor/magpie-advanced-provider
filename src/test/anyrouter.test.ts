@@ -26,7 +26,11 @@ function panel(t: TestContext, respond: (path: string, init: PanelRequest) => un
       ? { ...init, method: input.method, headers: input.headers, body: input.body ? await input.text() : undefined }
       : init;
     calls.push({ url, ...request });
-    if (url.pathname === "/") return new Response(home(), { headers: { "content-type": "text/html" } });
+    if (url.pathname === "/") {
+      const headers = new Headers(request?.headers);
+      const page = headers.get("cookie")?.includes("acw_sc__v2=") ? "<html><body>home</body></html>" : home();
+      return new Response(page, { headers: { "content-type": "text/html" } });
+    }
     const reply = await respond(url.pathname, request);
     return reply instanceof Response ? reply : Response.json(reply);
   });
@@ -62,7 +66,7 @@ test("AnyRouter registers and selects balance and check-in credentials independe
 });
 
 test("AnyRouter pairs each system token with a fresh cookie and only reads user/self", async (t) => {
-  const pages = [challenge, `arg1: "0123456789abcdef0123456789ABCDEF01234567"`];
+  const pages = [challenge, `<script>var arg1 = "0123456789abcdef0123456789ABCDEF01234567"; acw_sc__v2();</script>`];
   const calls = panel(t, (_, { headers }) => ok({ quota: headers.get("authorization") === "system-a" ? "625000" : -250000 }), () => pages.shift());
   const config = options({ checkin: false, headers: { cookie: "stale", "new-api-user": "99", "x-api-key": "model-key" },
     key: [provider.key, { keys: ["b", "c"], balance_key: "system-b" }] });
@@ -72,7 +76,7 @@ test("AnyRouter pairs each system token with a fresh cookie and only reads user/
   const usages = await Promise.all([auth.usage(), auth.usage(async () => ({ key: "advanced-provider:anyrouter:key-2" }))]);
   assert.deepEqual(usages.map(({ windows }) => windows), [1.25, -0.5].map((balance) => [{ name: "余额", balance, aside: true }]));
   assert.deepEqual(usages.map(({ results }) => results?.[0]?.balance), [1.25, -0.5]);
-  assert.deepEqual(calls.map(({ url }) => url.pathname), ["/", "/", "/api/user/self", "/api/user/self"]);
+  assert.deepEqual(calls.map(({ url }) => url.pathname).sort(), ["/", "/", "/", "/", "/api/user/self", "/api/user/self"]);
   for (const { url, headers, method, redirect, body } of calls) {
     assert.equal(url.origin, "https://anyrouter.top");
     assert.equal(redirect, "error");
@@ -80,9 +84,20 @@ test("AnyRouter pairs each system token with a fresh cookie and only reads user/
     assert.equal(body, undefined);
     assert.equal(headers.get("x-api-key"), null);
   }
-  assert.deepEqual(calls.map(({ headers }) => [headers.get("authorization"), headers.get("new-api-user"), headers.get("cookie")]), [
-    [null, null, null], [null, null, null], ["system-a", "42", cookie], ["system-b", null, "acw_sc__v2=d2c7186598ab1a508a4f6064e4fa746323ab17c6"],
+  const balances = calls.filter(({ url }) => url.pathname === "/api/user/self");
+  assert.deepEqual(balances.map(({ headers }) => [headers.get("authorization"), headers.get("new-api-user"), headers.get("cookie")]), [
+    ["system-a", "42", cookie],
+    ["system-b", null, "acw_sc__v2=d2c7186598ab1a508a4f6064e4fa746323ab17c6"],
   ]);
+  const homeReplays = calls.filter(({ url, headers }) => url.pathname === "/" && headers.get("cookie"));
+  assert.equal(homeReplays.length, 2);
+  assert.ok(homeReplays.some(({ headers }) => headers.get("cookie") === cookie));
+  assert.ok(homeReplays.some(({ headers }) => headers.get("cookie") === "acw_sc__v2=d2c7186598ab1a508a4f6064e4fa746323ab17c6"));
+  for (const { headers } of calls.filter(({ url }) => url.pathname === "/")) {
+    assert.equal(headers.get("authorization"), null);
+    assert.equal(headers.get("x-api-key"), null);
+    assert.equal(headers.get("new-api-user"), null);
+  }
 });
 
 test("AnyRouter rejects a wallet for a different user", async (t) => {
@@ -102,15 +117,15 @@ test("AnyRouter checks today before claiming once and converts the actual award"
   assert.equal(a.outcome, "claimed");
   assert.equal(a.credit, 1.25);
   assert.deepEqual(calls.map(({ method, url }) => [method, url.pathname]), [
-    ["GET", "/"], ["GET", "/api/status"], ["POST", "/api/user/login"], ["GET", "/api/user/checkin"],
+    ["GET", "/"], ["GET", "/"], ["GET", "/api/status"], ["POST", "/api/user/login"], ["GET", "/api/user/checkin"],
     ["POST", "/api/user/checkin"], ["POST", "/api/user/auth/logout"],
   ]);
-  assert.deepEqual(JSON.parse(calls[2].body), { username: "alice", password: "fixture-\"secret" });
+  assert.deepEqual(JSON.parse(calls[3].body), { username: "alice", password: "fixture-\"secret" });
   for (const [i, r] of calls.entries()) {
     assert.equal(r.redirect, "error");
     assert.equal(r.url.origin, "https://anyrouter.top");
     assert.equal(r.headers.get("cookie"), i === 0 ? null : cookie);
-    assert.equal(r.headers.get("authorization"), i < 3 ? null : "Bearer panel-42");
+    assert.equal(r.headers.get("authorization"), i < 4 ? null : "Bearer panel-42");
   }
 });
 
@@ -171,7 +186,7 @@ test("AnyRouter never falls back to login or model billing on additional verific
   assert.match(unavailable.error, /JSON 解析失败/);
   assert.equal(unavailable.results?.[0].error?.responseContent, "private");
   assert.doesNotMatch(JSON.stringify(unavailable), /fixture|system-a|model-key/);
-  assert.deepEqual(calls.map(({ url }) => url.pathname), ["/", "/api/status", "/", "/api/user/self"]);
+  assert.deepEqual(calls.map(({ url }) => url.pathname), ["/", "/", "/api/status", "/", "/", "/api/user/self"]);
 });
 
 test("AnyRouter pools only query distinct explicit system credentials", async (t) => {
@@ -193,6 +208,6 @@ test("AnyRouter cancels pending HTTP requests at the configured deadline", async
   const result = await hooks.checkin("anyrouter", "key-1");
   assert.equal(result.outcome, "failed");
   assert.match(result.message, /超时/);
-  assert.equal(calls.length, 2);
+  assert.equal(calls.map(({ url }) => url.pathname).join(","), "/,/,/api/status");
   assert.ok(calls.every(({ signal }) => signal.aborted));
 });

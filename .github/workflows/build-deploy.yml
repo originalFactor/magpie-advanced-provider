@@ -53,11 +53,24 @@ jobs:
         with:
           ref: ${{ matrix.commit }}
           persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: originalFactor/wafer-ts
+          ref: 50715ea2ebd6c5a2519e3b9a87751c96be7bb03a
+          path: wafer-ts
+          persist-credentials: false
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v6
         with:
           node-version: 24
           cache: pnpm
+      - name: Build wafer-ts
+        working-directory: wafer-ts
+        run: |
+          npm ci
+          npm run build
+      - name: Link sibling wafer-ts
+        run: ln -sfn "$GITHUB_WORKSPACE/wafer-ts" "$GITHUB_WORKSPACE/../wafer-ts"
       - name: Check release version
         if: github.ref_type == 'tag'
         id: release

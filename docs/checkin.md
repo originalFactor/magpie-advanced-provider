@@ -67,13 +67,13 @@ flowchart LR
 }
 ```
 
-- 签到请求头可在 `checkin.headers` 中单独设置，覆盖全局、模板与供应商合并后的固定 `headers`；不要填写认证信息或 Cookie。配置页对应字段为“签到请求头”，点击“生成 UA”会从真实 Windows 桌面 Chrome UA 数据集随机生成并写入 `User-Agent`。
+- 签到请求头可在 `checkin.headers` 中单独设置，覆盖全局、模板与供应商合并后的固定 `headers`；不要填写认证信息或 Cookie。配置页对应字段为“签到请求头”，点击“生成 UA”会从内置 Windows 桌面 Chrome 版本列表随机生成并写入 `User-Agent`。
 - 网页 refresh token 预设首次签到时换取 access token，轮换后的令牌保存在 `stateDir/checkin/`，不回写配置。该目录含明文令牌，请限制访问权限。
 - NewAPI通用要求首个 Base URL 使用 HTTPS，`cred` 直接填写 `access_token`（可带 `Bearer ` 前缀），使用 `/api/user/checkin` 查询状态和签到。自动续期时填写 JSON 字符串 `{"access_token":"…","new_api_refresh":"…"}`，`new_api_refresh` 为可选 Cookie 值，仅在收到 401 后调用 `/api/user/auth/refresh`；轮换后的令牌保存在私有签到状态。
 - refresh token 失效后，重新登录站点并更新对应账号的 `cred`。
 - Zenshi 每次最多开启 20 次免费宝箱，不购买额外机会。
 - Jarvis 登录接口受 Turnstile 保护，只使用网页 refresh token 换取 access token 并保存轮换令牌。
-- AgentRouter 与 AnyRouter 使用账号口令登录；AnyRouter 固定 `anyrouter.top`。AgentRouter 的阿里云 WAF 挑战由纯 JavaScript 自动处理，无需浏览器。口令明文保存在配置中，请勿提交到版本库。
+- AgentRouter 与 AnyRouter 使用账号口令登录；AnyRouter 固定 `anyrouter.top`。AgentRouter 的阿里云 WAF 挑战由 `wafer-ts` 的本地 `happy-dom` 求解器自动处理，无需浏览器。口令明文保存在配置中，请勿提交到版本库。
 - OpenMinds、12ZX 与 Jarvis 对首个 Base URL 有域名要求，例如 Jarvis 须为 `https://jarvisai.to`，12ZX 须为 `https://www.12zx.net` 或 `https://api.12zx.net`。
 
 ### Keyruo 兑换
@@ -154,7 +154,7 @@ Keyruo、iOSAI 和自定义签到可使用个人 Telegram 账号。所有账号�
 - 模块需默认导出异步函数；不支持相对路径导入，可使用 `node:` 内置模块。
 - `timeoutMs` 默认 `30000`，最小 `100`，不支持 `0`。
 - 超时取消异步等待、`ctx.fetch` 和 Telegram 操作，无法中断同步死循环。
-- `ctx.fetch` 不跟随重定向，普通网络错误不自动重试；wafer-ts 或阿里云 WAF 求解成功后最多重放一次原请求。使用全局 `fetch` 时请传入 `ctx.signal`。
+- `ctx.fetch` 不跟随重定向，普通网络错误不自动重试；检测到 ACW、阿里云 WAF、Baxia 或 Cloudflare 挑战时自动求解并重放原请求（默认最多 3 轮）。使用全局 `fetch` 时请传入 `ctx.signal`。
 - `ctx.fetch` 默认附带全局、模板与供应商合并后的固定 `headers`，再叠加 `checkin.headers`（均不包含认证与 Cookie）；请求自身的 `headers` 优先。需要认证时显式传入 `headers: ctx.headers`。
 
 `ctx` 字段：
@@ -199,12 +199,12 @@ return reply.text === "今日签到成功" ? { outcome: "claimed" } : { outcome:
 
 ### 签到与余额请求
 
-签到的 `ctx.fetch` 与余额获取请求使用 [wafer-ts](https://github.com/originalFactor/wafer-ts)。HTTP 传输沿用宿主 `fetch`，保留 `http1Only`、`rejectUnauthorized`、禁止重定向与请求超时设置；推理、模型发现、余额和签到请求都会自动识别并处理阿里云 WAF 挑战。签到的 `ctx.fetch` 默认附带全局、模板与供应商合并后的固定 `headers`，再叠加 `checkin.headers`（均不包含认证与 Cookie），请求自身的 `headers` 优先。配置页“签到请求头”可单独编辑这些请求头，并通过“生成 UA”按钮生成随机 Windows 桌面 Chrome UA。
+签到的 `ctx.fetch` 与余额获取请求使用 [wafer-ts](https://github.com/originalFactor/wafer-ts)。HTTP 传输沿用宿主 `fetch`，保留 `http1Only`、`rejectUnauthorized`、禁止重定向与请求超时设置；推理、模型发现、余额和签到请求都会自动识别并处理 ACW、阿里云 WAF、Baxia 与 Cloudflare 挑战。签到的 `ctx.fetch` 默认附带全局、模板与供应商合并后的固定 `headers`，再叠加 `checkin.headers`（均不包含认证与 Cookie），请求自身的 `headers` 优先。配置页“签到请求头”可单独编辑这些请求头，并通过“生成 UA”按钮生成随机 Windows 桌面 Chrome UA。
 
 - 每次签到使用独立 Cookie 会话，同次执行的请求可以复用站点 Cookie；账号之间和不同执行之间相互隔离。
 - 余额请求使用单次请求 Cookie 会话，密钥池共享 60 秒总时限，最多同时查询 4 个 key。
-- 普通失败不自动重试；wafer-ts 与阿里云 WAF 求解器处理挑战，成功后最多重放一次原请求。
-- 阿里云 WAF 滑块验证码由纯 JavaScript 求解器在本地 DOM 仿真环境中处理，无需浏览器；完成后缓存同源 WAF Cookie。求解请求通过 `user-agents` 真实 UA 数据集随机选择 Windows 桌面 Chrome UA，读取服务启动环境中的 `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`，并按 `NO_PROXY` 跳过直连地址。
+- 普通失败不自动重试；检测到 WAF 挑战后自动求解并重放原请求。
+- 阿里云 WAF 滑块验证码由纯 JavaScript 求解器在本地 `happy-dom` 仿真环境中处理，无需浏览器；完成后缓存同源 WAF Cookie。求解请求使用内置的 Windows 桌面 Chrome UA 随机列表，读取服务启动环境中的 `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`，并按 `NO_PROXY` 跳过直连地址。
 - Cloudflare 浏览器求解需要在插件运行目录安装可选依赖 `patchright`，再执行 `npx patchright install chromium` 安装浏览器。签到总超时应覆盖浏览器启动和请求耗时。
 - 自定义签到代码通过 `ctx.fetch` 发起请求；独立 Turnstile token 求解不属于此接口。
 

@@ -20,13 +20,24 @@ interface CatalogModel {
 
 type Catalog = Record<string, Record<string, CatalogModel>>;
 
+const MAX_CACHE_ENTRIES = 4;
+
 // Share the public catalog across provider slots, including concurrent startup.
 // Failed lookups are briefly cached so an offline catalog cannot stall every slot.
 export function createCatalogLoader(fetcher: FetchImpl = (...args) => fetch(...args)) {
   const cache = new Map<number, { expires: number; pending?: Promise<Catalog> }>();
   return (ttlMs = 86400000) => {
+    const now = Date.now();
     let entry = cache.get(ttlMs);
-    if (!entry || Date.now() >= entry.expires) {
+    if (!entry || now >= entry.expires) {
+      if (cache.size >= MAX_CACHE_ENTRIES) {
+        for (const [key, value] of cache) if (now >= value.expires) cache.delete(key);
+        while (cache.size >= MAX_CACHE_ENTRIES) {
+          const oldest = cache.keys().next().value;
+          if (oldest === undefined) break;
+          cache.delete(oldest);
+        }
+      }
       entry = { expires: Infinity };
       entry.pending = (async (): Promise<Catalog> => {
         try {
@@ -41,6 +52,9 @@ export function createCatalogLoader(fetcher: FetchImpl = (...args) => fetch(...a
           return {};
         }
       })();
+      cache.set(ttlMs, entry);
+    } else {
+      cache.delete(ttlMs);
       cache.set(ttlMs, entry);
     }
     return entry.pending!;

@@ -60,7 +60,7 @@ export async function pageFetch(path: string, body: unknown, options: { keepaliv
   return send();
 }
 
-/** 由配置页服务从真实 UA 数据集生成 Windows 桌面 Chrome UA。 */
+/** 由配置页服务从内置 Windows 桌面 Chrome 版本列表生成 UA。 */
 export async function generateWafUserAgent(): Promise<string> {
   let response: Response;
   let reply: unknown;

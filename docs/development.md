@@ -3,6 +3,7 @@
 ## 环境要求
 
 - Node.js 22.13+ 与 npm。
+- WAF 处理使用同级仓库 `../wafer-ts`（0.2.0）。`package.json` 对外声明 `wafer-ts: ^0.2.0`，`pnpm-workspace.yaml` 通过 `overrides` 在本地与 CI 安装中链接同级源码，并允许 `esbuild` 与 `@parcel/watcher` 的构建脚本。
 - Magpie 使用 Bun 宿主直接加载 `src/autocompact.provider.ts`。
 - 配置页前端是用 Vue 3 + shadcn-vue（`new-york-v4` 配方的 render 函数移植）+ Tailwind CSS v4 + vue-echarts 编写的单页应用，源码在 `src/page/editor/`，纯逻辑在 `src/page/logic.ts`。仓库不提交 `page/editor/` 构建产物：发布包在 CI 中执行 `build:page` 生成预构建产物并内置，页面服务在源哈希一致时直接使用；从仓库/GitHub 或本地源码安装没有预构建时，在首次请求时运行时构建（Magpie 的 Bun 宿主用 `Bun.build`，Node 宿主回退到 `esbuild`），`logic.js`、`checkin-cron.js`、`service-bridge.js` 由 `src/page/*.ts` 去类型；运行时构建失败则回退已有预构建。构建依赖 `@lucide/vue`、`class-variance-authority`、`clsx`、`echarts`、`esbuild`、`reka-ui`、`tailwind-merge`、`vue`、`vue-echarts` 声明在 `dependencies` 中供源码安装使用，发布打包前由 `strip:page-build-deps` 剥离；`tailwindcss` 与 `@tailwindcss/cli` 在 `devDependencies` 中，供 `build:page` 将 `src/page/editor/styles.css` 编译为已提交的 `page/style.css`。
 - 配置页编辑器打包为经典脚本 IIFE（`<script src="editor/app.js" defer>`），不使用 `type="module"`：Magpie 在沙箱 iframe（不透明源）中加载配置页，而静态资源不返回 CORS 头，模块脚本会被拦截。
@@ -36,7 +37,7 @@ npm pack
   - `--images-only`：同一供应商的生图与文本模型。
   - `--fallback-only`：多地址与密钥 fallback。
   - `--checkin-only`：供应商签到。
-- 推送代码时，[Build & Deploy](https://github.com/originalFactor/magpie-advanced-provider/actions/workflows/build-deploy.yml) 安装 pnpm 依赖、检查类型、测试、执行 `build:page` 生成预构建产物、`strip:page-build-deps` 剥离构建依赖后打包。推送与 `package.json` 版本一致的标签后发布到 npm。
+- 推送代码时，[Build & Deploy](https://github.com/originalFactor/magpie-advanced-provider/actions/workflows/build-deploy.yml) 检出并构建固定提交的 `wafer-ts`，创建同级目录链接后安装 pnpm 依赖、检查类型、测试、执行 `build:page` 生成预构建产物、`strip:page-build-deps` 剥离构建依赖后打包。发布包声明 `wafer-ts: ^0.2.0`，发布插件前需先发布对应版本的 `wafer-ts`。推送与 `package.json` 版本一致的标签后发布到 npm。
 
 ## 配置文件
 
@@ -108,7 +109,7 @@ npm run service -- --stop           # 停止当前用户服务
   - 重试与回退：在任何响应事件之前到达的 `error` 事件按其 `status`（缺省时按 `error.code`/`type`）映射为 HTTP 状态，与 HTTP 错误一样参与 `retry` 的原地重试和 key 池切换；握手失败（超时 30 秒、非 101、代理或 TLS 错误）时同一次尝试改走 HTTP，并记录 `WEBSOCKET_UNAVAILABLE` 失败，该连接组随后 60 秒内直接走 HTTP。复用的连接在首个事件前断开时自动换新连接重发一次。
   - 握手遵循 `rejectUnauthorized`，并像 HTTP 请求一样读取 `HTTPS_PROXY`/`HTTP_PROXY`/`NO_PROXY`（仅支持 HTTP CONNECT 代理）。`stream: false` 请求读到终止事件后返回其中的 response JSON。
   - 宿主侧下游 WebSocket 经 `auth.loader.webSocket` 暴露，服务端在 `/internal/providers/<id>/accounts/<keyId>/v1/responses` 接受升级。
-- 推理、模型发现、余额和签到请求都会自动识别阿里云 WAF 挑战。验证码由纯 JavaScript 求解器在本地 DOM 仿真环境中处理，无需浏览器；完成后缓存同源 WAF Cookie 并重放原请求。求解请求通过 `user-agents` 真实 UA 数据集随机选择 Windows 桌面 Chrome UA，读取服务启动环境中的 `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`，并按 `NO_PROXY` 跳过直连地址。
+- 推理、模型发现、余额和签到请求通过 `wafer-ts` 的 `withWaf` 自动处理 ACW、阿里云 WAF、Baxia 与 Cloudflare 挑战。阿里云 WAF 验证码由纯 JavaScript 求解器在本地 `happy-dom` 仿真环境中处理，无需浏览器；完成后缓存同源 WAF Cookie 并重放原请求。求解请求使用内置的 Windows 桌面 Chrome UA 随机列表，读取服务启动环境中的 `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`，并按 `NO_PROXY` 跳过直连地址。Cloudflare 求解需要可选依赖 `patchright` 与 Chromium。
 - `retry` 字段：`maxRetries`、`pool.sameKeyRetries`、`pool.switchKeyRetries`、`initialDelayMs`（默认 `500`）、`maxDelayMs`（默认 `30000`）。
 - `headers` 随推理、同供应商摘要、原生压缩、alpha 搜索、模型发现（`GET /models`）、余额查询和签到请求发送；`global` < 模板 < 供应商按名称逐项覆盖，认证仍由 `key` 提供。`checkin.headers` 仅作用于签到请求，并覆盖合并后的固定 `headers`；配置页“生成 UA”按钮调用配置页服务 `POST /api/checkin/user-agent`，复用同一 Windows 桌面 Chrome UA 生成函数。
 
@@ -198,6 +199,7 @@ npm run service -- --stop           # 停止当前用户服务
 - 上游返回 2xx 后，接管路由先读取并缓冲上游 SSE，只有收到终态才提交会话并一次性返回公开流/响应；首次成功前不向客户端发送半截响应。流在终态前报错时，把已经收集的 assistant 文本、推理和工具调用追加到下一轮输入；单账号 `retry.maxRetries`、账号池 `retry.pool.sameKeyRetries` 控制同一 key 的原地重试次数，`retry.pool.switchKeyRetries` 省略时尝试全部 key，设为 `0` 只使用当前 key，预算耗尽后按顺序切换下一个候选。
 - 无法恢复时返回最后一次失败详情：优先上游 `error.message`，没有时返回 HTTP 状态码（`Upstream returned HTTP <status>`）或连接错误类型/码，消息在返回前脱敏。
 - 接管模式的候选网络错误、非 2xx、mid-response 错误、每次重试和最终失败都会写入失败记录，`providerId` 为 `advanced-provider`，`accountId` 为 `底层供应商/账号:keyHash`；请求头、响应体和错误消息按凭据脱敏，取消的请求不记录。
+- 失败记录最多保留最近 500 条且合计不超过 32 MiB；请求头与响应头各截断到 32 KiB，请求体与响应体各截断到 64 KiB；页面默认读取最近 100 条，最多读取 500 条。SQLite 页缓存限制为 4 MiB，其余数据库页通过操作系统 mmap 按需映射。
 - 每个候选使用目标供应商自己的超时、重试和地址 fallback。失败尝试可能已在上游产生副作用，切换可能导致重复执行或计费。
 - 公开模型、元数据覆盖、候选或注册形状变化会同步当前 Magpie；纯调度顺序调整在保存后即时生效。
 
@@ -205,6 +207,7 @@ npm run service -- --stop           # 停止当前用户服务
 
 - 压缩或摘要期间，流式请求会发送保活：上游有进度时立即发送，静默时每 15 秒一次。
 - 连续的空文本消息会在计数和转发前移除。
+- 非流式响应与单个 SSE 事件上限为 16 MiB；WebSocket 单帧上限为 8 MiB，单条消息上限为 16 MiB。
 - 压缩顺序：Responses 原生压缩 → Summary → Pack；非 Responses 协议只尝试后两者。
 - 所有压缩方式都失败且尚未开流时，返回 HTTP 422 和 `compaction_failed`；已开流时通过 SSE 错误帧报告。
 - 正常推理响应不做完整性校验，上游错误和不完整响应继续透传。只有足以恢复会话的响应才写入会话状态。
@@ -213,7 +216,7 @@ npm run service -- --stop           # 停止当前用户服务
 
 ## 签到实现
 
-签到配置、自定义代码、Telegram 账号与 HTTP 请求处理见[自定义签到](checkin.md)。签到与余额请求通过 `wafer-ts` 使用宿主 `fetch` 处理 Cloudflare 等挑战并隔离 Cookie 会话；推理、模型发现、余额和签到请求都会自动处理阿里云 WAF 挑战。Cloudflare 浏览器求解需要可选依赖 `patchright` 和 Chromium。
+签到配置、自定义代码、Telegram 账号与 HTTP 请求处理见[自定义签到](checkin.md)。签到与余额请求通过 `wafer-ts` 使用宿主 `fetch` 检测并求解 WAF 挑战，会话间 Cookie 相互隔离；推理、模型发现、余额和签到请求都会自动处理 ACW、阿里云 WAF、Baxia 与 Cloudflare 挑战。Cloudflare 浏览器求解需要可选依赖 `patchright` 和 Chromium。
 
 ### 签到预设安装
 

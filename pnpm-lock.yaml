@@ -181,6 +181,9 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+overrides:
+  wafer-ts: file:../wafer-ts
+
 importers:
 
   .:
@@ -215,9 +218,6 @@ importers:
       teleproto:
         specifier: 1.237.0
         version: 1.237.0
-      user-agents:
-        specifier: ^2.1.281
-        version: 2.1.281
       vue:
         specifier: ^3.5.48
         version: 3.5.48(typescript@5.9.3)
@@ -225,8 +225,8 @@ importers:
         specifier: ^8.4.0
         version: 8.4.0(echarts@6.1.0)(vue@3.5.48(typescript@5.9.3))
       wafer-ts:
-        specifier: ^0.1.0
-        version: 0.1.0
+        specifier: file:../wafer-ts
+        version: file:../wafer-ts(happy-dom@21.0.4)
     devDependencies:
       '@tailwindcss/cli':
         specifier: ^4.3.5
@@ -1084,10 +1084,6 @@ packages:
   undici-types@6.21.0:
     resolution: {integrity: sha512-iwDZqg0QAGrg9Rav5H4n0M64c3mkR59cJ6wQp+7C4nI0gsmExaedaYLNO44eT4AtBBwjbTiGPMlt2Md0T9H9JQ==}
 
-  user-agents@2.1.281:
-    resolution: {integrity: sha512-cCQ+gH15Lj4eiYvIz+vvCFo4baejQoCgbMYw6BdYyqwbUC5bZMm7O09GZHm82b+4KmGxJIPQq4jbzsCHLONQhA==}
-    engines: {node: '>=18'}
-
   vue-echarts@8.4.0:
     resolution: {integrity: sha512-vAbgRVHDGYV7SB6lT06+NkjHa2c9cJyS6KqY17Sr8IdDC7RMg5r6p/iCULyfxGmuF4Tmwbqd9jee5L5/vX16pg==}
     peerDependencies:
@@ -1102,14 +1098,17 @@ packages:
       typescript:
         optional: true
 
-  wafer-ts@0.1.0:
-    resolution: {integrity: sha512-gRCGFrSKBDFukI1g2suZFfcC4phtHfmVxDybkUByeWGwvZAbbd8b2kaJHoRjTYY7vbFsYitkBdROlPe6LsyuHg==}
+  wafer-ts@file:../wafer-ts:
+    resolution: {directory: ../wafer-ts, type: directory}
     engines: {node: '>=18'}
     peerDependencies:
+      happy-dom: '>=15'
       impit: '>=0.13.0 <1'
       node-wreq: '>=3.0.0 <5'
       patchright: '>=1.59.1 <2'
     peerDependenciesMeta:
+      happy-dom:
+        optional: true
       impit:
         optional: true
       node-wreq:
@@ -1855,8 +1854,6 @@ snapshots:
 
   undici-types@6.21.0: {}
 
-  user-agents@2.1.281: {}
-
   vue-echarts@8.4.0(echarts@6.1.0)(vue@3.5.48(typescript@5.9.3)):
     dependencies:
       echarts: 6.1.0
@@ -1872,7 +1869,9 @@ snapshots:
     optionalDependencies:
       typescript: 5.9.3
 
-  wafer-ts@0.1.0: {}
+  wafer-ts@file:../wafer-ts(happy-dom@21.0.4):
+    optionalDependencies:
+      happy-dom: 21.0.4
 
   whatwg-mimetype@3.0.0: {}
 

@@ -63,54 +63,140 @@ export interface DecodedFrame {
   code?: number;
 }
 
+const MAX_FRAME_BYTES = 8 * 1024 * 1024;
+const MAX_MESSAGE_BYTES = 16 * 1024 * 1024;
+
+interface BufferedChunk {
+  data: Buffer;
+  offset: number;
+}
+
 // Incremental frame decoder. Unconsumed bytes and an unfinished fragmented
 // message survive across `push` calls, so frames and fragments may span any
 // number of TCP chunks. Text/binary messages are returned once complete;
-// control frames (close/ping/pong) are returned immediately.
+// control frames (close/ping/pong) are returned immediately. Incoming chunks
+// are kept as a queue instead of concatenating the remaining buffer on every
+// chunk, so a large frame does not cause quadratic copying.
 export function createFrameDecoder() {
-  let rest: Buffer = Buffer.alloc(0);
+  const chunks: BufferedChunk[] = [];
+  let buffered = 0;
   let fragmentOpcode: number | undefined;
   let fragments: Buffer[] = [];
+  let fragmentBytes = 0;
+
+  const append = (chunk: Uint8Array) => {
+    if (!chunk.byteLength) return;
+    const data = Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+    chunks.push({ data, offset: 0 });
+    buffered += data.byteLength;
+  };
+  const ensure = (length: number) => {
+    if (buffered < length) throw new Error("WebSocket frame is incomplete");
+  };
+  const byteAt = (index: number): number => {
+    let remaining = index;
+    for (const entry of chunks) {
+      const available = entry.data.byteLength - entry.offset;
+      if (remaining < available) return entry.data[entry.offset + remaining]!;
+      remaining -= available;
+    }
+    throw new Error("WebSocket frame is incomplete");
+  };
+  const read = (length: number, copy = false): Buffer => {
+    ensure(length);
+    if (length === 0) return Buffer.alloc(0);
+    const first = chunks[0]!;
+    const available = first.data.byteLength - first.offset;
+    if (available >= length) {
+      const slice = first.data.subarray(first.offset, first.offset + length);
+      const result = copy ? Buffer.from(slice) : slice;
+      first.offset += length;
+      buffered -= length;
+      if (first.offset === first.data.byteLength) chunks.shift();
+      return result;
+    }
+    const result = Buffer.allocUnsafe(length);
+    let written = 0;
+    while (written < length) {
+      const entry = chunks[0]!;
+      const take = Math.min(length - written, entry.data.byteLength - entry.offset);
+      entry.data.copy(result, written, entry.offset, entry.offset + take);
+      written += take;
+      entry.offset += take;
+      buffered -= take;
+      if (entry.offset === entry.data.byteLength) chunks.shift();
+    }
+    return result;
+  };
+  const readHeader = (): { fin: boolean; opcode: number; masked: boolean; length: number; headerLength: number } | null => {
+    if (buffered < 2) return null;
+    const first = byteAt(0), second = byteAt(1);
+    const fin = (first & 0x80) !== 0;
+    const opcode = first & 0x0f;
+    const masked = (second & 0x80) !== 0;
+    let length = second & 0x7f;
+    let headerLength = 2;
+    if (length === 126) {
+      if (buffered < 4) return null;
+      length = (byteAt(2) << 8) | byteAt(3);
+      headerLength = 4;
+    } else if (length === 127) {
+      if (buffered < 10) return null;
+      const high = ((byteAt(2) << 24) | (byteAt(3) << 16) | (byteAt(4) << 8) | byteAt(5)) >>> 0;
+      const low = ((byteAt(6) << 24) | (byteAt(7) << 16) | (byteAt(8) << 8) | byteAt(9)) >>> 0;
+      length = high * 2 ** 32 + low;
+      headerLength = 10;
+    }
+    if (!Number.isSafeInteger(length) || length < 0 || length > MAX_FRAME_BYTES) {
+      throw new Error("WebSocket frame exceeds the size limit");
+    }
+    if (opcode >= 0x8) {
+      if (!fin || length > 125) throw new Error("Invalid WebSocket control frame");
+    } else if (opcode === 0x0) {
+      if (fragmentOpcode === undefined) throw new Error("Unexpected WebSocket continuation frame");
+    } else if (opcode === 0x1 || opcode === 0x2) {
+      if (fragmentOpcode !== undefined) throw new Error("New WebSocket message started during fragmentation");
+    } else {
+      throw new Error("Unsupported WebSocket opcode");
+    }
+    return { fin, opcode, masked, length, headerLength };
+  };
+
   return {
     push(chunk: Uint8Array): DecodedFrame[] {
-      const view = rest.length ? Buffer.concat([rest, chunk]) : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+      append(chunk);
       const frames: DecodedFrame[] = [];
-      let offset = 0;
-      while (view.length - offset >= 2) {
-        const first = view[offset], second = view[offset + 1];
-        const fin = (first & 0x80) !== 0, opcode = first & 0x0f, masked = (second & 0x80) !== 0;
-        let length = second & 0x7f, cursor = offset + 2;
-        if (length === 126) {
-          if (view.length - cursor < 2) break;
-          length = view.readUInt16BE(cursor); cursor += 2;
-        } else if (length === 127) {
-          if (view.length - cursor < 8) break;
-          length = view.readUInt32BE(cursor) * 2 ** 32 + view.readUInt32BE(cursor + 4); cursor += 8;
-        }
-        const maskOffset = cursor;
-        if (masked) cursor += 4;
-        if (view.length - cursor < length) break;
-        const payload = Buffer.from(view.subarray(cursor, cursor + length));
-        if (masked) for (let i = 0; i < payload.length; i++) payload[i] ^= view[maskOffset + (i % 4)];
-        offset = cursor + length;
+      for (;;) {
+        const header = readHeader();
+        if (!header) break;
+        const maskBytes = header.masked ? 4 : 0;
+        if (buffered < header.headerLength + maskBytes + header.length) break;
+        read(header.headerLength);
+        const mask = header.masked ? read(4) : undefined;
+        const payload = read(header.length, true);
+        if (mask) for (let i = 0; i < payload.length; i++) payload[i] ^= mask[i % 4]!;
+        const { opcode, masked } = header;
         if (opcode >= 0x8) {
           const close = opcode === 0x8 && payload.length >= 2;
           frames.push({ opcode, payload, masked, text: (close ? payload.subarray(2) : payload).toString("utf8"),
             ...(close ? { code: payload.readUInt16BE(0) } : {}) });
         } else if (opcode === 0x1 || opcode === 0x2) {
-          if (fin) frames.push({ opcode, payload, masked, text: payload.toString("utf8") });
-          else { fragmentOpcode = opcode; fragments = [payload]; }
+          if (payload.length > MAX_MESSAGE_BYTES) throw new Error("WebSocket message exceeds the size limit");
+          if (header.fin) frames.push({ opcode, payload, masked, text: payload.toString("utf8") });
+          else { fragmentOpcode = opcode; fragments = [payload]; fragmentBytes = payload.length; }
         } else if (opcode === 0x0 && fragmentOpcode !== undefined) {
+          if (fragmentBytes + payload.length > MAX_MESSAGE_BYTES) throw new Error("WebSocket message exceeds the size limit");
           fragments.push(payload);
-          if (fin) {
+          fragmentBytes += payload.length;
+          if (header.fin) {
             const message = Buffer.concat(fragments);
             frames.push({ opcode: fragmentOpcode, payload: message, masked, text: message.toString("utf8") });
             fragmentOpcode = undefined;
             fragments = [];
+            fragmentBytes = 0;
           }
         }
       }
-      rest = Buffer.from(view.subarray(offset));
       return frames;
     },
   };

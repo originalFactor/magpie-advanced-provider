@@ -1,8 +1,7 @@
 import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { createClient, type WaferClient } from "wafer-ts";
+import { createClient, createWafState, withWaf, type WaferClient, type WafFetchHandler } from "wafer-ts";
 import { accountHeaders, protocolOf, providerBaseURLs, providerCredentials, type CheckinConfig, type ProviderConfig } from "./provider-config.ts";
-import { withAliyunWaf } from "./aliyun-waf.ts";
 import { executePreset } from "./checkin/executor.ts";
 import { presets } from "./checkin/registry.ts";
 import type { CheckinPreset } from "./checkin/sdk.ts";
@@ -79,18 +78,18 @@ export function createProviderCheckin(config: ProviderConfig & { id: string }, b
       const execute = async () => {
         const action = await load();
         controller.signal.throwIfAborted();
+        const wafState = createWafState();
         const http = wafer = createClient({
           transport: (input, init) => {
             const target = input instanceof Request ? input.url : String(input);
-            return withAliyunWaf(target, init, {
-              fetchImpl: (url, options) => fetch(new Request(url, options), { ...options,
+            const fetchImpl: WafFetchHandler = (url, options) => fetch(new Request(url, options), { ...options,
                 ...(config.http1Only === true ? { protocol: "http1.1" } : {}),
                 ...(config.rejectUnauthorized === false ? { tls: { rejectUnauthorized: false } } : {}),
-              }),
-            });
+              } as RequestInit);
+            return withWaf(target, init, { fetchImpl, state: wafState });
           },
           timeout: checkin.timeoutMs ?? 30000,
-          solveChallenges: true,
+          solveChallenges: false,
           retries: 0,
         });
         const request: CheckinContext["fetch"] = async (input, init) => {

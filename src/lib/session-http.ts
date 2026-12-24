@@ -1,6 +1,7 @@
 import { HTTPError } from "./session-request.ts";
 import { failureCode } from "./diagnostics.ts";
 import type { CompactionError } from "./session-compaction.ts";
+import { createSseParser } from "./sse.ts";
 import type { JsonObject, Protocol } from "./types.ts";
 
 export interface StreamOutput {
@@ -24,14 +25,56 @@ export function jsonReply(upstream: Response, value: unknown) {
 
 export const BODY_LIMIT = 16 * 1024 * 1024;
 
-export async function readText(body: ReadableStream<Uint8Array> | null, limit = BODY_LIMIT) {
-  const chunks: Uint8Array[] = []; let size = 0;
-  for await (const chunk of body!) {
-    size += chunk.length;
-    if (size > limit) throw new HTTPError(413, "body_too_large", "Response body exceeds the configured limit");
-    chunks.push(chunk);
+async function readLimited(body: ReadableStream<Uint8Array> | null, limit: number, message: string) {
+  if (!body) return new Uint8Array(0);
+  let buffer = new Uint8Array(Math.min(16 * 1024, Math.max(1, limit)));
+  let size = 0;
+  for await (const chunk of body) {
+    if (!chunk?.byteLength) continue;
+    if (size + chunk.byteLength > limit) throw new HTTPError(413, "body_too_large", message);
+    if (size + chunk.byteLength > buffer.byteLength) {
+      const next = new Uint8Array(Math.min(limit, Math.max(buffer.byteLength * 2, size + chunk.byteLength)));
+      next.set(buffer.subarray(0, size));
+      buffer = next;
+    }
+    buffer.set(chunk, size);
+    size += chunk.byteLength;
   }
-  return Buffer.concat(chunks).toString("utf8");
+  return buffer.subarray(0, size);
+}
+
+export async function readText(body: ReadableStream<Uint8Array> | null, limit = BODY_LIMIT) {
+  const bytes = await readLimited(body, limit, "Response body exceeds the configured limit");
+  return bytes.byteLength ? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("utf8") : "";
+}
+
+export async function readBytes(body: ReadableStream<Uint8Array> | null, limit = BODY_LIMIT): Promise<ArrayBuffer> {
+  const bytes = await readLimited(body, limit, "Request body exceeds the configured limit");
+  const output = new Uint8Array(bytes.byteLength);
+  output.set(bytes);
+  return output.buffer;
+}
+
+export async function readBodyPrefix(body: ReadableStream<Uint8Array> | null, limit = 64 * 1024) {
+  if (!body) return "";
+  const reader = body.getReader(), decoder = new TextDecoder();
+  let text = "", size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const remaining = limit - size;
+      if (value.byteLength > remaining) {
+        if (remaining > 0) text += decoder.decode(value.subarray(0, remaining), { stream: true });
+        void reader.cancel().catch(() => {});
+        break;
+      }
+      text += decoder.decode(value, { stream: true });
+      size += value.byteLength;
+      if (size >= limit) { void reader.cancel().catch(() => {}); break; }
+    }
+  } catch { /* Keep the prefix captured before the failure. */ }
+  return text + decoder.decode();
 }
 
 export async function readJSON(body: ReadableStream<Uint8Array> | null): Promise<JsonObject> {
@@ -182,7 +225,7 @@ type ResponseObserver = (reply: JsonObject) => void | Promise<void>;
 export async function relaySSE(upstream: Response, output: StreamOutput, original: JsonObject, commit: ResponseObserver, observe: ResponseObserver, onTerminalError?: () => void) {
   const encoder = new TextEncoder();
   const write = (text: string) => output.write(encoder.encode(text));
-  const decoder = new TextDecoder(); let buffer = "", terminal = false, failed = false;
+  let terminal = false, failed = false;
   async function frame(raw: string) {
     const parts = raw.split(/\r?\n/);
     const lines = parts.filter((x) => x.startsWith("data:")).map((x) => x.slice(5).replace(/^ /, ""));
@@ -209,17 +252,11 @@ export async function relaySSE(upstream: Response, output: StreamOutput, origina
     } else await write(raw);
   }
   try {
+    const parser = createSseParser();
     for await (const chunk of upstream.body!) {
-      buffer += decoder.decode(chunk, { stream: true });
-      if (buffer.length > 16 * 1024 * 1024) throw new Error("SSE event too large");
-      let boundary;
-      while ((boundary = /\r?\n\r?\n/.exec(buffer))) {
-        const end = boundary.index + boundary[0].length;
-        await frame(buffer.slice(0, end)); buffer = buffer.slice(end);
-      }
+      for (const event of parser.push(chunk)) await frame(event.raw);
     }
-    buffer += decoder.decode();
-    if (buffer) await frame(buffer);
+    for (const event of parser.flush()) await frame(event.raw);
     await output.close();
   } finally {
     if (!terminal && !failed) onTerminalError?.();
@@ -227,8 +264,8 @@ export async function relaySSE(upstream: Response, output: StreamOutput, origina
 }
 
 export async function relayMessageSSE(response: Response, output: StreamOutput, protocol: Protocol, commit: () => void | Promise<void>, choices = 1, onTerminalError?: () => void) {
-  const decoder = new TextDecoder(), encoder = new TextEncoder(), finished = new Set<number>();
-  let buffer = "", terminal = false, stopReason: string | undefined, failed = false;
+  const encoder = new TextEncoder(), finished = new Set<number>();
+  let terminal = false, stopReason: string | undefined, failed = false;
   async function frame(raw: string) {
     const data = raw.split(/\r?\n/).filter((s) => s.startsWith("data:")).map((s) => s.slice(5).trimStart()).join("\n");
     if (data && data !== "[DONE]") {
@@ -251,17 +288,11 @@ export async function relayMessageSSE(response: Response, output: StreamOutput, 
     await output.write(encoder.encode(raw));
   }
   try {
+    const parser = createSseParser();
     for await (const chunk of response.body!) {
-      buffer += decoder.decode(chunk, { stream: true });
-      if (buffer.length > 16 * 1024 * 1024) throw new Error("SSE event too large");
-      let boundary;
-      while ((boundary = /\r?\n\r?\n/.exec(buffer))) {
-        const end = boundary.index + boundary[0].length;
-        await frame(buffer.slice(0, end)); buffer = buffer.slice(end);
-      }
+      for (const event of parser.push(chunk)) await frame(event.raw);
     }
-    buffer += decoder.decode();
-    if (buffer) await frame(buffer);
+    for (const event of parser.flush()) await frame(event.raw);
     await output.close();
   } finally {
     if (!terminal && !failed) onTerminalError?.();

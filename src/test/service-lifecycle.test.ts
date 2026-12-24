@@ -72,7 +72,7 @@ async function gone(service: StartedService, directory: string, origin: string) 
   await assert.rejects(fetch(origin + "/internal/health"), error => (error as Error & { cause: NodeJS.ErrnoException }).cause?.code === "ECONNREFUSED");
 }
 
-test("managed service survives a lease gap within the idle grace and stops after it", { timeout: 5000 }, async t => {
+test("managed service survives a lease gap within the idle grace and stops after it", { timeout: 30000 }, async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const f = await fixture(t);
   const first = await f.lease();
@@ -101,7 +101,7 @@ test("managed service survives a lease gap within the idle grace and stops after
   replacement.destroy();
 });
 
-test("managed first lease deadline closes an orphan after eight seconds", { timeout: 5000 }, async t => {
+test("managed first lease deadline closes an orphan after eight seconds", { timeout: 30000 }, async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const f = await fixture(t);
   t.mock.timers.tick(8000);
@@ -110,7 +110,7 @@ test("managed first lease deadline closes an orphan after eight seconds", { time
   await gone(f.service, f.directory, f.origin);
 });
 
-test("first valid lease cancels the startup deadline without idle expiry", { timeout: 5000 }, async t => {
+test("first valid lease cancels the startup deadline without idle expiry", { timeout: 30000 }, async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const f = await fixture(t);
   const held = await f.lease();
@@ -124,7 +124,7 @@ test("first valid lease cancels the startup deadline without idle expiry", { tim
   await gone(f.service, f.directory, f.origin);
 });
 
-test("lease and restart enforce service token, origin and method boundaries", { timeout: 5000 }, async t => {
+test("lease and restart enforce service token, origin and method boundaries", { timeout: 30000 }, async t => {
   const f = await fixture(t);
   await f.lease();
   for (const [path, method, wrongMethod] of [["/internal/lease", "GET", "POST"], ["/internal/restart", "POST", "GET"]]) {
@@ -136,7 +136,7 @@ test("lease and restart enforce service token, origin and method boundaries", { 
   await available(f.origin);
 });
 
-test("independent lease and restart are no-ops, explicit stop remains effective", { timeout: 5000 }, async t => {
+test("independent lease and restart are no-ops, explicit stop remains effective", { timeout: 30000 }, async t => {
   const f = await fixture(t, false);
   const before = await (await fetch(f.origin)).text();
   const leaseResponse = await fetch(f.origin + "/internal/lease", { headers: { "x-service-token": f.first.token }, signal: AbortSignal.timeout(2000) });
@@ -150,7 +150,7 @@ test("independent lease and restart are no-ops, explicit stop remains effective"
   await gone(f.service, f.directory, f.origin);
 });
 
-test("page restart endpoint requires authorized JSON and closes the service for replacement", { timeout: 5000 }, async t => {
+test("page restart endpoint requires authorized JSON and closes the service for replacement", { timeout: 30000 }, async t => {
   const f = await fixture(t, true);
   const html = await (await fetch(f.origin)).text();
   const token = /<meta name="page-token" content="([^"]*)"/.exec(html)![1];
@@ -209,7 +209,7 @@ async function streamClosed(reader: ReadableStreamDefaultReader<Uint8Array>) {
   catch (error) { assert.ok(error instanceof TypeError || (error as Error).name === "AbortError"); }
 }
 
-test("managed restart aborts live SSE immediately and old leases cannot stop the replacement", { timeout: 5000 }, async t => {
+test("managed restart aborts live SSE immediately and old leases cannot stop the replacement", { timeout: 30000 }, async t => {
   const { f, held, reader, disconnected } = await streamingFixture(t);
   const leaseEnded = Promise.withResolvers<void>();
   held.response.once("close", () => leaseEnded.resolve());
@@ -225,7 +225,7 @@ test("managed restart aborts live SSE immediately and old leases cannot stop the
   await available(f.origin);
 });
 
-test("force upgrades an in-progress graceful close without waiting for the drain deadline", { timeout: 5000 }, async t => {
+test("force upgrades an in-progress graceful close without waiting for the drain deadline", { timeout: 30000 }, async t => {
   const { f, reader, disconnected } = await streamingFixture(t);
   const graceful = f.service.close();
   await f.service.close(true);

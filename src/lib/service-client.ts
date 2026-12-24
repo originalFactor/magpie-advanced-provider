@@ -18,7 +18,8 @@ const pending = new Map<string, Promise<ServiceClient>>();
 interface ServiceLease { promise: Promise<void>; request?: ClientRequest; response?: IncomingMessage; lost: Set<() => void> }
 const leases = new Map<string, ServiceLease>();
 interface ClientState { config: Connection; manifest: ServiceClient["manifest"] }
-const clientStates = new Map<number, Set<ClientState>>();
+const clientStates = new Map<number, Set<WeakRef<ClientState>>>();
+const leaseWatchers = new Map<number, () => void>();
 const renewals = new Map<number, Promise<void>>();
 const entry = fileURLToPath(new URL("../service.ts", import.meta.url));
 
@@ -138,7 +139,23 @@ async function health(port: number, signal: AbortSignal): Promise<Health> {
   return { state: "ready", version: typeof identity.version === "number" ? identity.version : NaN };
 }
 
-function watchLease(config: Connection, listener: () => void) {
+function pruneClientStates(port: number) {
+  const states = clientStates.get(port);
+  if (!states) return undefined;
+  for (const ref of [...states]) if (!ref.deref()) states.delete(ref);
+  if (!states.size) { clientStates.delete(port); return undefined; }
+  return states;
+}
+
+function trackClientState(port: number, state: ClientState) {
+  let states = pruneClientStates(port);
+  if (!states) clientStates.set(port, states = new Set());
+  states.add(new WeakRef(state));
+}
+
+function watchLease(config: Connection, port: number) {
+  let listener = leaseWatchers.get(port);
+  if (!listener) leaseWatchers.set(port, listener = () => { void renewService(port); });
   leases.get(`${config.port}\0${config.token}`)?.lost.add(listener);
 }
 
@@ -158,8 +175,11 @@ function renewService(port: number): Promise<void> {
             if (response.ok) {
               const manifest = await response.json() as ServiceClient["manifest"];
               if (typeof manifest?.registrationRevision === "string" && Array.isArray(manifest.slots)) {
-                for (const state of clientStates.get(port) ?? []) { state.config = config; state.manifest = manifest; }
-                watchLease(config, () => { void renewService(port); });
+                for (const ref of [...(pruneClientStates(port) ?? [])]) {
+                  const state = ref.deref();
+                  if (state) { state.config = config; state.manifest = manifest; }
+                }
+                watchLease(config, port);
                 return;
               }
             } else await response.body?.cancel();
@@ -181,10 +201,8 @@ async function connectExisting(config: Connection, signal: AbortSignal): Promise
   const manifest = await response.json() as ServiceClient["manifest"];
   if (typeof manifest.registrationRevision !== "string" || !Array.isArray(manifest.slots)) throw new Error("服务清单无效");
   const state: ClientState = { config, manifest };
-  let states = clientStates.get(config.port);
-  if (!states) clientStates.set(config.port, states = new Set());
-  states.add(state);
-  watchLease(config, () => { void renewService(config.port); });
+  trackClientState(config.port, state);
+  watchLease(config, config.port);
   const origin = `http://127.0.0.1:${config.port}`;
   return {
     origin,

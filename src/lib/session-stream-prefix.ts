@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { JsonObject, Protocol } from "./types.ts";
 import type { StreamOutput } from "./session-http.ts";
 import type { Progress } from "./session-request.ts";
+import { createSseParser, type SseFrame } from "./sse.ts";
 
 export interface StreamPrefix {
   id: string;
@@ -58,7 +59,7 @@ export function progressPrefix(protocol: Protocol, body: JsonObject, output: Str
   const item = { id: `msg_${randomUUID()}`, type: "message", role: "assistant", status: "completed",
     content: [{ type: "output_text", text: "", annotations: [] }] };
   const chunk = { id: id.replace("resp_", "chatcmpl_"), object: "chat.completion.chunk", created, model: body.model };
-  const encoder = new TextEncoder(), decoder = new TextDecoder();
+  const encoder = new TextEncoder();
   let sequence = 0, started = false, inputUsage: JsonObject | undefined;
   const event = (type: string | null, value: JsonObject) => `${type ? `event: ${type}\n` : ""}data: ${JSON.stringify(value)}\n\n`;
   const responseEvent = (type: string, value: JsonObject) => event(type, { type, ...value, sequence_number: sequence++ });
@@ -92,38 +93,49 @@ export function progressPrefix(protocol: Protocol, body: JsonObject, output: Str
     else if (protocol === "anthropic") await write(event("content_block_stop", { type: "content_block_stop", index: 0 }));
   }
   function writer(): StreamOutput {
+    const parser = createSseParser();
+    let closed = false;
+    const rewrite = (frame: SseFrame): string => {
+      const lines = frame.block.split(/\r?\n/);
+      const data = lines.filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trimStart()).join("\n");
+      if (!data || data === "[DONE]") return frame.raw;
+      let value: JsonObject;
+      try { value = JSON.parse(data); } catch { return frame.raw; }
+      if (!value || typeof value !== "object" || value.error || ["error", "response.failed", "response.cancelled"].includes(value.type)) return frame.raw;
+      if (protocol === "responses") {
+        if (["response.created", "response.in_progress"].includes(value.type)) return "";
+        if (typeof value.response_id === "string") value.response_id = id;
+        if (typeof value.output_index === "number") value.output_index++;
+        if (Array.isArray(value.response?.output)) value.response = reply(value.response);
+        value.sequence_number = sequence++;
+      } else if (protocol === "chat") value.id = chunk.id;
+      else {
+        if (value.type === "message_start") { inputUsage = value.message?.usage; return ""; }
+        if (typeof value.index === "number") value.index++;
+        if (value.type === "message_delta" && inputUsage) value.usage = { ...inputUsage, ...value.usage };
+      }
+      let emitted = false;
+      return lines.flatMap((line) => {
+        if (!line.startsWith("data:")) return [line];
+        if (emitted) return [];
+        emitted = true; return ["data: " + JSON.stringify(value)];
+      }).join("\n") + "\n\n";
+    };
+    const flush = async (frame: SseFrame) => {
+      const text = rewrite(frame);
+      if (text) await write(text);
+    };
     return {
       async write(bytes) {
-        let result = "";
-        for (const raw of decoder.decode(bytes).split(/(?<=\n)\r?\n/)) {
-          if (!raw) continue;
-          const lines = raw.split(/\r?\n/), data = lines.filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trimStart()).join("\n");
-          if (!data || data === "[DONE]") { result += raw + "\n"; continue; }
-          let value: JsonObject;
-          try { value = JSON.parse(data); } catch { result += raw + "\n"; continue; }
-          if (!value || typeof value !== "object" || value.error || ["error", "response.failed", "response.cancelled"].includes(value.type)) { result += raw + "\n"; continue; }
-          if (protocol === "responses") {
-            if (["response.created", "response.in_progress"].includes(value.type)) continue;
-            if (typeof value.response_id === "string") value.response_id = id;
-            if (typeof value.output_index === "number") value.output_index++;
-            if (Array.isArray(value.response?.output)) value.response = reply(value.response);
-            value.sequence_number = sequence++;
-          } else if (protocol === "chat") value.id = chunk.id;
-          else {
-            if (value.type === "message_start") { inputUsage = value.message?.usage; continue; }
-            if (typeof value.index === "number") value.index++;
-            if (value.type === "message_delta" && inputUsage) value.usage = { ...inputUsage, ...value.usage };
-          }
-          let emitted = false;
-          result += lines.flatMap((line) => {
-            if (!line.startsWith("data:")) return [line];
-            if (emitted) return [];
-            emitted = true; return ["data: " + JSON.stringify(value)];
-          }).join("\n") + "\n";
-        }
-        if (result) await write(result);
+        if (closed) return;
+        for (const frame of parser.push(bytes)) await flush(frame);
       },
-      close: () => output.close(),
+      async close() {
+        if (closed) return;
+        closed = true;
+        for (const frame of parser.flush()) await flush(frame);
+        await output.close();
+      },
     };
   }
   return { id, output, reply, progress, start, writer, nextSequence: () => sequence++ };

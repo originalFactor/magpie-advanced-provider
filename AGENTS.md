@@ -41,7 +41,7 @@ Check-ins run in the service: `src/lib/checkin/` holds the scheduler, executor, 
 Node.js 22.13+ is required for development and tests. The repository uses pnpm (`pnpm-lock.yaml`; there is no `package-lock.json`). Node runs the TypeScript sources with `--experimental-strip-types`, and Bun loads them natively, so nothing is emitted.
 
 ```sh
-pnpm install --frozen-lockfile                # install dependencies
+pnpm install --frozen-lockfile                # requires sibling ../wafer-ts; pnpm-workspace.yaml links it
 pnpm run typecheck                            # tsc for plugin+presets, tests+page scripts, and editor
 pnpm test                                     # run all node:test suites
 node --experimental-strip-types --test src/test/compaction.test.ts   # single suite
@@ -55,7 +55,7 @@ pnpm run update:catalog                       # refresh page/catalog.js
 pnpm run strip:page-build-deps                # release packaging only; edits package.json
 ```
 
-For manual host testing, install the working tree with `magpie plugin add "$PWD"` (PowerShell) and reload the plugin after source changes; a manually started service must be stopped and restarted. The live probe in `src/scripts/probe-compaction.ts` requires an explicit `--live` flag and can make paid upstream API calls; it is not a routine test. CI (`.github/workflows/build-deploy.yml`) runs install, typecheck, test, `build:page`, `strip:page-build-deps`, and `npm pack`.
+For manual host testing, install the working tree with `magpie plugin add "$PWD"` (PowerShell) and reload the plugin after source changes; a manually started service must be stopped and restarted. The live probe in `src/scripts/probe-compaction.ts` requires an explicit `--live` flag and can make paid upstream API calls; it is not a routine test. CI (`.github/workflows/build-deploy.yml`) checks out and builds `wafer-ts` at the pinned commit, links it as the sibling `../wafer-ts`, then runs install, typecheck, test, `build:page`, `strip:page-build-deps`, and `npm pack`. Push `wafer-ts` before this repository so the pinned commit exists.
 
 ## Code Conventions & Common Patterns
 
@@ -83,6 +83,7 @@ Prefer injected `fetchImpl` or controlled `globalThis.fetch` in tests; assert re
 - `examples/options.jsonc`: canonical JSONC configuration; keep it, `README.md`, and `docs/development.md` aligned with user-visible option changes. JSONC must be converted to strict JSON before importing.
 - `docs/checkin.md`: custom check-in and preset authoring reference.
 - `package.json`: package metadata, published `files`, page service port, and npm scripts.
+- `pnpm-workspace.yaml`: pnpm overrides linking the sibling `wafer-ts` checkout for local and CI installs, plus allowed dependency build scripts.
 
 ## Runtime/Tooling Preferences
 

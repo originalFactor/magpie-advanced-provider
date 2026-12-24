@@ -8,6 +8,7 @@ import { WebSocketUnavailableError, type UpstreamWebSocket } from "./upstream-we
 import type { StreamOutput } from "./session-http.ts";
 import type { IdleTimeout, Progress, TransportFetch } from "./session-request.ts";
 import type { ProgressPrefix, StreamPrefix } from "./session-stream-prefix.ts";
+import { createWafState, withWaf } from "wafer-ts";
 import { policies, within } from "./core.ts";
 import { compactSession, CompactionError, FORCED_COMPACTION, COMPACTION_KIND } from "./session-compaction.ts";
 import { compactMessages } from "./message-compaction.ts";
@@ -21,11 +22,13 @@ import { SessionStore, SessionLocks, hash } from "./session-store.ts";
 import { createDiagnosticLog, describeItems, failureCode, failureDetails } from "./diagnostics.ts";
 import { createUpstreamFallback } from "./upstream-fallback.ts";
 import { HTTPError, idleTimeout, fetchProgress } from "./session-request.ts";
-import { withAliyunWaf } from "./aliyun-waf.ts";
-import { headersFrom, jsonReply, readText, readJSON, requireUpstreamSuccess, upstreamError, errorBody, inputItems, nonEmptyMessages, withContextWindowPrompt, clientReply, outputStream, copyBody, relaySSE, relayMessageSSE, replyFailed } from "./session-http.ts";
+import { FAILURE_BODY_LIMIT } from "./request-history.ts";
+import { BODY_LIMIT, headersFrom, jsonReply, readText, readBytes, readJSON, readBodyPrefix, requireUpstreamSuccess, upstreamError, errorBody, inputItems, nonEmptyMessages, withContextWindowPrompt, clientReply, outputStream, copyBody, relaySSE, relayMessageSSE, replyFailed } from "./session-http.ts";
 import { progressPrefix, prefixes, writeStreamError, withKeepalive } from "./session-stream-prefix.ts";
 
 const TERMINAL_STATUS = new Set(["completed", "incomplete", "failed", "cancelled"]);
+const CONVERSATION_ITEM_LIMIT = 10_000;
+const CONVERSATION_BYTE_LIMIT = 64 * 1024 * 1024;
 const ROTATION_VERSION = 1;
 
 export interface FailureCapture {
@@ -59,12 +62,12 @@ interface FailureAttempt {
   accountId?: string;
   method: string;
   url: string;
-  requestHeaders: Record<string, string>;
+  requestHeaders?: HeadersInit;
   requestBody: string | null;
   status?: number;
   contentType?: string;
-  responseHeaders?: Record<string, string>;
-  responseBody?: string;
+  responseHeaders?: HeadersInit;
+  responseBody?: string | null;
 }
 
 interface TransportDependencies {
@@ -119,6 +122,7 @@ export async function createSessionTransport(options: PolicyOptions,
   const upstreams = supplied ?? new Map(Object.entries(summaryProviders).filter(([, config]) => config.enabled !== false)
     .map(([id, config]) => [id, createUpstreamFallback(config, id)]));
   const store = new SessionStore(stateDir), locks = new SessionLocks(stateDir);
+  const wafState = createWafState();
   const configured = new Map<string, Route>();
   for (const [id, policy] of policies(options)) {
     if (policy.stateful?.enabled !== true) continue;
@@ -137,11 +141,13 @@ export async function createSessionTransport(options: PolicyOptions,
       const resolvedAccountId = accountId ?? attempt.accountId ?? "unknown";
       await failureSink.recordFailure(provider, resolvedAccountId, { at: Date.now(), method: attempt.method, url: attempt.url,
         status: attempt.status ?? null, contentType: attempt.contentType ?? null, error, errorMessage,
-        requestHeaders: attempt.requestHeaders, requestBody: attempt.requestBody,
-        responseHeaders: attempt.responseHeaders ?? null, responseBody: attempt.responseBody ?? null });
+        requestHeaders: attempt.requestHeaders === undefined ? null : redactHeaders(provider, attempt.requestHeaders),
+        requestBody: attempt.requestBody === null ? null : redactText(provider, attempt.requestBody),
+        responseHeaders: attempt.responseHeaders === undefined ? null : redactHeaders(provider, attempt.responseHeaders),
+        responseBody: attempt.responseBody == null ? null : redactText(provider, attempt.responseBody) });
     } catch { /* request accounting must never break inference */ }
   };
-  const redactText = (provider: string, text: string, max = 256 * 1024) =>
+  const redactText = (provider: string, text: string, max = FAILURE_BODY_LIMIT) =>
     redact(provider, text).split("\n").map((line) => line.replace(/Bearer\s+[^\s"']+/gi, "Bearer [REDACTED]")).join("\n").slice(0, max);
   const redactHeaders = (provider: string, headers: HeadersInit | undefined) => {
     const result: Record<string, string> = {};
@@ -152,13 +158,24 @@ export async function createSessionTransport(options: PolicyOptions,
     }
     return result;
   };
-  const failureAttempt = (provider: string, method: string, url: string, headers: HeadersInit | undefined, body: unknown, accountId?: string): FailureAttempt => {
-    let requestBody: string | null = null;
-    if (typeof body === "string") requestBody = redactText(provider, body);
-    else if (body instanceof Uint8Array) requestBody = redactText(provider, new TextDecoder().decode(body));
-    else if (body instanceof ArrayBuffer) requestBody = redactText(provider, new TextDecoder().decode(new Uint8Array(body)));
-    return { provider, accountId, method, url: String(url), requestHeaders: redactHeaders(provider, headers), requestBody };
+  const bodyPreview = (body: unknown): string | null => {
+    if (typeof body === "string") return body.length <= FAILURE_BODY_LIMIT ? body : null;
+    if (body instanceof Uint8Array) return body.byteLength <= FAILURE_BODY_LIMIT ? new TextDecoder().decode(body) : null;
+    if (body instanceof ArrayBuffer) return body.byteLength <= FAILURE_BODY_LIMIT ? new TextDecoder().decode(new Uint8Array(body)) : null;
+    if (body && typeof body === "object" && Object.getPrototypeOf(body) === Object.prototype) {
+      try {
+        const text = JSON.stringify(body);
+        return text !== undefined && text.length <= FAILURE_BODY_LIMIT ? text : null;
+      } catch { return null; }
+    }
+    return null;
   };
+  const failureAttempt = (provider: string, method: string, url: string, headers: HeadersInit | undefined, body: unknown, accountId?: string): FailureAttempt =>
+    ({ provider, accountId, method, url: String(url), requestHeaders: headers, requestBody: bodyPreview(body) });
+  const responseFailure = (attempt: FailureAttempt, response: Response, body: string | null): FailureAttempt => ({
+    ...attempt, status: response.status, contentType: response.headers.get("content-type") ?? undefined,
+    responseHeaders: response.headers, responseBody: body,
+  });
 
   async function handle(req: Request, provider: string, context: Route, client: Client, controller: AbortController,
     requestTimeout: IdleTimeout, diagnostic?: (event: JsonObject) => void, onUpstreamAttribution?: UpstreamAttribution,
@@ -197,6 +214,8 @@ export async function createSessionTransport(options: PolicyOptions,
     if (!identityHeaders.some((x) => headers.get(x)) && policy.stateful.allowUnauthenticated !== true) throw new HTTPError(401, "missing_credential", "Server sessions require an upstream credential");
     const signal = requestTimeout.signal;
     const requestSignal = signal;
+    const runSerialized = <T>(key: string | undefined, fn: () => Promise<T> | T): Promise<T> =>
+      key ? locks.run(key, signal, fn) : Promise.resolve().then(fn);
     const requestLimit = policy.stateful.maxRequests;
     const compressionEnabled = policy.maxMessages !== undefined;
     let upstreamSessionId: string | undefined, rotatedSessionId: string | undefined;
@@ -239,24 +258,68 @@ export async function createSessionTransport(options: PolicyOptions,
     const trackResponse = (provider: string, attempt: FailureAttempt, response: Response, accountId?: string) => {
       if (!response.body) return response;
       const reader = response.body.getReader(), decoder = new TextDecoder();
-      let buffer = "", recorded = false, successful = false, stopReason: string | undefined;
+      const recentChunks: string[] = [];
+      let recentLength = 0, recorded = false, successful = false, pendingCR = false, stopReason: string | undefined;
+      let lineChunks: string[] = [], lineLength = 0, lineOverflow = false;
+      let frameEvent = "", frameData = "", frameTruncated = false, frameHasData = false;
+      const pushRecent = (text: string) => {
+        if (!text) return;
+        if (text.length >= FAILURE_BODY_LIMIT) {
+          recentChunks.length = 0;
+          recentChunks.push(text.slice(-FAILURE_BODY_LIMIT));
+          recentLength = FAILURE_BODY_LIMIT;
+          return;
+        }
+        const last = recentChunks.at(-1);
+        if (last !== undefined && last.length + text.length <= 4096) recentChunks[recentChunks.length - 1] = last + text;
+        else recentChunks.push(text);
+        recentLength += text.length;
+        while (recentLength > FAILURE_BODY_LIMIT) {
+          const first = recentChunks[0]!;
+          const excess = recentLength - FAILURE_BODY_LIMIT;
+          if (first.length <= excess) {
+            recentChunks.shift();
+            recentLength -= first.length;
+          } else {
+            recentChunks[0] = first.slice(excess);
+            recentLength -= excess;
+          }
+        }
+      };
+      const recentText = () => recentChunks.join("");
       const record = async (body: string, status: "sse_error" | "incomplete") => {
         if (recorded || successful) return; recorded = true;
-        await reportFailure(provider, { ...attempt, status: response.status, contentType: response.headers.get("content-type") ?? undefined,
-          responseHeaders: redactHeaders(provider, response.headers), responseBody: redactText(provider, body) }, status,
+        await reportFailure(provider, responseFailure(attempt, response, body), status,
           status === "sse_error" ? "上游返回了 SSE 错误事件" : "流在上游返回终态前中断", accountId);
       };
-      const inspect = (text: string, flush = false) => {
-        const parts = text.split(/\r?\n\r?\n/);
-        const complete = flush ? parts : parts.slice(0, -1);
-        for (const raw of complete) {
-          const data = raw.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trimStart()).join("\n");
-          if (!data) continue;
-          if (data === "[DONE]") { successful = true; continue; }
-          let event: JsonObject;
-          try { event = JSON.parse(data); } catch { continue; }
-          if (!event || typeof event !== "object") continue;
-          const eventType = String(event.type ?? "");
+      const appendData = (value: string) => {
+        if (value.startsWith(" ")) value = value.slice(1);
+        if (!value) return;
+        if (frameData.length < FAILURE_BODY_LIMIT) {
+          const remaining = FAILURE_BODY_LIMIT - frameData.length;
+          if (value.length > remaining) { frameData += value.slice(0, remaining); frameTruncated = true; }
+          else frameData += value;
+        } else frameTruncated = true;
+      };
+      const resetFrame = () => { frameEvent = ""; frameData = ""; frameTruncated = false; frameHasData = false; };
+      const finishFrame = () => {
+        const eventName = frameEvent, data = frameData, truncated = frameTruncated;
+        resetFrame();
+        if (!data) return;
+        if (!truncated && data === "[DONE]") { successful = true; return; }
+        let event: JsonObject | undefined;
+        if (!truncated) {
+          try {
+            const parsed: unknown = JSON.parse(data);
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) event = parsed as JsonObject;
+          } catch { /* A malformed frame cannot report a terminal state. */ }
+        }
+        let eventType = event && typeof event.type === "string" ? event.type : eventName;
+        if (!eventType && data.startsWith("{")) {
+          const match = /"type"\s*:\s*"([^"]+)"/.exec(data.slice(0, 512));
+          if (match) eventType = match[1];
+        }
+        if (event) {
           const reply = event.response && typeof event.response === "object" ? event.response as JsonObject : event;
           if (typeof event.delta?.stop_reason === "string") stopReason = event.delta.stop_reason;
           const terminal = eventType === "response.completed" || eventType === "response.incomplete"
@@ -265,19 +328,100 @@ export async function createSessionTransport(options: PolicyOptions,
           if (eventType === "error" || eventType === "response.failed" || eventType === "response.cancelled"
             || reply.type === "error" || reply.type === "response.failed" || reply.type === "response.cancelled"
             || reply.error || reply.status === "failed" || reply.status === "cancelled") {
-            if (!successful) void record(text, "sse_error");
+            if (!successful) void record(recentText(), "sse_error");
           } else if (terminal && !successful) successful = true;
+          return;
         }
+        if (eventType === "response.completed" || eventType === "response.incomplete"
+          || eventType === "finish" || eventType === "message_stop" && !!stopReason) {
+          if (!successful) successful = true;
+        } else if (eventType === "error" || eventType === "response.failed" || eventType === "response.cancelled") {
+          if (!successful) void record(recentText(), "sse_error");
+        }
+      };
+      const consumeLine = (line: string, overflow: boolean) => {
+        if (!line && !overflow) { finishFrame(); return; }
+        if (line.startsWith("data:")) {
+          if (frameHasData) {
+            if (frameData.length < FAILURE_BODY_LIMIT) frameData += "\n";
+            else frameTruncated = true;
+          }
+          frameHasData = true;
+          appendData(line.slice(5));
+          if (overflow) frameTruncated = true;
+        } else if (line.startsWith("event:")) {
+          frameEvent = line.slice(6).trim().slice(0, 256);
+        }
+      };
+      const endLine = () => {
+        const overflow = lineOverflow, line = lineChunks.length ? lineChunks.join("") : "";
+        lineChunks = []; lineLength = 0; lineOverflow = false;
+        consumeLine(line, overflow);
+      };
+      const appendLinePiece = (piece: string) => {
+        if (!piece || lineOverflow) return;
+        const remaining = FAILURE_BODY_LIMIT + 512 - lineLength;
+        if (piece.length > remaining) {
+          if (remaining > 0) { lineChunks.push(piece.slice(0, remaining)); lineLength += remaining; }
+          lineOverflow = true;
+        } else {
+          const last = lineChunks.at(-1);
+          if (last !== undefined && last.length + piece.length <= 1024) lineChunks[lineChunks.length - 1] = last + piece;
+          else lineChunks.push(piece);
+          lineLength += piece.length;
+        }
+      };
+      const feed = (text: string) => {
+        let start = 0;
+        for (;;) {
+          const newline = text.indexOf("\n", start);
+          if (newline < 0) break;
+          appendLinePiece(text.slice(start, newline));
+          endLine();
+          start = newline + 1;
+        }
+        if (start < text.length) appendLinePiece(text.slice(start));
+      };
+      const feedDecoded = (text: string) => {
+        if (!text) return;
+        if (pendingCR) {
+          pendingCR = false;
+          if (text.startsWith("\n")) text = text.slice(1);
+          endLine();
+        }
+        if (text.endsWith("\r")) { pendingCR = true; text = text.slice(0, -1); }
+        if (text) feed(text.replace(/\r\n?/g, "\n"));
+      };
+      const inspectChunk = (text: string) => {
+        if (!text) return;
+        pushRecent(text);
+        feedDecoded(text);
+      };
+      const flush = () => {
+        const tail = decoder.decode();
+        inspectChunk(tail);
+        if (pendingCR) { pendingCR = false; endLine(); }
+        if (lineChunks.length || lineLength || lineOverflow) endLine();
+        if (frameData || frameEvent || frameTruncated) finishFrame();
       };
       const body = new ReadableStream<Uint8Array>({
         async pull(controller) {
           try {
             const part = await reader.read();
-            if (part.done) { buffer += decoder.decode(); if (buffer) inspect(buffer, true); if (!recorded && !successful) void record(buffer, "incomplete"); controller.close(); return; }
-            buffer += decoder.decode(part.value, { stream: true }); inspect(buffer); if (buffer.length > 256 * 1024) buffer = buffer.slice(-256 * 1024); controller.enqueue(part.value);
-          } catch (error) { if (!recorded && !successful) void record(buffer || (error instanceof Error ? error.message : ""), "incomplete"); controller.error(error); }
+            if (part.done) {
+              flush();
+              if (!recorded && !successful) void record(recentText(), "incomplete");
+              controller.close();
+              return;
+            }
+            inspectChunk(decoder.decode(part.value, { stream: true }));
+            controller.enqueue(part.value);
+          } catch (error) {
+            if (!recorded && !successful) void record(recentText() || (error instanceof Error ? error.message : ""), "incomplete");
+            controller.error(error);
+          }
         },
-        async cancel(reason) { if (!recorded && !successful) void record(buffer || String(reason ?? ""), "incomplete"); await reader.cancel(reason); },
+        async cancel(reason) { if (!recorded && !successful) void record(recentText() || String(reason ?? ""), "incomplete"); await reader.cancel(reason); },
       });
       return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
     };
@@ -300,15 +444,15 @@ export async function createSessionTransport(options: PolicyOptions,
         const attemptInfo = failureAttempt(failureProvider, outgoing.method ?? "GET", String(target), outgoing.headers, outgoing.body, incomingAccountId);
         try {
           const response = await fetchProgress(
-            (input, init) => withAliyunWaf(input, init, { fetchImpl: send }),
+            (input, init) => withWaf(input, init, { fetchImpl: send, state: wafState }),
             target, outgoing, requestTimeout, timeoutMs, onProgress,
           );
           if (!response.ok) {
-            const body = (response.headers.get("content-type") ?? "").includes("text/event-stream") ? "" : await response.clone().text().then((text) => text.slice(0, 256 * 1024)).catch(() => "");
+            const contentType = response.headers.get("content-type") ?? "";
+            const body = contentType.includes("text/event-stream") ? "" : await readBodyPrefix(response.clone().body, FAILURE_BODY_LIMIT);
             await reportFailure(failureProvider,
-              { ...attemptInfo, status: response.status, contentType: response.headers.get("content-type") ?? undefined,
-                responseHeaders: redactHeaders(failureProvider, response.headers),
-                responseBody: redactText(failureProvider, body) },
+              { ...attemptInfo, status: response.status, contentType: contentType || undefined,
+                responseHeaders: response.headers, responseBody: body },
               "http_error", response.statusText || `HTTP ${response.status}`);
           } else if (response.headers.get("content-type")?.includes("text/event-stream")) {
             return trackResponse(failureProvider, attemptInfo, response, incomingAccountId);
@@ -390,7 +534,7 @@ export async function createSessionTransport(options: PolicyOptions,
     if (imageRoute) {
       // Keep multipart edits byte-exact and replayable across upstream attempts.
       headers.delete("x-openai-actor-authorization");
-      const response = await trackedFetch(req.url, { method: "POST", headers, body: await req.arrayBuffer(),
+      const response = await trackedFetch(req.url, { method: "POST", headers, body: await readBytes(req.body, BODY_LIMIT),
         redirect: "error", signal: requestSignal });
       return copyBody(response, stream(response));
     }
@@ -496,7 +640,7 @@ export async function createSessionTransport(options: PolicyOptions,
       original.messages = nonEmptyMessages(original.messages);
       if (original.previous_response_id || original.conversation || original.background) throw new HTTPError(400, "unsupported_session_reference", "Non-Responses upstreams require full messages, without Responses session references");
       const sessionKey = clientSessionKey(headers, original);
-      await locks.run(namespace + ":" + (sessionKey ? "session:" + sessionKey : randomUUID()), signal, async () => {
+      await runSerialized(sessionKey ? namespace + ":session:" + sessionKey : undefined, async () => {
         await loadAffinity(sessionKey ? "session:" + sessionKey : "request:" + randomUUID(), !!sessionKey);
         const session = sessionKey ? await store.get(namespace, "session", sessionKey) : null;
         let { requests } = rotationState(session, requestLimit);
@@ -532,7 +676,8 @@ export async function createSessionTransport(options: PolicyOptions,
         if (compacted && replayKeys.length) await store.put(namespace, "prefix", replayKeys.at(-1)!, { input: body.messages, affinityKey: affinity?.binding?.key });
         const notice = prefixes(progress, compacted && policy.compactionNotice ? compactionNotice(protocol, original, compacted[COMPACTION_KIND], body.messages.length) : null);
         const noticeOutput = await startNotice(original, notice);
-        const response = await upstream("POST", upstreamURL, withContextWindowPrompt(body, protocol, policy));
+        const outgoingPayload = withContextWindowPrompt(body, protocol, policy);
+        const response = await upstream("POST", upstreamURL, outgoingPayload);
         if (!response.ok) return rejectInference(response, noticeOutput);
         let committed = false;
         const commit = async () => {
@@ -546,13 +691,13 @@ export async function createSessionTransport(options: PolicyOptions,
           try { await relayMessageSSE(response, noticeOutput ? notice!.writer(noticeOutput) : stream(response), protocol, commit, original.n ?? 1, () => onUpstreamAttribution?.("", "failed")); }
           catch (error) { diagnostic?.({ event: "inference_stream_failed", ...failureDetails(error, signal) }); throw error; }
         } else {
-          const text = await response.text();
+          const text = await readText(response.body, BODY_LIMIT);
           let reply;
           try { reply = JSON.parse(text); } catch {}
           if (noticeOutput && reply?.error) throw upstreamError(response.status, reply.error);
           if (response.ok && replyFailed(protocol, response.headers.get("content-type"), text)) {
             onUpstreamAttribution?.("", "failed");
-            await reportFailure(provider, failureAttempt(provider, "POST", upstreamURL.href, headers, text, incomingAccountId),
+            await reportFailure(provider, responseFailure(failureAttempt(provider, "POST", upstreamURL.href, headers, outgoingPayload, incomingAccountId), response, text),
               "http_error_envelope", "上游返回错误响应", incomingAccountId);
           }
           const terminal = protocol === "chat" ? Array.isArray(reply?.choices) && reply.choices.length >= (original.n ?? 1) && reply.choices.every((c: JsonObject) => c?.message && c.finish_reason)
@@ -569,13 +714,20 @@ export async function createSessionTransport(options: PolicyOptions,
     const conversationURL = (id: string) => new URL(conversationsURL.toString() + "/" + encodeURIComponent(id));
 
     async function listConversation(id: string) {
-      const items: JsonObject[] = []; let after: string | undefined;
+      const items: JsonObject[] = []; let after: string | undefined, totalChars = 0;
       for (let page = 0; page < 1000; page++) {
         const url = new URL(conversationURL(id).toString() + "/items");
         url.searchParams.set("order", "asc"); url.searchParams.set("limit", "100");
         if (after) url.searchParams.set("after", after);
-        const result = await json("GET", url);
+        const response = await upstream("GET", url);
+        if (!response.ok) { await response.body?.cancel(); throw new HTTPError(502, "upstream_state_unavailable", "Unable to read or create upstream session state"); }
+        const text = await readText(response.body, BODY_LIMIT);
+        totalChars += text.length;
+        if (totalChars > CONVERSATION_BYTE_LIMIT) throw new HTTPError(502, "upstream_state_too_large", "Upstream conversation exceeds the size limit");
+        let result: JsonObject;
+        try { result = JSON.parse(text); } catch { throw new HTTPError(502, "invalid_json", "Invalid JSON response"); }
         if (!Array.isArray(result.data)) throw new HTTPError(502, "invalid_upstream_state", "Invalid upstream conversation items");
+        if (items.length + result.data.length > CONVERSATION_ITEM_LIMIT) throw new HTTPError(502, "upstream_state_too_large", "Upstream conversation exceeds the item limit");
         items.push(...result.data);
         if (!result.has_more) return items;
         const next = result.last_id ?? result.data.at(-1)?.id;
@@ -588,7 +740,8 @@ export async function createSessionTransport(options: PolicyOptions,
     if (route !== "responses" || req.method !== "POST") {
       // Management calls use the same durable alias as inference calls.
       const segments = route.split("/"), kind = segments[0], id = segments[1] && decodeURIComponent(segments[1]);
-      await locks.run(namespace + ":" + (kind === "conversations" ? id : "response:" + id), signal, async () => {
+      const lockKey = id ? namespace + ":" + (kind === "conversations" ? id : "response:" + id) : undefined;
+      await runSerialized(lockKey, async () => {
         let target = new URL(route, upstreamURL);
         if (kind === "conversations") await loadAffinity(id ? "conversation:" + id : "request:" + randomUUID(), !!id);
         if (kind === "conversations" && id) {
@@ -633,8 +786,9 @@ export async function createSessionTransport(options: PolicyOptions,
     if (original.conversation && (typeof conversationId !== "string" || !conversationId)) throw new HTTPError(400, "invalid_conversation", "conversation must name an existing conversation ID");
     const previous = original.previous_response_id;
     const sessionKey = clientSessionKey(headers, original);
-    const key = namespace + ":" + (conversationId ? conversationId
-      : sessionKey ? "session:" + sessionKey : previous ? "response:" + previous : "response:" + randomUUID());
+    const key = conversationId ? namespace + ":" + conversationId
+      : sessionKey ? namespace + ":session:" + sessionKey
+        : previous ? namespace + ":response:" + previous : undefined;
     if (!compressionEnabled && requestLimit === undefined && !affinityEnabled) {
       const knownAlias = conversationId
         ? await store.get(namespace, "conversation", conversationId)
@@ -642,25 +796,26 @@ export async function createSessionTransport(options: PolicyOptions,
           : sessionKey ? await store.get(namespace, "session", sessionKey) : null;
       if (!knownAlias) {
         const outgoing = { ...original, input: nonEmptyMessages(inputItems(original.input)) };
+        const outgoingText = JSON.stringify(outgoing);
         const response = await trackedFetch(req.url, { method: req.method, headers,
-          body: JSON.stringify(outgoing), signal: requestSignal, redirect: "error" });
+          body: outgoingText, signal: requestSignal, redirect: "error" });
         if (!response.ok) { await copyBody(response, stream(response)); return; }
         if (response.headers.get("content-type")?.includes("text/event-stream")) {
           await relaySSE(response, stream(response), { input: [], stream: true }, () => {}, () => {},
             () => onUpstreamAttribution?.("", "failed"));
           return;
         }
-        const text = await response.text();
+        const text = await readText(response.body, BODY_LIMIT);
         if (replyFailed(protocol, response.headers.get("content-type"), text)) {
           onUpstreamAttribution?.("", "failed");
-          await reportFailure(provider, failureAttempt(provider, req.method, req.url, headers, text, incomingAccountId),
+          await reportFailure(provider, responseFailure(failureAttempt(provider, req.method, req.url, headers, outgoingText, incomingAccountId), response, text),
             "http_error_envelope", "上游返回错误响应", incomingAccountId);
         }
         await copyBody(new Response(text, { status: response.status, statusText: response.statusText, headers: response.headers }), stream(response));
         return;
       }
     }
-    await locks.run(key, signal, async () => {
+    await runSerialized(key, async () => {
       const priorAffinity = previous ? (await store.get(namespace, "response", previous))?.affinityId : undefined;
       await loadAffinity(conversationId ? "conversation:" + conversationId : priorAffinity
         ?? (sessionKey ? "session:" + sessionKey : "request:" + randomUUID()), !!(conversationId || priorAffinity || sessionKey));
@@ -817,7 +972,8 @@ export async function createSessionTransport(options: PolicyOptions,
         alias = { ...alias!, pending };
         await store.put(namespace, "conversation", conversationId, alias);
       }
-      const response = await upstream("POST", upstreamURL, withContextWindowPrompt(body, protocol, policy));
+      const outgoingPayload = withContextWindowPrompt(body, protocol, policy);
+      const response = await upstream("POST", upstreamURL, outgoingPayload);
       if (response.ok) {
         pending.upstreamSessionId = upstreamSessionId;
         pending.requests = requests + 1;
@@ -886,13 +1042,13 @@ export async function createSessionTransport(options: PolicyOptions,
         catch (error) { diagnostic?.({ event: "inference_stream_failed", ...failureDetails(error, signal) }); throw error; }
       }
       else {
-        const text = await response.text();
+        const text = await readText(response.body, BODY_LIMIT);
         let reply;
         try { reply = JSON.parse(text); } catch {}
         if (noticeOutput && reply?.error) throw upstreamError(response.status, reply.error);
         if (response.ok && replyFailed(protocol, response.headers.get("content-type"), text)) {
           onUpstreamAttribution?.("", "failed");
-          await reportFailure(provider, failureAttempt(provider, "POST", upstreamURL.href, headers, text, incomingAccountId),
+          await reportFailure(provider, responseFailure(failureAttempt(provider, "POST", upstreamURL.href, headers, outgoingPayload, incomingAccountId), response, text),
             "http_error_envelope", "上游返回错误响应", incomingAccountId);
         }
         await commit(reply);

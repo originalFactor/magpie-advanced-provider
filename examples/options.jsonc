@@ -237,13 +237,13 @@
       // waitForReply(peer,afterId) 等同对话下一条非本人消息；clickButton(peer,messageId,text) 只点击唯一同名回调按钮并返回应答文字。
       // 同账号排队、连接和等回复共用签到总超时。替换示例对话和成功文本，不回传正文。
       // "checkin": { "type": "code", "source": "if (!ctx.telegram) return { outcome: 'failed' }; const peer = '@example_checkin_bot'; const sent = await ctx.telegram.sendMessage(peer, '/checkin'); const reply = await ctx.telegram.waitForReply(peer, sent.id); return { outcome: reply.text === '今日签到成功' ? 'claimed' : 'failed' };", "timeoutMs": 15000 },
-      // ctx 提供 id/baseURL/baseURLs/protocol/key/keys/credential/refreshToken/headers/provider/signal/fetch；签到请求通过 wafer-ts 与纯 JS 阿里云 WAF 求解器处理挑战。
-      // 阿里云 WAF 求解请求读取 HTTPS_PROXY/HTTP_PROXY/ALL_PROXY 与 NO_PROXY；Cloudflare 浏览器求解需在运行环境安装 patchright 和 Chromium。
+      // ctx 提供 id/baseURL/baseURLs/protocol/key/keys/credential/refreshToken/headers/provider/signal/fetch；签到请求通过 wafer-ts 自动处理 ACW、阿里云 WAF、Baxia 与 Cloudflare 挑战。
+      // 阿里云 WAF 验证码由本地 happy-dom 求解，求解请求读取 HTTPS_PROXY/HTTP_PROXY/ALL_PROXY 与 NO_PROXY；Cloudflare 浏览器求解需在运行环境安装 patchright 和 Chromium。
       // Turnstile 独立 token 求解不属于 wafer-ts 接口。
       // 自定义 ctx.refreshToken 来自配置（省略为空字符串），刷新与持久化由自定义代码负责。
       // checkin.headers 仅作用于签到并覆盖固定 headers，不要放认证信息或 Cookie；配置页“签到请求头”可生成随机 UA。
       // ctx.fetch 默认附带合并后的固定 headers 与 checkin.headers（不含认证和 Cookie），请求自身的 headers 优先；需要认证时显式传 headers: ctx.headers。
-      // 仅使用首个地址，不逐 key 签到；挑战成功后 wafer-ts 最多重放一次请求。
+      // 仅使用首个地址，不逐 key 签到；检测到 WAF 挑战后 wafer-ts 自动求解并重放原请求。
       // outcome: claimed/done/ineligible/inactive/captcha/failed，可附 credit/streak/message/until，详见 README。
       // timeoutMs 默认 30000，至少 100，不支持 0；只能取消协作式异步任务，不能中断同步死循环。
       "checkin": false,

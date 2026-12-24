@@ -4,6 +4,7 @@ import type { ModelConfig, ModelMap, ProviderConfig } from "./provider-config.ts
 import type { ProviderDescriptor } from "./service-contract.ts";
 import { clientSessionKey } from "./session-identity.ts";
 import { BODY_LIMIT, readText } from "./session-http.ts";
+import { FAILURE_BODY_LIMIT } from "./request-history.ts";
 import { SessionStore, hash } from "./session-store.ts";
 import { TAKEOVER_PROVIDER_ID, TAKEOVER_SYNTHETIC_KEY_ID, type TakeoverModelMetadata, type TakeoverRoutingConfig } from "./takeover-config.ts";
 import {
@@ -176,8 +177,39 @@ function redactHeaderRecord(headers: HeadersInit | undefined, secret?: string): 
   return result;
 }
 
-function redactText(secret: string | undefined, text: string, max = 256 * 1024) {
+function redactText(secret: string | undefined, text: string, max = FAILURE_BODY_LIMIT) {
   return withoutSecrets(text, secret).slice(0, max);
+}
+
+async function readLimitedText(body: ReadableStream<Uint8Array> | null, limit: number): Promise<string> {
+  if (!body) return "";
+  const reader = body.getReader(), decoder = new TextDecoder(), parts: string[] = [];
+  let size = 0;
+  const append = (text: string) => {
+    if (!text) return;
+    const last = parts.at(-1);
+    if (last !== undefined && last.length + text.length <= 4096) parts[parts.length - 1] = last + text;
+    else parts.push(text);
+  };
+  try {
+    for (;;) {
+      const part = await reader.read();
+      if (part.done) break;
+      if (!part.value?.byteLength) continue;
+      const remaining = limit - size;
+      if (part.value.byteLength > remaining) {
+        if (remaining > 0) append(decoder.decode(part.value.subarray(0, remaining), { stream: true }));
+        void reader.cancel().catch(() => {});
+        break;
+      }
+      size += part.value.byteLength;
+      append(decoder.decode(part.value, { stream: true }));
+    }
+  } finally {
+    try { reader.releaseLock(); } catch { /* The reader may already be cancelled. */ }
+  }
+  append(decoder.decode());
+  return parts.join("");
 }
 
 
@@ -248,7 +280,7 @@ export class TakeoverRouter {
   private readonly providers: TakeoverProviderView[];
   private readonly store: SessionStore;
   private readonly started: Promise<void>;
-  private readonly providerModels = new Map<string, Promise<Map<string, ModelMap>>>();
+  private readonly providerModels = new Map<string, { promise: Promise<Map<string, ModelMap>>; expires: number }>();
   private readonly failureSink?: TakeoverFailureSink;
   private catalogCache?: Promise<Map<string, CatalogEntry>>;
   private readonly queues = new Map<string, Promise<void>>();
@@ -257,6 +289,7 @@ export class TakeoverRouter {
     this.config = options.config;
     this.providers = options.providers;
     this.failureSink = options.failureSink;
+    for (const provider of this.providers) for (const account of provider.accounts) for (const key of account.keys) if (key.length > 7) this.secrets.add(key);
     this.store = new SessionStore(options.stateDir);
     this.started = this.store.start();
     this.descriptor = {
@@ -271,7 +304,8 @@ export class TakeoverRouter {
   }
 
   private loadProviderModels(provider: TakeoverProviderView, refresh = false) {
-    let pending = refresh ? undefined : this.providerModels.get(provider.id);
+    const cached = refresh ? undefined : this.providerModels.get(provider.id);
+    let pending = cached && cached.expires > Date.now() ? cached.promise : undefined;
     if (!pending) {
       pending = (async () => {
         const accounts = new Map<string, ModelMap>();
@@ -281,7 +315,13 @@ export class TakeoverRouter {
         }));
         return accounts;
       })();
-      this.providerModels.set(provider.id, pending);
+      this.providerModels.delete(provider.id);
+      this.providerModels.set(provider.id, { promise: pending, expires: Date.now() + 10 * 60_000 });
+      while (this.providerModels.size > 128) {
+        const oldest = this.providerModels.keys().next().value;
+        if (oldest === undefined) break;
+        this.providerModels.delete(oldest);
+      }
     }
     return pending;
   }
@@ -382,16 +422,15 @@ export class TakeoverRouter {
     responseHeaders?: Record<string, string> | null; responseBody?: string | null;
   }) {
     if (!this.failureSink) return;
-    for (const provider of this.providers) for (const account of provider.accounts) for (const key of account.keys) this.secrets.add(key);
     void this.failureSink.recordFailure(TAKEOVER_PROVIDER_ID, `${candidate.providerId}/${candidate.accountKeyId}:${candidate.keyHash}`, {
       at: Date.now(), method: "POST", url: request.url,
       status: input.status ?? null, contentType: input.contentType ?? null,
       error: input.error,
       errorMessage: this.scrub(input.detail.message || input.detail.code || input.error).slice(0, 4096),
       requestHeaders: Object.fromEntries(Object.entries(input.requestHeaders).map(([name, value]) => [name, this.scrub(value)])),
-      requestBody: input.requestBody === null ? null : this.scrub(input.requestBody).slice(0, 256 * 1024),
+      requestBody: input.requestBody === null ? null : this.scrub(input.requestBody).slice(0, FAILURE_BODY_LIMIT),
       responseHeaders: input.responseHeaders ?? null,
-      responseBody: input.responseBody === null || input.responseBody === undefined ? null : this.scrub(input.responseBody).slice(0, 256 * 1024),
+      responseBody: input.responseBody === null || input.responseBody === undefined ? null : this.scrub(input.responseBody).slice(0, FAILURE_BODY_LIMIT),
     }).catch(() => {});
   }
 
@@ -417,13 +456,21 @@ export class TakeoverRouter {
     const previous = this.queues.get(key) ?? Promise.resolve();
     const current = previous.then(() => gate);
     this.queues.set(key, current);
-    await Promise.race([
-      previous,
-      new Promise<never>((_, reject) => {
-        if (signal.aborted) return reject(signal.reason ?? new Error("aborted"));
-        signal.addEventListener("abort", () => reject(signal.reason ?? new Error("aborted")), { once: true });
-      }),
-    ]);
+    let onAbort: (() => void) | undefined;
+    const cleanup = () => { if (onAbort) signal.removeEventListener("abort", onAbort); };
+    try {
+      await new Promise<void>((resolve, reject) => {
+        if (signal.aborted) { reject(signal.reason ?? new Error("aborted")); return; }
+        onAbort = () => reject(signal.reason ?? new Error("aborted"));
+        signal.addEventListener("abort", onAbort, { once: true });
+        previous.then(() => { cleanup(); resolve(); }, (error) => { cleanup(); reject(error); });
+      });
+    } catch (error) {
+      cleanup();
+      release();
+      if (this.queues.get(key) === current) this.queues.delete(key);
+      throw error;
+    }
     return () => {
       release();
       if (this.queues.get(key) === current) this.queues.delete(key);
@@ -549,7 +596,7 @@ export class TakeoverRouter {
       }
       if (request.signal.aborted) { void response.body?.cancel().catch(() => {}); return { failure: { status: 499, message: "请求已取消", error: "cancelled" }, retryable: false }; }
       if (!response.ok) {
-        const text = await response.text().catch(() => "");
+        const text = await readLimitedText(response.body, FAILURE_BODY_LIMIT).catch(() => "");
         const contentTypeHeader = response.headers.get("content-type");
         const headers = redactHeaderRecord(response.headers, candidate.key);
         const body = redactText(candidate.key, text);
@@ -595,7 +642,7 @@ export class TakeoverRouter {
           requestHeaders: baseRequestHeaders, requestBody: bodyText, responseHeaders, responseBody: redactText(candidate.key, collected.raw) });
         return { failure: { status: detail.status ?? 502, error: streamFailure.error, code: streamFailure.code, message: detail.message }, retryable: true };
       }
-      const text = await response.text().catch(() => "");
+      const text = await readLimitedText(response.body, BODY_LIMIT).catch(() => "");
       lastResponseMeta.body = redactText(candidate.key, text);
       let canonicalResponse: CanonicalResponse;
       try {
@@ -677,19 +724,30 @@ export class TakeoverRouter {
     const usage = { inputTokens: 0, outputTokens: 0 };
     let finish: CanonicalResponse["finishReason"] | undefined;
     let failure: StreamAttemptFailure | undefined;
+    let collected = 0;
+    const append = (value: string): boolean => {
+      collected += value.length;
+      if (collected <= BODY_LIMIT) return true;
+      failure ??= { error: "incomplete", message: "上游响应超过大小限制", parts };
+      return false;
+    };
     try {
       for await (const event of streamEvents(targetProtocol, stream)) {
+        if (failure) break;
         if (event.type === "text") {
           const last = parts.at(-1);
+          if (!append(event.text)) break;
           if (last?.type === "text") last.text += event.text; else if (event.text) parts.push({ type: "text", text: event.text });
         } else if (event.type === "reasoning") {
           const last = parts.at(-1);
+          if (!append(event.text)) break;
           if (last?.type === "reasoning") last.text += event.text; else if (event.text) parts.push({ type: "reasoning", text: event.text });
         } else if (event.type === "tool_start") {
           const tool: Extract<CanonicalPart, { type: "tool_call" }> = { type: "tool_call", id: event.id, name: event.name, arguments: "" };
           parts.push(tool); tools.set(event.index, tool);
         } else if (event.type === "tool_args") {
-          const tool = tools.get(event.index); if (tool) tool.arguments += event.delta;
+          const tool = tools.get(event.index);
+          if (tool) { if (!append(event.delta)) break; tool.arguments += event.delta; }
         } else if (event.type === "usage") {
           if (event.inputTokens !== undefined) usage.inputTokens = event.inputTokens;
           if (event.outputTokens !== undefined) usage.outputTokens = event.outputTokens;

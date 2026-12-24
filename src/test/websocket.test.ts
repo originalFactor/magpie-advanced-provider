@@ -13,7 +13,7 @@ import { connectService } from "../lib/service-client.ts";
 import { serviceDirectory } from "../lib/service-contract.ts";
 import { acceptKey, createFrameDecoder, encodeFrame, type DecodedFrame } from "../lib/websocket-frames.ts";
 import { prepareRuntime } from "../lib/provider-runtime.ts";
-import { createUpstreamWebSocket, WebSocketUnavailableError } from "../lib/upstream-websocket.ts";
+import { createUpstreamWebSocket, WebSocketUnavailableError, type Connection } from "../lib/upstream-websocket.ts";
 
 // A minimal RFC 6455 client against a raw `http.createServer` mock upstream
 // that accepts upgrades with a configurable handshake policy.
@@ -529,4 +529,99 @@ test("原生压缩的 compaction_trigger 与随后的推理都走 WebSocket", as
   assert.equal((upstream.frames[0].input as Record<string, unknown>[]).at(-1)?.type, "compaction_trigger");
   assert.ok((upstream.frames[1].input as Record<string, unknown>[]).some((item) => item.type === "compaction"));
   assert.deepEqual(upstream.httpRequests, []);
+});
+
+test("上游 WebSocket 流式响应按字节施加背压并限制缓冲", async (t) => {
+  const connections: { connection: Connection; counts: { pause: number; resume: number; close: number } }[] = [];
+  const upstream = createUpstreamWebSocket({
+    openSocket: async () => {
+      let listener: Connection["listener"], open = true;
+      const counts = { pause: 0, resume: 0, close: 0 };
+      const connection: Connection = {
+        get open() { return open; }, createdAt: Date.now(),
+        get listener() { return listener; }, set listener(value) { listener = value; },
+        pause() { counts.pause++; }, resume() { counts.resume++; },
+        send() {
+          queueMicrotask(() => listener?.message(JSON.stringify({ type: "response.created", response: { id: "r", status: "in_progress" } })));
+          return true;
+        },
+        close() { counts.close++; open = false; listener?.closed(); },
+      };
+      connections.push({ connection, counts });
+      return connection;
+    },
+  });
+  t.after(() => upstream.close());
+  const request = (authorization: string) => upstream.fetch("https://ws.test/v1/responses", {
+    method: "POST", headers: { authorization }, body: JSON.stringify({ model: "m", stream: true }),
+  });
+  const response = await request("Bearer backpressure");
+  const connection = connections[0]!;
+  const listener = connection.connection.listener!;
+  for (let index = 0; index < 300; index++) listener.message(JSON.stringify({ type: "response.output_text.delta", delta: "a".repeat(2048) }));
+  assert.ok(connection.counts.pause >= 1);
+  assert.equal(connection.counts.close, 0);
+  listener.message(JSON.stringify({ type: "response.completed", response: { id: "r", status: "completed" } }));
+  const text = await response.text();
+  assert.equal((text.match(/event: response\.output_text\.delta/g) ?? []).length, 300);
+  assert.match(text, /response\.completed/);
+  assert.ok(connection.counts.resume >= 1);
+
+  const overflow = await request("Bearer overflow");
+  connections[1]!.connection.listener!.message(JSON.stringify({ type: "response.output_text.delta", delta: "x".repeat(5 * 1024 * 1024) }));
+  await assert.rejects(overflow.text(), /size limit/);
+});
+
+test("上游 WebSocket 空闲连接按通道和总数回收", async (t) => {
+  let opened = 0;
+  const closed: boolean[] = [];
+  const upstream = createUpstreamWebSocket({
+    openSocket: async () => {
+      const index = opened++;
+      let listener: Connection["listener"], open = true;
+      closed[index] = false;
+      const connection: Connection = {
+        get open() { return open; }, createdAt: Date.now(),
+        get listener() { return listener; }, set listener(value) { listener = value; },
+        pause() {}, resume() {},
+        send() {
+          queueMicrotask(() => {
+            listener?.message(JSON.stringify({ type: "response.created", response: { id: "r", status: "in_progress" } }));
+            listener?.message(JSON.stringify({ type: "response.completed", response: { id: "r", status: "completed" } }));
+          });
+          return true;
+        },
+        close() { open = false; closed[index] = true; listener?.closed(); },
+      };
+      return connection;
+    },
+  });
+  t.after(() => upstream.close());
+  const request = () => upstream.fetch("https://ws.test/v1/responses", {
+    method: "POST", headers: { authorization: "Bearer pooled" }, body: JSON.stringify({ model: "m", stream: true }),
+  });
+  const responses = await Promise.all([request(), request(), request()]);
+  await Promise.all(responses.map((response) => response.text()));
+  assert.equal(opened, 3);
+  assert.deepEqual(closed, [true, false, false]);
+  const reused = await request();
+  await reused.text();
+  assert.equal(opened, 3);
+});
+
+test("上游终态帧与关闭帧同块到达时仍完成响应", async (t) => {
+  const upstream = await mockUpstream(t, {
+    respond: (_frame, socket) => {
+      socket.socket.write(Buffer.concat([
+        Buffer.from(encodeFrame(created("r1"), false)),
+        Buffer.from(encodeFrame(completed("r1"), false)),
+        Buffer.from([0x88, 0]),
+      ]));
+    },
+  });
+  const post = await wsRuntime(t, upstream.port);
+  const response = await post({ stream: true });
+  const text = await response.text();
+  assert.match(text, /event: response\.created/);
+  assert.match(text, /event: response\.completed/);
 });

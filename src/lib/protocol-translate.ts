@@ -1,4 +1,5 @@
 import type { JsonObject, Protocol } from "./types.ts";
+import { createSseParser, SSE_EVENT_LIMIT, type SseFrame } from "./sse.ts";
 
 export class TranslationError extends Error {
   constructor(message: string) { super(message); this.name = "TranslationError"; }
@@ -625,37 +626,33 @@ export function encodeInferenceResponse(protocol: Protocol, response: CanonicalR
 
 interface SseEvent { event?: string; data: string }
 
+function parseSseFrame(frame: SseFrame): SseEvent | undefined {
+  let event: string | undefined;
+  const data: string[] = [];
+  for (const line of frame.block.split(/\r?\n/)) {
+    if (line.startsWith(":")) continue;
+    if (line.startsWith("event:")) event = line.slice(6).trim();
+    else if (line.startsWith("data:")) data.push(line.slice(5).trimStart());
+  }
+  return data.length ? { ...(event ? { event } : {}), data: data.join("\n") } : undefined;
+}
+
 async function* readSse(body: ReadableStream<Uint8Array>): AsyncGenerator<SseEvent> {
   const reader = body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "", completed = false;
+  const parser = createSseParser();
+  let completed = false;
   try {
     while (true) {
       const { done, value } = await reader.read();
       if (done) { completed = true; break; }
-      buffer += decoder.decode(value, { stream: true });
-      let boundary: RegExpExecArray | null;
-      while ((boundary = /\r?\n\r?\n/.exec(buffer))) {
-        const block = buffer.slice(0, boundary.index);
-        buffer = buffer.slice(boundary.index + boundary[0].length);
-        let event: string | undefined, data: string[] = [];
-        for (const line of block.split(/\r?\n/)) {
-          if (line.startsWith(":")) continue;
-          if (line.startsWith("event:")) event = line.slice(6).trim();
-          else if (line.startsWith("data:")) data.push(line.slice(5).trimStart());
-        }
-        if (data.length) yield { ...(event ? { event } : {}), data: data.join("\n") };
+      for (const frame of parser.push(value)) {
+        const event = parseSseFrame(frame);
+        if (event) yield event;
       }
     }
-    buffer += decoder.decode();
-    const rest = buffer.trim();
-    if (rest) {
-      let event: string | undefined, data: string[] = [];
-      for (const line of rest.split(/\r?\n/)) {
-        if (line.startsWith("event:")) event = line.slice(6).trim();
-        else if (line.startsWith("data:")) data.push(line.slice(5).trimStart());
-      }
-      if (data.length) yield { ...(event ? { event } : {}), data: data.join("\n") };
+    for (const frame of parser.flush()) {
+      const event = parseSseFrame(frame);
+      if (event) yield event;
     }
   } finally {
     if (!completed) await reader.cancel().catch(() => {});
@@ -811,9 +808,16 @@ function mapReasonForChat(reason: CanonicalResponse["finishReason"]) {
 
 function encodeResponsesStream(events: AsyncGenerator<CanonicalStreamEvent>, publicModel: string, id: string, created: number): ReadableStream<Uint8Array> {
   let text = "", toolCounter = 0, nextOutput = 0, messageIndex: number | undefined, finished = false;
+  let outputChars = 0;
   const toolEntries: { index: number; outputIndex: number; item: JsonObject; args: string }[] = [];
   let usage = { inputTokens: 0, outputTokens: 0 };
   let finish: CanonicalResponse["finishReason"] = "stop";
+  const tooLarge = (controller: ReadableStreamDefaultController<Uint8Array>) => {
+    finished = true;
+    controller.enqueue(sse("error", { type: "error", code: "output_too_large", message: "Translated response exceeds the size limit", param: null }));
+    controller.close();
+    void events.return(undefined).catch(() => {});
+  };
   const fullResponse = (status: string) => ({
     id, object: "response", created_at: created, status, model: publicModel,
     output: [
@@ -838,6 +842,8 @@ function encodeResponsesStream(events: AsyncGenerator<CanonicalStreamEvent>, pub
             controller.enqueue(sse("response.output_item.added", { type: "response.output_item.added", output_index: messageIndex, item: { id: `${id}_msg`, type: "message", status: "in_progress", role: "assistant", content: [] } }));
             controller.enqueue(sse("response.content_part.added", { type: "response.content_part.added", item_id: `${id}_msg`, output_index: messageIndex, content_index: 0, part: { type: "output_text", text: "", annotations: [] } }));
           }
+          outputChars += event.text.length;
+          if (outputChars > SSE_EVENT_LIMIT) { tooLarge(controller); return; }
           text += event.text;
           controller.enqueue(sse("response.output_text.delta", { type: "response.output_text.delta", item_id: `${id}_msg`, output_index: messageIndex, content_index: 0, delta: event.text }));
           return;
@@ -856,8 +862,9 @@ function encodeResponsesStream(events: AsyncGenerator<CanonicalStreamEvent>, pub
         if (event.type === "tool_args") {
           const entry = toolEntries.find((item) => item.index === event.index);
           if (!entry) continue;
+          outputChars += event.delta.length;
+          if (outputChars > SSE_EVENT_LIMIT) { tooLarge(controller); return; }
           entry.args += event.delta;
-          entry.item.arguments = entry.args;
           controller.enqueue(sse("response.function_call_arguments.delta", { type: "response.function_call_arguments.delta", item_id: entry.item.id as string, output_index: entry.outputIndex, delta: event.delta }));
           return;
         }
@@ -876,6 +883,7 @@ function encodeResponsesStream(events: AsyncGenerator<CanonicalStreamEvent>, pub
           finished = true;
           for (const entry of toolEntries) {
             entry.item.status = "completed";
+            entry.item.arguments = entry.args;
             controller.enqueue(sse("response.output_item.done", { type: "response.output_item.done", output_index: entry.outputIndex, item: entry.item }));
           }
           const completed = fullResponse(finish === "length" ? "incomplete" : "completed");
@@ -1001,14 +1009,19 @@ export async function collectStreamResponse(events: AsyncGenerator<CanonicalStre
   const parts: CanonicalPart[] = [];
   let finish: CanonicalResponse["finishReason"] | undefined;
   let error: string | undefined;
+  let chars = 0;
   const usage = { inputTokens: 0, outputTokens: 0 };
   const toolByIndex = new Map<number, Extract<CanonicalPart, { type: "tool_call" }>>();
   for await (const event of events) {
     if (event.type === "text") {
+      chars += event.text.length;
+      if (chars > SSE_EVENT_LIMIT) return { error: "上游流输出超过大小限制" };
       const last = parts.at(-1);
       if (last?.type === "text") last.text += event.text;
       else if (event.text) parts.push({ type: "text", text: event.text });
     } else if (event.type === "reasoning") {
+      chars += event.text.length;
+      if (chars > SSE_EVENT_LIMIT) return { error: "上游流输出超过大小限制" };
       const last = parts.at(-1);
       if (last?.type === "reasoning") last.text += event.text;
       else if (event.text) parts.push({ type: "reasoning", text: event.text });
@@ -1017,7 +1030,11 @@ export async function collectStreamResponse(events: AsyncGenerator<CanonicalStre
       parts.push(tool); toolByIndex.set(event.index, tool);
     } else if (event.type === "tool_args") {
       const tool = toolByIndex.get(event.index);
-      if (tool) tool.arguments += event.delta;
+      if (tool) {
+        chars += event.delta.length;
+        if (chars > SSE_EVENT_LIMIT) return { error: "上游流输出超过大小限制" };
+        tool.arguments += event.delta;
+      }
     } else if (event.type === "usage") {
       if (event.inputTokens !== undefined) usage.inputTokens = event.inputTokens;
       if (event.outputTokens !== undefined) usage.outputTokens = event.outputTokens;

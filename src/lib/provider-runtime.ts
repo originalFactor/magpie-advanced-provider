@@ -5,10 +5,10 @@ import "../page/checkin-cron.ts";
 import "../../page/telegram-config.js";
 import { providerSettings, balanceStyle, providerBalanceCredentials, hasCheckinCredential, modelMap, providerBaseURLs, accountHeaders, providerCredentials, providerAccounts, resolveSummaryProvider, protocolOf } from "./provider-config.ts";
 import type { ModelConfig, ModelMap, ProviderAccount, ProviderConfig } from "./provider-config.ts";
+import { createWafState, withWaf } from "wafer-ts";
 import { createUpstreamFallback, type UpstreamFallback } from "./upstream-fallback.ts";
 import { createUpstreamWebSocket, type UpstreamWebSocket } from "./upstream-websocket.ts";
 import { createSessionTransport, type SessionTransport } from "./session-transport.ts";
-import { withAliyunWaf } from "./aliyun-waf.ts";
 import { enrichModels, loadModelCatalog } from "./model-metadata.ts";
 import { providerUsage, type ProviderUsage } from "./provider-balance.ts";
 import { createProviderCheckin, type ProviderCheckin } from "./provider-checkin.ts";
@@ -36,6 +36,25 @@ type NamedConfig = ProviderConfig & { id: string };
 
 // Magpie requires one module export per auth/provider hook pair.
 export const MAX_PROVIDERS = 64;
+
+const KEY_TRANSPORT_LIMIT = 64;
+const OVERVIEW_USAGE_CONCURRENCY = 4;
+
+function createLimiter(limit: number) {
+  let active = 0;
+  const queue: (() => void)[] = [];
+  const release = () => {
+    const next = queue.shift();
+    if (next) next();
+    else active--;
+  };
+  return async <T>(task: () => Promise<T>): Promise<T> => {
+    if (active >= limit) await new Promise<void>((resolve) => queue.push(resolve));
+    else active++;
+    try { return await task(); }
+    finally { release(); }
+  };
+}
 
 function mergeConfig(target: JsonObject, source: JsonObject): JsonObject {
   for (const [key, value] of Object.entries(source)) {
@@ -305,6 +324,7 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: { reque
     if (entry?.config.enableWebSocket === true && protocolOf(entry.config) === "responses") webSockets.set(entry.id, createUpstreamWebSocket());
   }
   const providers = new Map<string, RuntimeProvider>();
+  const usageLimit = createLimiter(OVERVIEW_USAGE_CONCURRENCY);
   const runtimeProviders = prepared.map((entry) => entry ? prepareProvider(entry, scheduledCheckinResults.get(entry.id) ?? new Map()) : null);
   runtimeProviders.forEach((provider) => { if (provider) providers.set(provider.descriptor.id, provider); });
   let takeoverRouter: TakeoverRouter | undefined;
@@ -455,11 +475,21 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: { reque
       }
       const cacheKey = createHash("sha256").update(forcedKey).digest("hex");
       let pending = held.keyTransports.get(cacheKey);
-      if (!pending) {
-        const settings = settingsFor(held);
-        pending = transportDependencies(held, forcedKey).then((dependencies) => createSessionTransport(settings.transportOptions, dependencies));
+      if (pending) {
+        held.keyTransports.delete(cacheKey);
         held.keyTransports.set(cacheKey, pending);
-        pending.catch(() => { if (held.keyTransports.get(cacheKey) === pending) held.keyTransports.delete(cacheKey); });
+        return pending;
+      }
+      const settings = settingsFor(held);
+      pending = transportDependencies(held, forcedKey).then((dependencies) => createSessionTransport(settings.transportOptions, dependencies));
+      held.keyTransports.set(cacheKey, pending);
+      pending.catch(() => { if (held.keyTransports.get(cacheKey) === pending) held.keyTransports.delete(cacheKey); });
+      while (held.keyTransports.size > KEY_TRANSPORT_LIMIT) {
+        const oldest = held.keyTransports.keys().next().value;
+        if (oldest === undefined || oldest === cacheKey) break;
+        const evicted = held.keyTransports.get(oldest)!;
+        held.keyTransports.delete(oldest);
+        void evicted.then((transport) => transport.close()).catch(() => {});
       }
       return pending;
     };
@@ -589,7 +619,7 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: { reque
             keyId: item.keyId, accountName: item.config.name ?? item.keyId,
             history: await readHistory(historyId(item)),
             checkin: { enabled: !!item.config.checkin, eligible: !!item.config.checkin && hasCheckinCredential(item.config), ...(result === undefined ? {} : { result }) },
-            usage: await providerUsage(item.config),
+            usage: await usageLimit(() => providerUsage(item.config)),
           };
         }));
       },
@@ -684,16 +714,24 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: { reque
       scheduler?.stop();
       return retirement ??= (async () => {
         if (active) await drained.promise;
-        await scheduler?.close();
+        try { await scheduler?.close(); } catch {}
         for (const entry of prepared) if (entry) for (const held of entry.accounts) {
-          if (held.transport) await (await held.transport).close();
-          for (const pending of held.keyTransports.values()) {
+          if (held.transport) {
+            try { await (await held.transport).close(); } catch {}
+            held.transport = undefined;
+          }
+          const pendingTransports = [...held.keyTransports.values()];
+          held.keyTransports.clear();
+          for (const pending of pendingTransports) {
             try { await (await pending).close(); } catch { /* 失败的惰性传输无需关闭 */ }
           }
         }
-        for (const webSocket of webSockets.values()) await webSocket.close();
-        await takeoverRouter?.retire();
-        await requestHistory?.close();
+        for (const webSocket of [...webSockets.values()]) {
+          try { await webSocket.close(); } catch {}
+        }
+        webSockets.clear();
+        try { await takeoverRouter?.retire(); } catch {}
+        try { await requestHistory?.close(); } catch {}
       })();
     },
     registration: (id, signal) => run(id, p => p.registration(signal)),
@@ -739,7 +777,8 @@ async function fetchModels(config: ProviderAccount["config"], upstream: Upstream
   const headers = new Headers(config.headers ?? {});
   const isPool = Array.isArray(config.key) && config.key.length > 1;
   const models = new Map<string, ModelConfig>();
-  const wafFetch = (url: URL, init: RequestInit) => withAliyunWaf(url, init, { fetchImpl: fetch });
+  const wafState = createWafState();
+  const wafFetch = (url: URL, init: RequestInit): Promise<Response> => withWaf(url, init, { fetchImpl: fetch, state: wafState });
 
   // 账号池：首先通过 upstream.fetch 获取第一个成功的 key（更新 fallback 队列），
   // 然后为其他 keys 单独尝试，聚合所有成功的 models
@@ -767,11 +806,11 @@ async function fetchModels(config: ProviderAccount["config"], upstream: Upstream
         for (const base of bases) {
           try {
             const keyHeaders = accountHeaders(headers, key, protocol);
-            const response = await withAliyunWaf(new URL("models", base), {
+            const response = await withWaf(new URL("models", base), {
               headers: keyHeaders, redirect: "error", signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
               ...(config.http1Only === true ? { protocol: "http1.1" } : {}),
               ...(config.rejectUnauthorized === false ? { tls: { rejectUnauthorized: false } } : {}),
-            }, { fetchImpl: fetch });
+            }, { fetchImpl: fetch, state: wafState });
             if (response.ok) {
               collectModels(models, await response.json());
               break; // 该 key 成功后停止尝试其他 baseURLs

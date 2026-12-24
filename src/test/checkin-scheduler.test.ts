@@ -191,3 +191,24 @@ test("a slow account holds its lock; stopped and expired waiters never dispatch 
   assert.equal(calls, 1);
   assert.deepEqual(logs, ["info [magpie-advanced-provider] advanced-checkin main one claimed"]);
 });
+
+test("due check-ins run with bounded concurrency", async (t) => {
+  const { job } = await fixture(t);
+  let active = 0, peak = 0;
+  const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  t.mock.method(globalThis, "fetch", async () => {
+    active++;
+    peak = Math.max(peak, active);
+    if (active === 4) started.resolve();
+    await release.promise;
+    active--;
+    return new Response("ok");
+  });
+  const jobs = Array.from({ length: 6 }, (_, index) => job({ keyId: `key-${index}`, key: `secret-${index}`, cred: `cred-${index}` }));
+  const running = new CheckinScheduler(jobs).runDue();
+  await started.promise;
+  assert.equal(peak, 4);
+  release.resolve();
+  await running;
+  assert.equal(peak, 4);
+});

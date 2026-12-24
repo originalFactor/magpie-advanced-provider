@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, open, readFile, rename, unlink } from "node:fs/promises";
+import { mkdir, open, readdir, readFile, rename, stat, unlink, utimes } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import type { JsonObject } from "./types.ts";
@@ -72,6 +72,34 @@ type LockDatabase = Pick<DatabaseSync, "exec" | "close">;
 let databaseClass: Promise<new (file: string) => LockDatabase> | undefined;
 // Keep native handles strongly reachable while a streaming transaction waits.
 const activeDatabases = new Set<LockDatabase>();
+const activeLockFiles = new Map<string, number>();
+const lockCleanupAt = new Map<string, number>();
+const LOCK_FILE_TTL_MS = 24 * 60 * 60 * 1000;
+const LOCK_CLEANUP_INTERVAL_MS = 10 * 60 * 1000;
+
+async function cleanupLockFiles(directory: string) {
+  const now = Date.now(), previous = lockCleanupAt.get(directory) ?? 0;
+  if (now - previous < LOCK_CLEANUP_INTERVAL_MS) return;
+  if (lockCleanupAt.size >= 256) {
+    for (const [key, at] of lockCleanupAt) if (now - at >= LOCK_CLEANUP_INTERVAL_MS) lockCleanupAt.delete(key);
+    if (lockCleanupAt.size >= 256) {
+      const oldest = lockCleanupAt.keys().next().value;
+      if (oldest !== undefined) lockCleanupAt.delete(oldest);
+    }
+  }
+  lockCleanupAt.set(directory, now);
+  let names: string[];
+  try { names = await readdir(directory); } catch { return; }
+  for (const name of names) {
+    if (!name.endsWith(".sqlite")) continue;
+    const file = join(directory, name);
+    if (activeLockFiles.has(file)) continue;
+    try {
+      if (now - (await stat(file)).mtimeMs > LOCK_FILE_TTL_MS) await unlink(file);
+    } catch { /* Concurrent cleanup or an active process owns the file. */ }
+  }
+}
+
 async function openLockDatabase(file: string) {
   databaseClass ??= (async () => {
     if (globalThis.Bun) return (await import("bun:sqlite")).Database;
@@ -90,10 +118,21 @@ export class SessionLocks {
 
   async run<T>(key: string, signal: AbortSignal | null | undefined, fn: () => T | Promise<T>): Promise<T> {
     await mkdir(this.directory, { recursive: true, mode: 0o700 });
-    const db = await openLockDatabase(join(this.directory, hash(key) + ".sqlite"));
+    await cleanupLockFiles(this.directory);
+    const file = join(this.directory, hash(key) + ".sqlite");
+    activeLockFiles.set(file, (activeLockFiles.get(file) ?? 0) + 1);
+    let db: LockDatabase;
+    try { db = await openLockDatabase(file); }
+    catch (error) {
+      const count = (activeLockFiles.get(file) ?? 1) - 1;
+      if (count > 0) activeLockFiles.set(file, count); else activeLockFiles.delete(file);
+      throw error;
+    }
     activeDatabases.add(db);
     try {
       db.exec("PRAGMA busy_timeout = 0");
+      db.exec("PRAGMA cache_size = -256");
+      await utimes(file, new Date(), new Date()).catch(() => {});
       for (;;) {
         signal?.throwIfAborted();
         try {
@@ -108,6 +147,11 @@ export class SessionLocks {
       }
       try { signal?.throwIfAborted(); return await fn(); }
       finally { db.exec("ROLLBACK"); }
-    } finally { activeDatabases.delete(db); db.close(); }
+    } finally {
+      activeDatabases.delete(db);
+      db.close();
+      const count = (activeLockFiles.get(file) ?? 1) - 1;
+      if (count > 0) activeLockFiles.set(file, count); else activeLockFiles.delete(file);
+    }
   }
 }

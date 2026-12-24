@@ -1,6 +1,10 @@
 import { DiscoveryError } from "./provider-runtime.ts";
 import type { ServiceState } from "./service-config.ts";
 import { serviceVersion, staleMessage } from "./service-contract.ts";
+import { BODY_LIMIT, readBodyPrefix } from "./session-http.ts";
+import { createSseParser } from "./sse.ts";
+
+const MAX_PROVIDER_ERROR_BODY = 64 * 1024;
 
 function error(status: number, code: string, message: string) {
   return Response.json({ error: { code, message } }, { status, headers: { "Cache-Control": "no-store" } });
@@ -8,7 +12,7 @@ function error(status: number, code: string, message: string) {
 
 async function forwardWebSocketFrame(
   frameText: string, id: string, keyId: string, search: string, state: ServiceState,
-  send: (text: string) => void, signal: AbortSignal,
+  send: (text: string) => void | Promise<void>, signal: AbortSignal,
 ) {
   const current = state.current;
   let frame: Record<string, unknown>;
@@ -17,11 +21,11 @@ async function forwardWebSocketFrame(
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not an object");
     frame = parsed as Record<string, unknown>;
   } catch {
-    send(JSON.stringify({ type: "error", error: { code: "invalid_json", message: "无效的 WebSocket 消息" } }));
+    await send(JSON.stringify({ type: "error", error: { code: "invalid_json", message: "无效的 WebSocket 消息" } }));
     return;
   }
   if (frame.type !== "response.create") {
-    send(JSON.stringify({ type: "error", error: { code: "unsupported_message", message: `不支持的 WebSocket 消息类型：${String(frame.type)}` } }));
+    await send(JSON.stringify({ type: "error", error: { code: "unsupported_message", message: `不支持的 WebSocket 消息类型：${String(frame.type)}` } }));
     return;
   }
   const { type: _type, ...body } = frame;
@@ -35,41 +39,44 @@ async function forwardWebSocketFrame(
   try { response = await current.runtime.forward(id, keyId, outgoing); }
   catch { response = Response.json({ error: { code: "provider_failure", message: "供应商请求失败" } }, { status: 502 }); }
   if (!response.ok) {
-    const text = await response.text().catch(() => "");
+    const text = await readBodyPrefix(response.body, MAX_PROVIDER_ERROR_BODY).catch(() => "");
     let detail: unknown;
     try { detail = JSON.parse(text)?.error; } catch {}
-    send(JSON.stringify({ type: "error", error: detail ?? { code: "provider_failure", message: `上游返回 HTTP ${response.status}` } }));
+    await send(JSON.stringify({ type: "error", error: detail ?? { code: "provider_failure", message: `上游返回 HTTP ${response.status}` } }));
     return;
   }
   const contentType = response.headers.get("content-type") ?? "";
   if (!contentType.includes("text/event-stream")) {
-    const text = await response.text().catch(() => "");
+    const text = await readBodyPrefix(response.body, MAX_PROVIDER_ERROR_BODY).catch(() => "");
     let detail: unknown;
     try { detail = JSON.parse(text)?.error ?? { message: text.slice(0, 256) }; } catch { detail = { message: text.slice(0, 256) }; }
-    send(JSON.stringify({ type: "error", error: detail }));
+    await send(JSON.stringify({ type: "error", error: detail }));
     return;
   }
-  const reader = response.body!.getReader(), decoder = new TextDecoder();
-  let buffer = "";
-  const forward = (raw: string) => {
-    const data = raw.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trimStart()).join("\n");
+  if (!response.body) {
+    await send(JSON.stringify({ type: "error", error: { code: "provider_failure", message: "上游响应正文为空" } }));
+    return;
+  }
+  const reader = response.body.getReader();
+  const parser = createSseParser();
+  const forward = async (block: string) => {
+    const data = block.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trimStart()).join("\n");
     if (!data || data === "[DONE]") return;
     let parsed: unknown;
     try { parsed = JSON.parse(data); } catch { return; }
-    send(JSON.stringify(parsed));
+    await send(JSON.stringify(parsed));
   };
   try {
     for (;;) {
       const part = await reader.read();
       if (part.done) break;
-      buffer += decoder.decode(part.value, { stream: true });
-      const events = buffer.split(/\r?\n\r?\n/);
-      buffer = events.pop() ?? "";
-      for (const raw of events) forward(raw);
+      for (const event of parser.push(part.value)) await forward(event.block);
     }
-    buffer += decoder.decode();
-    if (buffer.trim()) forward(buffer);
-  } finally { await reader.cancel().catch(() => {}); }
+    for (const event of parser.flush()) await forward(event.block);
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
 }
 
 // Responses WebSocket frames are JSON text frames carrying a `type`; each
@@ -77,12 +84,12 @@ async function forwardWebSocketFrame(
 // (without `type`, `stream: true`). Invalid or unsupported frames return an
 // error event and keep the connection listening for the next frame.
 export async function handleServiceWebSocket(
-  request: Request, state: ServiceState, send: (text: string) => void, close: (code: number) => void, signal: AbortSignal,
+  request: Request, state: ServiceState, send: (text: string) => void | Promise<void>, close: (code: number) => void, signal: AbortSignal,
 ): Promise<void> {
   const url = new URL(request.url);
   const current = state.current;
-  const fail = (code: string, message: string) => {
-    send(JSON.stringify({ type: "error", error: { code, message } }));
+  const fail = async (code: string, message: string) => {
+    await send(JSON.stringify({ type: "error", error: { code, message } }));
     close(1008);
   };
   if (request.headers.get("x-service-registration") !== current.registrationRevision) return fail("stale_configuration", staleMessage);
@@ -94,19 +101,48 @@ export async function handleServiceWebSocket(
   if (!descriptor.accounts.some((account) => account.keyId === keyId)) return fail("unknown_account", "账号不存在");
   if (!request.body) return;
   const reader = request.body.getReader(), decoder = new TextDecoder();
-  let buffer = "";
-  for (;;) {
-    const part = await reader.read();
-    if (part.done) return;
-    buffer += decoder.decode(part.value, { stream: true });
-    const lines = buffer.split("\n");
-    buffer = lines.pop() ?? "";
-    for (const line of lines) {
-      if (!line.trim()) continue;
-      // Frames are handled in arrival order; each response completes before
-      // the next inbound frame is dispatched.
-      await forwardWebSocketFrame(line, id, keyId, url.search, state, send, signal);
+  let parts: string[] = [], size = 0;
+  const appendPart = (segment: string) => {
+    if (!segment) return;
+    const last = parts.at(-1);
+    if (last !== undefined && last.length + segment.length <= 4096) parts[parts.length - 1] = last + segment;
+    else parts.push(segment);
+  };
+  const dispatch = async (line: string) => {
+    if (!line.trim()) return;
+    // Frames are handled in arrival order; each response completes before
+    // the next inbound frame is dispatched.
+    await forwardWebSocketFrame(line, id, keyId, url.search, state, send, signal);
+  };
+  try {
+    for (;;) {
+      const part = await reader.read();
+      if (part.done) break;
+      const text = decoder.decode(part.value, { stream: true });
+      let index = 0;
+      while (index < text.length) {
+        const newline = text.indexOf("\n", index);
+        const end = newline < 0 ? text.length : newline;
+        const segment = text.slice(index, end);
+        size += segment.length;
+        if (size > BODY_LIMIT) {
+          await fail("request_too_large", "WebSocket 消息过大");
+          return;
+        }
+        appendPart(segment);
+        if (newline < 0) break;
+        const line = parts.join("");
+        parts = [];
+        size = 0;
+        index = newline + 1;
+        await dispatch(line);
+      }
     }
+    const rest = parts.join("") + decoder.decode();
+    if (rest.trim()) await dispatch(rest);
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
   }
 }
 

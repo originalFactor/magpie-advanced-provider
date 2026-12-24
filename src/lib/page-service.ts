@@ -6,6 +6,7 @@ import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { createWafBrowserUserAgent } from "wafer-ts";
 import "../../page/telegram-config.js";
 import { presets } from "./checkin/registry.ts";
 import { ConfigurationError, createServiceState, type ServiceState } from "./service-config.ts";
@@ -19,11 +20,13 @@ import { BODY_LIMIT, headersFrom } from "./session-http.ts";
 import { configurations, resolveVirtualPoolAccount, type ProviderOptions } from "./provider-runtime.ts";
 import { LoginError, TelegramLogins } from "./telegram/login.ts";
 import { hasCheckinCredential, providerAccounts } from "./provider-config.ts";
-import { createWafBrowserUserAgent } from "./waf-user-agent.ts";
 
 const endpoints = /^\/api\/telegram\/(status|start|poll|password|cancel|forget)$/;
 const configEndpoints: Record<string, true> = { "/api/config/get": true, "/api/config/set": true, "/api/config/export": true };
 const maxLoginBody = 16 * 1024;
+const wsInboundHighWater = 1024 * 1024;
+const wsInboundLimit = 16 * 1024 * 1024;
+const wsOutboundLimit = 16 * 1024 * 1024;
 
 function json(res: ServerResponse, status: number, body: unknown) {
   res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
@@ -32,13 +35,13 @@ function json(res: ServerResponse, status: number, body: unknown) {
 function fail(res: ServerResponse, status: number, error = "请求无效") { json(res, status, { error }); }
 
 async function readJson(req: IncomingMessage, res: ServerResponse, limit: number): Promise<Record<string, unknown> | undefined> {
-  if (Number(req.headers["content-length"] ?? 0) > limit) { fail(res, 413, "请求过大"); return; }
-  if (req.headers["content-type"]?.split(";", 1)[0].trim().toLowerCase() !== "application/json") { fail(res, 415, "请提交 JSON"); return; }
+  if (Number(req.headers["content-length"] ?? 0) > limit) { res.setHeader("Connection", "close"); fail(res, 413, "请求过大"); return; }
+  if (req.headers["content-type"]?.split(";", 1)[0].trim().toLowerCase() !== "application/json") { res.setHeader("Connection", "close"); fail(res, 415, "请提交 JSON"); return; }
   let size = 0;
   const chunks: Buffer[] = [];
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
-    if (size > limit) { fail(res, 413, "请求过大"); req.resume(); return; }
+    if (size > limit) { res.setHeader("Connection", "close"); fail(res, 413, "请求过大"); return; }
     chunks.push(chunk);
   }
   let value: unknown;
@@ -357,7 +360,24 @@ export function createPageServer(logins: TelegramLogins, state: ServiceState, se
     socket.on("error", () => { controller.abort(); lifecycle.controllers.delete(controller); });
     socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
       `Sec-WebSocket-Accept: ${acceptKey(key)}\r\n\r\n`);
-    const write = (text: string) => { if (!socket.destroyed) socket.write(encodeFrame(text, false)); };
+    const write = async (text: string): Promise<void> => {
+      if (socket.destroyed || socket.writableEnded) return;
+      const frame = encodeFrame(text, false);
+      if (socket.writableLength + frame.byteLength > wsOutboundLimit) {
+        socket.destroy(new Error("WebSocket outbound buffer exceeded"));
+        return;
+      }
+      if (socket.write(frame)) return;
+      await new Promise<void>((resolve) => {
+        const done = () => {
+          socket.off("drain", done); socket.off("close", done); socket.off("error", done);
+          resolve();
+        };
+        socket.once("drain", done);
+        socket.once("close", done);
+        socket.once("error", done);
+      });
+    };
     const sendClose = (code: number) => {
       if (socket.destroyed) return;
       const payload = Buffer.alloc(2);
@@ -369,21 +389,54 @@ export function createPageServer(logins: TelegramLogins, state: ServiceState, se
     const decoder = createFrameDecoder();
     const frames = new ReadableStream<Uint8Array>({
       start(stream) {
+        let ended = false;
+        const fail = (error: unknown) => {
+          if (ended) return;
+          ended = true;
+          try { stream.error(error); } catch {}
+          socket.destroy();
+          controller.abort();
+        };
         socket.on("data", (chunk: Buffer) => {
+          if (ended) return;
           try {
             for (const frame of decoder.push(chunk)) {
-              if (frame.opcode === 0x8) { sendClose(1000); return; }
+              if (frame.opcode === 0x8) {
+                ended = true;
+                sendClose(1000);
+                try { stream.close(); } catch {}
+                return;
+              }
               if (frame.opcode === 0x9) { if (!socket.destroyed) socket.write(pongFrame(frame.payload, false)); continue; }
               // JSON text is single-line; a trailing newline keeps each frame a
               // separate record for the handler's line reader.
-              if (frame.opcode === 0x1) stream.enqueue(encoder.encode(frame.text + "\n"));
+              if (frame.opcode === 0x1) {
+                const bytes = encoder.encode(frame.text + "\n");
+                const queued = wsInboundHighWater - (stream.desiredSize ?? wsInboundHighWater);
+                if (queued + bytes.byteLength > wsInboundLimit) {
+                  fail(new Error("WebSocket inbound buffer exceeded"));
+                  return;
+                }
+                stream.enqueue(bytes);
+              }
             }
-          } catch { socket.destroy(); }
+            if ((stream.desiredSize ?? 1) <= 0 && !socket.destroyed) socket.pause();
+          } catch (error) { fail(error); }
         });
-        socket.on("close", () => { try { stream.close(); } catch {} });
+        socket.on("close", () => {
+          if (ended) return;
+          ended = true;
+          try { stream.close(); } catch {}
+        });
+        socket.on("error", () => {
+          if (ended) return;
+          ended = true;
+          try { stream.error(new Error("WebSocket connection error")); } catch {}
+        });
       },
+      pull() { if (!socket.destroyed) socket.resume(); },
       cancel() { socket.end(); },
-    });
+    }, new ByteLengthQueuingStrategy({ highWaterMark: wsInboundHighWater }));
     const headers = internalHeaders(req.headers);
     headers.set("x-service-registration", state.current.registrationRevision);
     // The frames stream carries the inbound text frames; the method only

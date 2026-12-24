@@ -56,6 +56,20 @@ test("catalog requests are shared, bounded and contain no provider credentials",
   await load(); assert.equal(calls, 1);
 });
 
+test("catalog cache keeps a bounded number of TTL entries", async () => {
+  let calls = 0;
+  const load = createCatalogLoader(async () => {
+    calls++;
+    return Response.json(catalog);
+  });
+  for (const ttl of [1000, 2000, 3000, 4000, 5000]) await load(ttl);
+  assert.equal(calls, 5);
+  await load(3000);
+  assert.equal(calls, 5);
+  await load(1000);
+  assert.equal(calls, 6);
+});
+
 test("catalog failures degrade to defaults and retry after the short failure cache expires", async (t) => {
   const originalNow = Date.now;
   let now = originalNow(), calls = 0;

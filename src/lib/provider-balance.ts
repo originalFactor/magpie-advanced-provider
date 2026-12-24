@@ -1,7 +1,8 @@
-import { createClient } from "wafer-ts";
+import { createWafState, withWaf, type WafFetchHandler, type WafState } from "wafer-ts";
 import { accountHeaders, balanceStyle, providerBaseURLs, providerBalanceCredentials, providerCredentials, type ProviderConfig } from "./provider-config.ts";
 import { anyRouterHeaders } from "./anyrouter.ts";
-import { withAliyunWaf } from "./aliyun-waf.ts";
+import { HTTPError } from "./session-request.ts";
+import { readText } from "./session-http.ts";
 import type { JsonObject } from "./types.ts";
 
 export interface ProviderUsage {
@@ -12,6 +13,7 @@ export interface ProviderUsage {
 
 const TIMEOUT_MS = 60000;
 const KEY_CONCURRENCY = 4;
+const BALANCE_BODY_LIMIT = 1024 * 1024;
 type UpstreamRequestInit = RequestInit & { protocol?: string; tls?: { rejectUnauthorized: boolean } };
 
 class UpstreamBalanceError extends Error {
@@ -31,8 +33,13 @@ function bodyError(body: unknown) {
         : typeof value?.detail === "string" ? value.detail : undefined;
 }
 
-async function responseBody(response: Pick<Response, "ok" | "status" | "statusText" | "text">) {
-  const content = await response.text();
+async function responseBody(response: Pick<Response, "ok" | "status" | "statusText" | "body">) {
+  let content: string;
+  try { content = await readText(response.body, BALANCE_BODY_LIMIT); }
+  catch (error) {
+    if (error instanceof HTTPError) throw new UpstreamBalanceError("上游余额响应过大");
+    throw error;
+  }
   let body: unknown;
   try { body = JSON.parse(content); }
   catch (error) {
@@ -58,34 +65,23 @@ function amount(value: unknown, allowNegative = false) {
   if (Number.isFinite(number) && (allowNegative || number >= 0)) return number;
 }
 
-async function waferFetch(url: URL, options: UpstreamRequestInit, headers?: Headers) {
-  const client = createClient({
-    transport: (input, init) => withAliyunWaf(new URL(input), { ...init,
-      // The account batch owns the deadline across keys and root fallback.
-      signal: options.signal, cache: options.cache,
-      ...(options.protocol === undefined ? {} : { protocol: options.protocol }),
-      ...(options.tls === undefined ? {} : { tls: options.tls }),
-    }, { fetchImpl: fetch }),
-    timeout: TIMEOUT_MS,
-    cookieJar: false,
-    solveChallenges: true,
-    retries: 0,
-  });
-  try {
-    return await client.fetch(url, {
-      method: options.method ?? "GET",
-      signal: options.signal,
-      redirect: options.redirect,
-      cache: options.cache,
-      headers: headers ?? options.headers,
-    });
-  } finally {
-    await client.close();
-  }
+async function waferFetch(url: URL, options: UpstreamRequestInit, headers?: Headers, state?: WafState) {
+  const fetchImpl: WafFetchHandler = (input, init) => fetch(input, { ...init,
+    ...(options.protocol === undefined ? {} : { protocol: options.protocol }),
+    ...(options.tls === undefined ? {} : { tls: options.tls }),
+  } as RequestInit);
+  return withWaf(url, {
+    method: options.method ?? "GET",
+    // The account batch owns the deadline across keys and root fallback.
+    signal: options.signal,
+    redirect: options.redirect,
+    cache: options.cache,
+    headers: headers ?? options.headers,
+  }, { fetchImpl, ...(state ? { state } : {}) });
 }
 
-async function newapiBalance(base: string, headers: Headers, options: RequestInit) {
-  const response = await waferFetch(new URL("api/user/self", base), { ...options, redirect: "error" }, headers);
+async function newapiBalance(base: string, headers: Headers, options: RequestInit, state?: WafState) {
+  const response = await waferFetch(new URL("api/user/self", base), { ...options, redirect: "error" }, headers, state);
   const { body, content } = await responseBody(response);
   if (!response.ok && response.status !== 401) throw httpFailure(response, body, content);
   const userId = headers.get("new-api-user");
@@ -106,8 +102,8 @@ async function newapiBalance(base: string, headers: Headers, options: RequestIni
   throw new UpstreamBalanceError("NewAPI 返回无效额度数据：quota 缺失或不是有限数值", content);
 }
 
-async function sub2apiBalance(base: string, headers: Headers, options: RequestInit) {
-  const response = await waferFetch(new URL("usage", base), { ...options, redirect: "error" }, headers);
+async function sub2apiBalance(base: string, headers: Headers, options: RequestInit, state?: WafState) {
+  const response = await waferFetch(new URL("usage", base), { ...options, redirect: "error" }, headers, state);
   const { body, content } = await responseBody(response);
   if (!response.ok) throw httpFailure(response, body, content);
   if (!body || body.error || body.success === false || body.isValid === false) throw new UpstreamBalanceError(bodyError(body)?.trim() || "上游返回无效余额数据", content);
@@ -122,13 +118,13 @@ async function sub2apiBalance(base: string, headers: Headers, options: RequestIn
 // subscription limit's unit. Proxies may use currency or tokens despite the USD
 // field name, so do not invent a unit. Query the whole history: many compatible
 // gateways expose a lifetime quota and ignore the date parameters.
-async function billingBalance(base: string, headers: Headers, options: RequestInit) {
+async function billingBalance(base: string, headers: Headers, options: RequestInit, state?: WafState) {
   const subscriptionURL = new URL("dashboard/billing/subscription", base);
   const usageURL = new URL("dashboard/billing/usage", base);
   usageURL.searchParams.set("start_date", "1970-01-01");
   usageURL.searchParams.set("end_date", new Date(Date.now() + 86400000).toISOString().slice(0, 10));
   const read = async (url: URL) => {
-    const response = await waferFetch(url, { ...options, redirect: "error" }, headers);
+    const response = await waferFetch(url, { ...options, redirect: "error" }, headers, state);
     const { body, content } = await responseBody(response);
     if (!response.ok) throw httpFailure(response, body, content);
     return { body, content };
@@ -160,6 +156,7 @@ export async function providerUsage(config: ProviderConfig & { id: string }): Pr
   if (!keys.length) return { windows: [] };
   const base = new URL(providerBaseURLs(config)[0]);
   const signal = AbortSignal.timeout(TIMEOUT_MS);
+  const wafState = createWafState();
   const newapi = style === "newapi" || style === "anyrouter";
   const options = { signal,
     ...(style === "anyrouter" ? { cache: "no-store" as const } : {}),
@@ -198,7 +195,7 @@ export async function providerUsage(config: ProviderConfig & { id: string }): Pr
         for (const root of roots) {
           if (signal.aborted) break;
           try {
-            const balance = await readBalance(root, headers, options);
+            const balance = await readBalance(root, headers, options, wafState);
             if (balance !== undefined && !signal.aborted) { results[index] = { id: results[index].id, balance }; break; }
           } catch (error) { rootError = error; }
         }

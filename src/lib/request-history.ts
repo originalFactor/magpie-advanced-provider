@@ -8,6 +8,11 @@ export const REQUEST_HISTORY_BUCKET_MS = 30 * 60 * 1000;
 export const REQUEST_HISTORY_BUCKETS = 30 * 24 * 60 / 30;
 export const REQUEST_HISTORY_WINDOW_MS = REQUEST_HISTORY_BUCKETS * REQUEST_HISTORY_BUCKET_MS;
 export const FAILURE_HISTORY_WINDOW_MS = 24 * 60 * 60 * 1000;
+export const FAILURE_BODY_LIMIT = 64 * 1024;
+export const FAILURE_HISTORY_MAX_RECORDS = 500;
+export const FAILURE_HISTORY_MAX_BYTES = 32 * 1024 * 1024;
+export const FAILURE_READ_LIMIT = 100;
+export const FAILURE_READ_MAX = 500;
 
 export function failureHistoryDayStart(at = Date.now()) {
   const date = new Date(at);
@@ -50,6 +55,13 @@ function statement(db: SqlDatabase, sql: string): SqlStatement {
   throw new Error("SQLite statements are unavailable");
 }
 
+function pruneFailures(db: SqlDatabase) {
+  statement(db, "DELETE FROM request_failures WHERE id IN (SELECT id FROM request_failures ORDER BY failed_at DESC, id DESC LIMIT -1 OFFSET ?)")
+    .run(FAILURE_HISTORY_MAX_RECORDS);
+  statement(db, "DELETE FROM request_failures WHERE id IN (SELECT id FROM (SELECT id, SUM(COALESCE(length(request_headers), 0) + COALESCE(length(request_body), 0) + COALESCE(length(response_headers), 0) + COALESCE(length(response_body), 0)) OVER (ORDER BY failed_at DESC, id DESC) AS retained FROM request_failures) WHERE retained > ?)")
+    .run(FAILURE_HISTORY_MAX_BYTES);
+}
+
 export interface RequestHistoryBucket { at: number; successCount: number; failureCount: number }
 
 export interface FailureHistoryRecord {
@@ -81,6 +93,10 @@ export class RequestHistoryStore {
       await ensurePrivateDirectory(dirname(this.file));
       const db = await openDatabase(this.file);
       db.exec("PRAGMA busy_timeout = 5000");
+      // Keep the SQLite page cache small and map DB pages through the OS so
+      // retained diagnostics stay disk-backed instead of growing the JS heap.
+      db.exec("PRAGMA cache_size = -4096");
+      db.exec("PRAGMA mmap_size = 268435456");
       db.exec("CREATE TABLE IF NOT EXISTS request_history (provider_id TEXT NOT NULL, account_id TEXT NOT NULL, bucket_start INTEGER NOT NULL, success_count INTEGER NOT NULL DEFAULT 0 CHECK (success_count >= 0), failure_count INTEGER NOT NULL DEFAULT 0 CHECK (failure_count >= 0), PRIMARY KEY (provider_id, account_id, bucket_start)) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS request_history_bucket_idx ON request_history (bucket_start);");
       db.exec("CREATE TABLE IF NOT EXISTS request_failures (id INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT, provider_id TEXT NOT NULL, account_id TEXT NOT NULL, failed_at INTEGER NOT NULL, method TEXT NOT NULL, url TEXT NOT NULL, status INTEGER, content_type TEXT, error TEXT NOT NULL, error_message TEXT, request_headers BLOB, request_body BLOB, response_headers BLOB, response_body BLOB); CREATE INDEX IF NOT EXISTS request_failures_failed_at_idx ON request_failures (failed_at);");
       const columns = statement(db, "PRAGMA table_info(request_failures)").all() as { name?: unknown }[];
@@ -92,6 +108,7 @@ export class RequestHistoryStore {
       db.exec("CREATE UNIQUE INDEX IF NOT EXISTS request_failures_event_idx ON request_failures (event_id)");
       statement(db, "DELETE FROM request_history WHERE bucket_start < ?").run(firstRetainedBucket(Date.now()));
       statement(db, "DELETE FROM request_failures WHERE failed_at < ?").run(firstRetainedFailureDay(Date.now()));
+      pruneFailures(db);
       return db;
     })().catch((error) => { this.#database = undefined; throw error; });
     return this.#database;
@@ -112,6 +129,7 @@ export class RequestHistoryStore {
       .run(failure.eventId ?? randomUUID(), providerId, accountId, at, failure.method, failure.url, failure.status, failure.contentType,
         failure.error, failure.errorMessage, storedJson(failure.requestHeaders), storedText(failure.requestBody),
         storedJson(failure.responseHeaders), storedText(failure.responseBody));
+    pruneFailures(db);
   }
 
   async read(providerId: string, accountId: string, now = Date.now()): Promise<RequestHistoryBucket[]> {
@@ -126,11 +144,12 @@ export class RequestHistoryStore {
       });
   }
 
-  async readFailures(now = Date.now()): Promise<FailureHistoryRecord[]> {
+  async readFailures(now = Date.now(), limit = FAILURE_READ_LIMIT): Promise<FailureHistoryRecord[]> {
     const db = await this.#db(), since = firstRetainedFailureDay(now);
     statement(db, "DELETE FROM request_failures WHERE failed_at < ?").run(since);
-    return statement(db, "SELECT id, event_id AS eventId, provider_id AS providerId, account_id AS accountId, failed_at AS at, method, url, status, content_type AS contentType, error, error_message AS errorMessage, request_headers AS requestHeaders, request_body AS requestBody, response_headers AS responseHeaders, response_body AS responseBody FROM request_failures WHERE failed_at >= ? ORDER BY failed_at DESC, id DESC")
-      .all(since).map((row) => {
+    const boundedLimit = Number.isFinite(limit) ? Math.max(1, Math.min(FAILURE_READ_MAX, Math.floor(limit))) : FAILURE_READ_LIMIT;
+    return statement(db, "SELECT id, event_id AS eventId, provider_id AS providerId, account_id AS accountId, failed_at AS at, method, url, status, content_type AS contentType, error, error_message AS errorMessage, request_headers AS requestHeaders, request_body AS requestBody, response_headers AS responseHeaders, response_body AS responseBody FROM request_failures WHERE failed_at >= ? ORDER BY failed_at DESC, id DESC LIMIT ?")
+      .all(since, boundedLimit).map((row) => {
         const value = row as Record<string, unknown>;
         return { id: value.id as number, eventId: value.eventId as string, providerId: value.providerId as string, accountId: value.accountId as string, at: value.at as number,
           method: value.method as string, url: value.url as string, status: value.status as number | null, contentType: value.contentType as string | null,
@@ -148,15 +167,20 @@ export class RequestHistoryStore {
   }
 }
 
-function storedText(value: string | null): Uint8Array | null {
-  return value === null ? null : new TextEncoder().encode(value);
+function storedText(value: string | null, limit = FAILURE_BODY_LIMIT): Uint8Array | null {
+  if (value === null) return null;
+  const encoded = new TextEncoder().encode(value);
+  if (encoded.byteLength <= limit) return encoded;
+  let end = limit;
+  while (end > 0 && (encoded[end] & 0xc0) === 0x80) end--;
+  return encoded.subarray(0, end);
 }
 function readTextValue(value: unknown): string | null {
   if (value instanceof Uint8Array) return new TextDecoder().decode(value);
   return typeof value === "string" ? value : null;
 }
 function storedJson(value: Record<string, string> | null): Uint8Array | null {
-  return value === null ? null : storedText(JSON.stringify(value));
+  return value === null ? null : storedText(JSON.stringify(value), 32 * 1024);
 }
 function readJsonRecord(value: unknown): Record<string, string> | null {
   const text = readTextValue(value);

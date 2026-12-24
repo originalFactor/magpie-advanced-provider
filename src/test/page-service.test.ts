@@ -91,6 +91,36 @@ test("host-assigned page port relays the editor and APIs without exposing intern
   response.resume();
 });
 
+test("page relays keep a bounded count and close an idle listener first", async (t) => {
+  const ports: number[] = [];
+  for (let index = 0; index < 5; index++) {
+    const reservation = createServer();
+    ports.push(await listen(reservation));
+    await close(reservation);
+  }
+  const servers: Server[] = [];
+  t.after(async () => {
+    for (const server of servers) {
+      server.closeAllConnections?.();
+      if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+  for (const port of ports.slice(0, 4)) {
+    const server = await ensurePageRelay(port, "http://127.0.0.1:1/");
+    assert.ok(server);
+    servers.push(server);
+  }
+  const evicted = once(servers[0], "close");
+  const fifth = await ensurePageRelay(ports[4], "http://127.0.0.1:1/");
+  assert.ok(fifth);
+  servers.push(fifth);
+  await evicted;
+  await assert.rejects(fetch(`http://127.0.0.1:${ports[0]}/`));
+  const response = await fetch(`http://127.0.0.1:${ports[4]}/`);
+  assert.equal(response.status, 502);
+  await response.body?.cancel();
+});
+
 test("editor serves only relative, typed assets under a restricted policy and a listener-specific token", async (t) => {
   const { base, token } = await fixture(t);
   const response = await fetch(base + "index.html");
@@ -364,6 +394,7 @@ test("config export accepts only authorized empty POST and leaves saved state un
   huge.end();
   const [tooLarge] = await once(huge, "response");
   assert.equal(tooLarge.statusCode, 413);
+  assert.equal(tooLarge.headers.connection, "close");
   tooLarge.resume();
   assert.deepEqual(await (await config("get")).json(), original);
 });
