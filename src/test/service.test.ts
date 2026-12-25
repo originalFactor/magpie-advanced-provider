@@ -508,13 +508,13 @@ test("503 then refused starts a managed replacement whose lease outlives the tot
   assert.equal(await readFile(fixture.file, "utf8"), before);
 });
 
-test("version mismatch requests a managed restart and then launches the matching service", async t => {
+test("version mismatch replaces the managed v6 service that lacks automatic follow-up settings", async t => {
   const fixture = await connectionFixture(t);
   let restartRequests = 0;
   fixture.handle((req, res) => {
     if (req.url === "/internal/health") {
       res.setHeader("content-type", "application/json");
-      res.end(JSON.stringify({ service: "advanced-provider", version: 2 }));
+      res.end(JSON.stringify({ service: "advanced-provider", version: 6 }));
       return true;
     }
     if (req.url !== "/internal/restart") return false;
