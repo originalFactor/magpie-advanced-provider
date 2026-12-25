@@ -37,6 +37,8 @@ export const unavailableMessage = "高级供应商服务不可用，请重新加
 
 export function cleanHeaders(source: Headers) {
   const headers = new Headers(source);
+  for (const name of source.keys()) if (name.startsWith("x-magpie-")) headers.delete(name);
+  if (/(?:^|\s)magpie\b/i.test(source.get("user-agent") ?? "")) headers.delete("user-agent");
   for (const name of (source.get("connection") ?? "").split(",")) if (name.trim()) headers.delete(name.trim());
   for (const name of ["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade", "host", "content-length", "authorization", "cookie", "x-api-key", "api-key", "x-page-token", "x-service-token", "x-service-registration"]) headers.delete(name);
   return headers;

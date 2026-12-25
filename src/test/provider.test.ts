@@ -72,13 +72,23 @@ test("Agent headers pass through and configured headers override in global-templ
     providers: { test: { templates: ["base"], baseURL: inputs.baseURL, key: "configured-key", models: ["test"],
       headers: { "x-layer": "provider", "x-provider": "provider" } } } });
   const loader = await hooks.auth.loader();
-  const response = await loader.fetch(loader.baseURL + "/models", { headers: { "x-agent": "agent", "x-layer": "agent" } });
+  const response = await loader.fetch(loader.baseURL + "/models", { headers: { "x-agent": "agent", "x-layer": "agent", "user-agent": "client/1" } });
   assert.equal(response.status, 200);
+  assert.equal(requests[0].headers.get("user-agent"), "client/1");
   assert.equal(requests[0].headers.get("x-agent"), "agent");
   assert.equal(requests[0].headers.get("x-global"), "global");
   assert.equal(requests[0].headers.get("x-template"), "template");
   assert.equal(requests[0].headers.get("x-provider"), "provider");
   assert.equal(requests[0].headers.get("x-layer"), "provider");
+
+  await loader.fetch(loader.baseURL + "/models", { headers: {
+    "User-Agent": "Magpie/1.0", "X-Magpie-Caller-Agent": "agent", "X-Magpie-Session": "private", "session-id": "client-session",
+  } });
+  const forwarded = requests[1].headers;
+  assert.equal(forwarded.get("session-id"), "client-session");
+  assert.equal(forwarded.get("user-agent"), null);
+  assert.equal(forwarded.get("x-magpie-caller-agent"), null);
+  assert.equal(forwarded.get("x-magpie-session"), null);
 });
 
 test("model discovery sends the merged global-template-provider headers", async (t) => {
