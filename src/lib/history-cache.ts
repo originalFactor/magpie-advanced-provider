@@ -9,7 +9,7 @@ function canonical(value: unknown): unknown {
   return Object.fromEntries(Object.keys(fields).sort().map((key) => [key, canonical(fields[key])]));
 }
 
-function normalized(item: JsonObject) {
+function normalizedHistoryItem(item: JsonObject) {
   const result = { ...item };
   const type = result.type ?? (result.role ? "message" : undefined);
   // SDKs may omit response envelope IDs/status when replaying full history.
@@ -32,6 +32,10 @@ function normalized(item: JsonObject) {
   return result;
 }
 
+export function inputDigest(item: JsonObject) {
+  return hash(JSON.stringify(canonical(normalizedHistoryItem(item).content ?? null)));
+}
+
 export function historyPrefixKeys(body: JsonObject, items: JsonObject[], policy: Policy, sessionKey: string | null = null, summaryScope: string | null = null) {
   // A cached native item is valid only under the same model/configuration.
   // Account, endpoint and project isolation is provided by the store namespace.
@@ -40,10 +44,10 @@ export function historyPrefixKeys(body: JsonObject, items: JsonObject[], policy:
     tools: body.tools, reasoning: body.reasoning, text: body.text, system: body.system, thinking: body.thinking,
     tool_choice: body.tool_choice, response_format: body.response_format, output_config: body.output_config, policy: cachePolicy, sessionKey,
     ...(summaryScope ? { summaryProvider: summaryScope } : {}),
-    // Prefixes no longer carry or restore a session identity or request count.
-    compactionStrategy: "trigger-compact-summary-pack-v3" })));
+    // Older forced compactions can fold the current instruction into history.
+    compactionStrategy: "trigger-compact-summary-pack-v6" })));
   return items.map((item) => {
-    key = hash(key + ":" + JSON.stringify(canonical(normalized(item))));
+    key = hash(key + ":" + JSON.stringify(canonical(normalizedHistoryItem(item))));
     return key;
   });
 }

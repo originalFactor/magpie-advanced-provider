@@ -10,13 +10,13 @@ import type { IdleTimeout, Progress, TransportFetch } from "./session-request.ts
 import type { ProgressPrefix, StreamPrefix } from "./session-stream-prefix.ts";
 import { createWafState, withWaf } from "wafer-ts";
 import { policies, within } from "./core.ts";
-import { compactSession, CompactionError, FORCED_COMPACTION, COMPACTION_KIND } from "./session-compaction.ts";
+import { appendUserInput, hasCurrentUserInput, postCompactionItem, compactSession, CompactionError, COMPACTED_CURRENT_INPUT, COMPACTION_KIND, REUSABLE_INPUT } from "./session-compaction.ts";
 import { compactMessages } from "./message-compaction.ts";
 import { summaryMessages } from "./summary-input.ts";
 import { compactionNotice } from "./compaction-notice.ts";
 import { PROTOCOLS, protocolOf, accountHeaders, providerSettings, resolveSummaryProvider } from "./provider-config.ts";
 import { readNativeResponse } from "./native.ts";
-import { historyPrefixKeys } from "./history-cache.ts";
+import { historyPrefixKeys, inputDigest } from "./history-cache.ts";
 import { clientSessionKey, mappedRequest } from "./session-identity.ts";
 import { SessionStore, SessionLocks, hash } from "./session-store.ts";
 import { createDiagnosticLog, describeItems, failureCode, failureDetails } from "./diagnostics.ts";
@@ -100,13 +100,35 @@ interface RotationRecord {
   requests?: number;
   upstreamSessionId?: string;
 }
+// The provider assigns input IDs. Bind provisional positions on the first read,
+// before any deletion can move another user's message into the same position.
+type InputEdits = Record<string, { digest: string; original?: JsonObject }>;
+
+function restoreConversationInput(items: JsonObject[], record: { inputEdits?: InputEdits }) {
+  const edits = record.inputEdits;
+  if (!edits) return items;
+  const bound: InputEdits = {};
+  const history = items.flatMap((item, index) => {
+    const key = `id:${item.id}`;
+    const edit = edits[key] ?? edits[index];
+    if (!edit || item.role !== "user" || inputDigest(item) !== edit.digest) return [item];
+    if (item.id) bound[key] = edit;
+    return edit.original ? [edit.original] : [];
+  });
+  record.inputEdits = bound;
+  return history;
+}
+
 interface Conversation extends RotationRecord {
   upstreamId: string;
+  inputEdits?: InputEdits;
   pending?: RotationRecord & {
     id?: string;
     upstreamId?: string;
+    inputEdits?: InputEdits;
     affinityId?: string;
     history: JsonObject[];
+    upstreamLength?: number;
     historyComplete: boolean;
     original: JsonObject;
   };
@@ -219,16 +241,24 @@ export async function createSessionTransport(options: PolicyOptions,
     const requestLimit = policy.stateful.maxRequests;
     const compressionEnabled = policy.maxMessages !== undefined;
     let upstreamSessionId: string | undefined, rotatedSessionId: string | undefined;
-    let upstreamCalls = 0;
+    let upstreamCalls = 0, rotated = false;
     let persistedRequests = 0, persistedUpstreamSessionId: string | undefined;
     let persistUpstreamRotation: (() => Promise<void>) | undefined;
     const rotateUpstreamSession = () => {
       upstreamSessionId = randomUUID();
       rotatedSessionId = upstreamSessionId;
+      rotated = true;
       upstreamCalls = 0;
     };
     const rotateIfExhausted = () => {
       if (requestLimit !== undefined && upstreamCalls >= requestLimit) rotateUpstreamSession();
+    };
+    // Counted compaction calls can use the last request of a generation.
+    const willRotate = (additionalCalls: number) => rotated || (requestLimit !== undefined && upstreamCalls + additionalCalls >= requestLimit);
+    const onRotation = policy.postCompactionInput && policy.postCompactionEvents?.includes("sessionRotation");
+    const rotationInput = (history: JsonObject[], replayed: boolean) => {
+      if (!rotated || !onRotation || (replayed && hasCurrentUserInput(history))) return;
+      return postCompactionItem(policy.postCompactionInput, history, protocol);
     };
     const countUpstreamCall = async () => {
       upstreamCalls++;
@@ -512,7 +542,7 @@ export async function createSessionTransport(options: PolicyOptions,
         client.prefix = progress;
         await progress.progress();
       } : undefined;
-      const options: CompactionCallbacks = { signal, summarySameProvider: !context.target,
+      const options: CompactionCallbacks = { signal, summarySameProvider: !context.target, willRotate,
         onFailure: diagnostic ? (method, durationMs, error) => diagnostic({ event: "compaction_attempt_failed",
           method, durationMs, ...failureDetails(error, signal) }) : undefined };
       try {
@@ -695,11 +725,15 @@ export async function createSessionTransport(options: PolicyOptions,
         }
         // A completed compaction is reusable even if the following inference
         // fails or its stream is interrupted. Session counters remain tentative.
-        if (compacted && replayKeys.length) await store.put(namespace, "prefix", replayKeys.at(-1)!, { input: body.messages, affinityKey: affinity?.binding?.key });
+        if (compacted && replayKeys.length) await store.put(namespace, "prefix", replayKeys.at(-1)!, {
+          input: compacted[REUSABLE_INPUT] ?? body.messages, affinityKey: affinity?.binding?.key,
+        });
+        rotateIfExhausted();
+        const extra = !compacted && rotationInput(original.messages, matchedPrefix === original.messages.length);
+        if (extra) body.messages = appendUserInput(body.messages, extra, protocol, policy.maxMessages);
         const notice = prefixes(progress, compacted && policy.compactionNotice ? compactionNotice(protocol, original, compacted[COMPACTION_KIND], body.messages.length) : null);
         const noticeOutput = await startNotice(original, notice);
         const outgoingPayload = withContextWindowPrompt(body, protocol, policy);
-        rotateIfExhausted();
         const response = await upstream("POST", upstreamURL, outgoingPayload);
         if (!response.ok) return rejectInference(response, noticeOutput);
         let committed = false;
@@ -768,10 +802,18 @@ export async function createSessionTransport(options: PolicyOptions,
         let target = new URL(route, upstreamURL);
         if (kind === "conversations") await loadAffinity(id ? "conversation:" + id : "request:" + randomUUID(), !!id);
         if (kind === "conversations" && id) {
-          const alias = await store.get(namespace, "conversation", id);
+          const alias = await store.get<Conversation>(namespace, "conversation", id);
           if (alias) {
             target = new URL("conversations/" + encodeURIComponent(alias.upstreamId) + (segments.length > 2 ? "/" + segments.slice(2).join("/") : ""), upstreamURL);
             upstreamSessionId = rotationState(alias, requestLimit).upstreamSessionId;
+            if (req.method === "DELETE" && segments[2] === "items" && segments[3]) {
+              const records = alias.pending?.upstreamId === alias.upstreamId ? [alias, alias.pending] : [alias];
+              if (records.some((r) => Object.keys(r.inputEdits ?? {}).some((key) => !key.startsWith("id:")))) {
+                const items = await listConversation(alias.upstreamId);
+                for (const record of records) restoreConversationInput(items, record);
+                await store.put(namespace, "conversation", id, alias);
+              }
+            }
           }
         }
         const record = kind === "responses" && id ? await store.get(namespace, "response", id) : null;
@@ -783,6 +825,9 @@ export async function createSessionTransport(options: PolicyOptions,
         if (record) upstreamSessionId = rotationState(record, requestLimit).upstreamSessionId;
         target.search = path.search;
         const payload = ["POST", "PATCH"].includes(req.method) ? await readJSON(req.body) : undefined;
+        if (payload && route === "responses/compact" && Array.isArray(payload.input))
+          payload.input = nonEmptyMessages(inputItems(payload.input));
+        if (payload && kind === "conversations" && Array.isArray(payload.items)) payload.items = nonEmptyMessages(payload.items);
         const response = await upstream(req.method, target, payload);
         if (!response.ok) { await copyBody(response, stream(response)); return; }
         if (kind === "responses" && id && req.method === "GET" && segments.length === 2) {
@@ -844,6 +889,7 @@ export async function createSessionTransport(options: PolicyOptions,
         ?? (sessionKey ? "session:" + sessionKey : "request:" + randomUUID()), !!(conversationId || priorAffinity || sessionKey));
       const incoming = nonEmptyMessages(inputItems(original.input));
       let base: JsonObject[] = [], alias: Conversation, historyComplete = true, localPrevious = false;
+      let referencedLength = 0;
       resetGenerationCounters = () => { upstreamCalls = 0; };
       if (conversationId) {
         alias = await store.get<Conversation>(namespace, "conversation", conversationId) ?? { upstreamId: conversationId, requests: 0 };
@@ -855,19 +901,24 @@ export async function createSessionTransport(options: PolicyOptions,
           const recoveredRequests = rotationState(alias.pending, requestLimit).requests;
           await store.put(namespace, "response", recovered.id, {
             history: [...alias.pending.history, ...recovered.output], historyComplete: alias.pending.historyComplete, affinityId: alias.pending.affinityId,
+            upstreamLength: (alias.pending.upstreamLength ?? alias.pending.history.length) + recovered.output.length,
             requests: ["completed", "incomplete"].includes(recovered.status) ? recoveredRequests : rotationState(alias, requestLimit).requests,
             status: recovered.status, original: alias.pending.original,
             upstreamSessionId: rotationState(alias.pending, requestLimit).upstreamSessionId, rotationVersion: ROTATION_VERSION,
           });
           const succeeded = ["completed", "incomplete"].includes(recovered.status);
           alias = { upstreamId: succeeded ? (alias.pending.upstreamId ?? alias.upstreamId) : alias.upstreamId, requests: succeeded ? recoveredRequests : rotationState(alias, requestLimit).requests,
+            inputEdits: succeeded ? alias.pending.inputEdits : alias.inputEdits,
             upstreamSessionId: succeeded ? rotationState(alias.pending, requestLimit).upstreamSessionId : rotationState(alias, requestLimit).upstreamSessionId, rotationVersion: ROTATION_VERSION };
           await store.put(namespace, "conversation", conversationId, alias);
           upstreamSessionId = rotationState(alias, requestLimit).upstreamSessionId;
         }
-        if (compressionEnabled) base = await listConversation(alias.upstreamId);
-        else historyComplete = false;
         upstreamCalls = rotationState(alias, requestLimit).requests;
+        if (compressionEnabled || (onRotation && willRotate(0))) {
+          const items = await listConversation(alias.upstreamId);
+          referencedLength = items.length;
+          base = restoreConversationInput(items, alias);
+        } else historyComplete = false;
       } else if (previous) {
         let record = await store.get(namespace, "response", previous);
         if (!record && compressionEnabled) throw new HTTPError(409, "unknown_response_chain", "Response chain is not tracked by this provider; start it through this provider or restore its state directory");
@@ -883,6 +934,7 @@ export async function createSessionTransport(options: PolicyOptions,
           if (!TERMINAL_STATUS.has(recovered.status) || !Array.isArray(recovered.output)) throw new HTTPError(409, "response_not_finished", "Previous response has not completed");
           if (record.noticeItems || record.noticeItem) recovered = { ...recovered, id: previous, output: [...(record.noticeItems ?? [record.noticeItem]), ...recovered.output] };
           record = { ...record, history: [...record.history, ...nonEmptyMessages(recovered.output)], status: recovered.status,
+            upstreamLength: (record.upstreamLength ?? record.history.length) + recovered.output.length,
             ...(record.noticeItems || record.noticeItem ? { localReply: recovered } : {}),
             requests: ["completed", "incomplete"].includes(recovered.status) ? record.requests : record.failedRequests ?? record.previousRequests ?? 0 };
           await store.put(namespace, "response", previous, record);
@@ -897,6 +949,7 @@ export async function createSessionTransport(options: PolicyOptions,
         }
         base = record.history; upstreamCalls = rotationState(record, requestLimit).requests;
         localPrevious = !!record.localReply;
+        if (!localPrevious) referencedLength = record.upstreamLength ?? base.length;
       } else if (sessionKey) {
         const session = await store.get(namespace, "session", sessionKey);
         ({ upstreamSessionId, requests: upstreamCalls } = rotationState(session, requestLimit));
@@ -923,7 +976,8 @@ export async function createSessionTransport(options: PolicyOptions,
       let targetConversationId = conversationId ? alias!.upstreamId : undefined;
       let body = structuredClone(original);
       body.input = incoming;
-      let full: JsonObject = { ...body, input: [...base, ...incoming] };
+      const historyInput = nonEmptyMessages([...base, ...incoming]);
+      let full: JsonObject = { ...body, input: historyInput };
       delete full.previous_response_id; delete full.conversation;
       if (localPrevious) { body.input = full.input; delete body.previous_response_id; }
       const replayKeys = compressionEnabled && !previous && !conversationId && (!affinityEnabled || sessionKey)
@@ -975,31 +1029,49 @@ export async function createSessionTransport(options: PolicyOptions,
         }));
         diagnostic?.({ event: "compaction_completed", method: compacted[COMPACTION_KIND], noticeEnabled: policy.compactionNotice === true, output: describeItems(compacted.input) });
       }
-      if (compacted) {
-        full = compacted;
+      // The server also counts earlier automatic messages omitted from reusable history.
+      const rebuild = !!compacted || (referencedLength > 0 && policy.maxMessages !== undefined && referencedLength + incoming.length > policy.maxMessages);
+      if (rebuild) {
+        full = compacted ?? full;
         if (conversationId) {
-          const split = compacted[FORCED_COMPACTION] ? compacted.input.length - 1 : compacted.input.length - incoming.length;
+          const extra = full.input.length - (compacted?.[REUSABLE_INPUT] ?? full.input).length;
+          const split = full.input.length - (compacted?.[COMPACTED_CURRENT_INPUT] ? 1 : incoming.length + extra);
           if (split < 0) throw new Error("compaction changed the current input item count");
-          const retained = compacted.input.slice(0, split);
+          const retained = full.input.slice(0, split);
           const created = await json("POST", conversationsURL, { items: retained.slice(0, 20) });
           if (typeof created.id !== "string" || !created.id) throw new HTTPError(502, "invalid_upstream_state", "Upstream did not create a conversation");
           for (let offset = 20; offset < retained.length; offset += 20)
             await json("POST", new URL(conversationURL(created.id).toString() + "/items"), { items: retained.slice(offset, offset + 20) });
           targetConversationId = created.id;
           body.conversation = created.id;
-          body.input = compacted.input.slice(split);
+          body.input = full.input.slice(split);
+          referencedLength = split;
         } else {
-          body.input = compacted.input;
+          body.input = full.input;
           delete body.previous_response_id;
+          referencedLength = 0;
         }
       } else if (conversationId) body.conversation = alias!.upstreamId;
 
-      if (compacted && replayKeys?.length) await store.put(namespace, "prefix", replayKeys.at(-1)!, { input: full.input, affinityKey: affinity?.binding?.key });
+      const savedInput = compacted?.[REUSABLE_INPUT] ?? full.input;
+      if (compacted && replayKeys?.length) await store.put(namespace, "prefix", replayKeys.at(-1)!, {
+        input: savedInput, affinityKey: affinity?.binding?.key,
+      });
       const notice = prefixes(progress, compacted && policy.compactionNotice ? compactionNotice("responses", original, compacted[COMPACTION_KIND], compacted.input.length) : null);
       const noticeOutput = await startNotice(original, notice);
 
       rotateIfExhausted();
-      const pending = { history: full.input, historyComplete, requests: upstreamCalls + 1, previousRequests: persistedRequests, affinityId,
+      const extra = !compacted && historyComplete && rotationInput(historyInput, matchedPrefix > 0 && matchedPrefix === incoming.length);
+      const originalInput = compacted ? savedInput : body.input;
+      if (extra) body.input = appendUserInput(body.input, extra, protocol, policy.maxMessages === undefined ? undefined : policy.maxMessages - referencedLength);
+      const sentInput = compacted?.input ?? body.input;
+      const upstreamLength = referencedLength + body.input.length;
+      let inputEdits = conversationId && !rebuild ? alias!.inputEdits : undefined;
+      if (conversationId && historyComplete && sentInput !== originalInput) {
+        inputEdits = { ...inputEdits, [upstreamLength - 1]: { digest: inputDigest(sentInput.at(-1)), original: originalInput.at(sentInput.length - 1) } };
+      }
+      const pending = { history: savedInput, historyComplete, requests: upstreamCalls + 1, previousRequests: persistedRequests, affinityId,
+        inputEdits, upstreamLength,
         failedRequests: upstreamCalls,
         sessionKey, previousUpstreamSessionId: persistedUpstreamSessionId,
         original: { previous_response_id: previous, conversation: conversationId }, upstreamId: targetConversationId, upstreamSessionId, rotationVersion: ROTATION_VERSION };
@@ -1024,7 +1096,7 @@ export async function createSessionTransport(options: PolicyOptions,
         // Keep the pending journal unless the upstream explicitly rejected
         // the request, so retrying cannot silently execute it twice.
         if (conversationId && response.status < 500 && response.status !== 408)
-          await store.put(namespace, "conversation", conversationId, { upstreamId: alias!.upstreamId,
+          await store.put(namespace, "conversation", conversationId, { upstreamId: alias!.upstreamId, inputEdits: alias!.inputEdits,
             requests: pending.previousRequests, upstreamSessionId: pending.previousUpstreamSessionId, rotationVersion: ROTATION_VERSION });
         return rejectInference(response, noticeOutput);
       }
@@ -1050,14 +1122,15 @@ export async function createSessionTransport(options: PolicyOptions,
         if (original.store !== false || conversationId) {
           await persistAffinity();
           await store.put(namespace, "response", reply.id, {
-            history: [...full.input, ...reply.output], historyComplete, affinityId, requests: ["completed", "incomplete"].includes(reply.status) ? upstreamCalls + 1 : pending.failedRequests, status: reply.status,
+            history: [...savedInput, ...reply.output], historyComplete, affinityId, requests: ["completed", "incomplete"].includes(reply.status) ? upstreamCalls + 1 : pending.failedRequests, status: reply.status,
+            upstreamLength: upstreamLength + reply.output.length,
             original: { previous_response_id: previous, conversation: conversationId },
             upstreamSessionId, rotationVersion: ROTATION_VERSION,
           });
           if (notice) {
             const localReply = notice.reply(reply);
             await store.put(namespace, "response", notice.id, {
-              history: [...full.input, ...nonEmptyMessages(localReply.output)], historyComplete, affinityId,
+              history: [...savedInput, ...nonEmptyMessages(localReply.output)], historyComplete, affinityId,
               requests: ["completed", "incomplete"].includes(reply.status) ? upstreamCalls + 1 : pending.failedRequests, status: reply.status,
               original: { previous_response_id: previous, conversation: conversationId }, localReply,
               upstreamResponseId: reply.id, upstreamSessionId, rotationVersion: ROTATION_VERSION,
@@ -1067,6 +1140,7 @@ export async function createSessionTransport(options: PolicyOptions,
         if (conversationId) {
           const succeeded = ["completed", "incomplete"].includes(reply.status);
           await store.put(namespace, "conversation", conversationId, { upstreamId: succeeded ? targetConversationId : alias.upstreamId,
+            inputEdits: succeeded ? inputEdits : alias.inputEdits,
             requests: succeeded ? upstreamCalls + 1 : pending.previousRequests,
             upstreamSessionId: succeeded ? upstreamSessionId : pending.previousUpstreamSessionId, rotationVersion: ROTATION_VERSION });
         }

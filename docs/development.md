@@ -87,9 +87,12 @@ npm run service -- --stop           # 停止当前用户服务
 | `checkinCron` | 服务自动签到 Cron，默认 `5 0 * * *` |
 | `models` | 模型列表与别名；`models.keys` 指定可用账号 |
 | `maxMessages` | 超过该消息数时压缩，`0` 或省略关闭 |
+| `maxRequests` | 每个上游 session ID 的模型调用次数上限，`0` 或省略关闭轮换 |
+| `postCompactionInput` | `true` 发送「继续」，非空字符串按原文发送，`false` 或省略关闭 |
+| `postCompactionEvents` | 非空且无重复项的数组，可选 `"compaction"` 和 `"sessionRotation"`，默认 `["compaction"]` |
 | `contextWindowPrompt` | 节约上下文提示词，`{n}` 替换为 `maxMessages` |
 | `compactionTargetRatio` | 压缩后保留比例，`0`–`1`，默认 `0.5` |
-| `maxRetainedRatio` | 强制压缩到该比例，省略关闭 |
+| `maxRetainedRatio` | 保留比例超过此值时触发强制压缩，保留当前用户指令。省略关闭 |
 | `compactionNotice` | 按压缩方式与保留消息数显示提示，默认关闭 |
 | `responses.enabled` | Responses 原生压缩，默认 `true` |
 | `summary.enabled` | 摘要阶段，默认 `true` |
@@ -214,12 +217,16 @@ npm run service -- --stop           # 停止当前用户服务
 ## 压缩与响应行为
 
 - 压缩或摘要期间，流式请求会发送保活：上游有进度时立即发送，静默时每 15 秒一次。
-- 连续的空文本消息会在计数和转发前移除。
+- `compactionNotice` 仅向客户端显示。客户端回传历史时，插件在计数和转发前移除助手消息开头带消息数的压缩通知和空文本消息，保留正文、工具调用和空的工具结果。
 - 非流式响应与单个 SSE 事件上限为 16 MiB；WebSocket 单帧上限为 8 MiB，单条消息上限为 16 MiB。
 - 压缩顺序：Responses 原生压缩 → Summary → Pack；非 Responses 协议只尝试后两者。
 - 所有压缩方式都失败且尚未开流时，返回 HTTP 422 和 `compaction_failed`；已开流时通过 SSE 错误帧报告。
 - 正常推理响应不做完整性校验，上游错误和不完整响应继续透传。只有足以恢复会话的响应才写入会话状态。
 - 摘要与打包支持复用已压缩的历史前缀，缓存位于各账号的 `stateDir`。
+- `postCompactionEvents` 中的 `compaction` 包括原生压缩、摘要和打包成功。只复用缓存时跳过该事件。`sessionRotation` 对应 `maxRequests` 触发的轮换，包括内部压缩用完剩余次数后、推理前发生的轮换。可单独开启轮换并设置 `["sessionRotation"]`。
+- Responses、Chat 和 Anthropic 收到新用户指令并触发压缩时，保留当前指令并跳过自动追加。强制压缩、同时轮换 session ID、重放同一条已压缩的指令也遵守此规则。Anthropic 的 `tool_result` 同时带有用户指令时，按新指令处理。
+- 工具结果全部返回后触发压缩，或单独轮换 session ID 时，按配置在最终推理输入末尾追加一次 `user` 消息。自定义内容保留换行、空格和字面量 `{n}`。仍有工具结果待返回时跳过追加。
+- `maxMessages` 包含上游会话或 `previous_response_id` 引用的历史。窗口已满时，插件将追加内容合并到末条用户消息，无法合并时跳过追加。前缀缓存保存追加前的历史。重读 Responses 会话时，插件用上游消息 ID 和内容摘要识别自动追加的文本，保留用户亲自输入的同文消息。
 - `contextWindowPrompt` 会追加到正常推理的系统提示中，保留原有内容；不占 `maxMessages` 预算，不写入历史或缓存，也不用于压缩、摘要或搜索请求。
 
 ## 签到实现

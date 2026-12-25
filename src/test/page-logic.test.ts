@@ -6,6 +6,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { configurations, prepareRuntime, type ProviderOptions } from "../lib/provider-runtime.ts";
 import { accountModels } from "../lib/provider-plugin.ts";
 import { providerAccounts, type ModelConfig } from "../lib/provider-config.ts";
+import { CONTEXT_WINDOW_PROMPT, DEFAULT_POST_COMPACTION_INPUT } from "../lib/compaction-prompts.ts";
 import { presets } from "../lib/checkin/registry.ts";
 import { runInNewContext } from "node:vm";
 import { loadPage as pageDom } from "./page-dom.ts";
@@ -97,6 +98,37 @@ test("页面校验与服务端接受/拒绝结果一致", async () => {
   for (const options of cases) {
     const page = L.validateAll(options).length === 0;
     assert.equal(page, await serverAccepts(options), JSON.stringify(options));
+  }
+});
+
+test("压缩策略在 global、模板和供应商中校验追加内容和追加时机", async () => {
+  const places = [
+    (field: string, value: unknown) => wrap({ ...base, [field]: value }),
+    (field: string, value: unknown) => wrap({ ...base }, { global: { [field]: value } }),
+    (field: string, value: unknown) => wrap({ ...base, templates: ["t"] }, { templates: { t: { [field]: value } } }),
+  ];
+  for (const place of places) for (const postCompactionInput of [false, true, "自定义 {n}", "", " ".repeat(3), null, 0, {}, []]) {
+    const accepted = typeof postCompactionInput === "boolean" || (typeof postCompactionInput === "string" && !!postCompactionInput.trim());
+    const options = place("postCompactionInput", postCompactionInput);
+    assert.equal(L.validateAll(options).length === 0, accepted, JSON.stringify(options));
+    assert.equal(await serverAccepts(options), accepted, JSON.stringify(options));
+  }
+  for (const place of places) for (const [events, accepted] of [
+    [["compaction"], true],
+    [["sessionRotation"], true],
+    [["compaction", "sessionRotation"], true],
+    [["sessionRotation", "compaction"], true],
+    [[], false],
+    [["compaction", "compaction"], false],
+    [["sessionRotation", "sessionRotation"], false],
+    ["compaction", false],
+    [null, false],
+    [["compaction", "unknown"], false],
+  ] as const) {
+    const options = place("postCompactionEvents", events);
+    const fields = L.validateAll(options).map((error) => error.field);
+    assert.deepEqual(fields, accepted ? [] : ["postCompactionEvents"], JSON.stringify(options));
+    assert.equal(await serverAccepts(options), accepted, JSON.stringify(options));
   }
 });
 
@@ -470,6 +502,69 @@ test("三级签到调度错误定位到原字段，未使用模板和 JSON 保�
   const disabled = wrap({ enabled: false, checkinCron: null, advancedAutoCheckin: "true" });
   assert.deepEqual(L.validateAll(disabled), []);
   assert.equal(await serverAccepts(disabled), true);
+});
+
+test("压缩策略在三种协议间继承，两个提示词各自预填并按原文保存", async () => {
+  const page = await loadPage(wrap({ ...base, protocol: "anthropic", templates: ["t"] }, {
+    global: { protocol: "responses", maxMessages: 80 }, templates: { t: { protocol: "chat" } },
+  }));
+  const mode = () => {
+    const select = page.byLabel("追加用户输入");
+    assert.ok(select, "未找到追加用户输入选项");
+    return select;
+  };
+  page.nav("全局设置").fire("click");
+  assert.equal(mode().children[0].textContent, "默认（关闭）");
+  mode().fire("change", "builtin");
+  page.nav("t").fire("click");
+  assert.equal(mode().children[0].textContent, "继承（内置提示词）");
+  mode().fire("change", "off");
+  page.nav("main").fire("click");
+  assert.equal(mode().children[0].textContent, "继承（关闭）");
+  mode().fire("change", "custom");
+  const input = page.byLabel("自定义追加用户输入")!;
+  assert.equal(input.value, DEFAULT_POST_COMPACTION_INPUT);
+  const custom = ["  继续处理 {n}", "保留换行。  "].join(String.fromCharCode(10));
+  input.fire("input", custom);
+  page.byLabel("节约上下文提示词")!.fire("change", "custom");
+  const prompt = page.byLabel("自定义节约上下文提示词")!;
+  assert.equal(prompt.value, CONTEXT_WINDOW_PROMPT);
+  prompt.fire("input", "窗口 {n}");
+  await page.roots.save.fire("click");
+  assert.deepEqual(page.saved().global, { protocol: "responses", maxMessages: 80, postCompactionInput: true });
+  assert.deepEqual(page.saved().templates.t, { protocol: "chat", postCompactionInput: false });
+  assert.deepEqual(page.saved().providers.main, { ...base, protocol: "anthropic", templates: ["t"], postCompactionInput: custom, contextWindowPrompt: "窗口 {n}" });
+});
+
+test("追加时机按层保存事件数组，供应商选择继承后恢复模板的追加时机", async () => {
+  const page = await loadPage(wrap({ ...base, templates: ["t"] }, {
+    global: { postCompactionInput: true }, templates: { t: {} },
+  }));
+  const timing = () => {
+    const select = page.byLabel("追加时机");
+    assert.ok(select?.tag === "select", "未找到追加时机下拉列表");
+    return select;
+  };
+  const choices = [["全局设置", "sessionRotation"], ["t", "both"], ["main", "compaction"]];
+  for (const [scope, value] of choices) {
+    page.nav(scope).fire("click");
+    assert.equal(timing().children.find((option) => option.selected)?.value, "", scope);
+    timing().fire("change", value);
+  }
+  await page.roots.save.fire("click");
+  assert.deepEqual(page.saved().global.postCompactionEvents, ["sessionRotation"]);
+  assert.deepEqual(page.saved().templates.t.postCompactionEvents, ["compaction", "sessionRotation"]);
+  assert.deepEqual(page.saved().providers.main.postCompactionEvents, ["compaction"]);
+
+  for (const [scope, value] of choices) {
+    page.nav(scope).fire("click");
+    assert.equal(timing().value, value, scope);
+  }
+  timing().fire("change", "");
+  await page.roots.save.fire("click");
+  const saved = page.saved();
+  assert.equal(Object.hasOwn(saved.providers.main, "postCompactionEvents"), false);
+  assert.deepEqual(L.mergedFor(saved, saved.providers.main).postCompactionEvents, ["compaction", "sessionRotation"]);
 });
 
 test("全局和模板显示公共配置并正确呈现继承值，供应商保留专属字段", async () => {

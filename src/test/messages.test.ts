@@ -84,6 +84,28 @@ async function fixture(t: test.TestContext, protocol: MessageProtocol, settings:
   return { calls, summaries, forbidden, controls, request, baseURL, async restart() { await transport.close(); transport = await createSessionTransport(configured.transportOptions, { stateDir: root, fetchImpl }); } };
 }
 
+test("chat: empty tool and legacy function results still close their calls", async (t) => {
+  const f = await fixture(t, "chat", { maxMessages: 10 });
+  const messages = tools("chat", 1);
+  messages.at(-1).content = "";
+  messages.push({ role: "assistant", content: null, function_call: { name: "read", arguments: "{}" } },
+    { role: "function", name: "read", content: " " });
+  const response = await f.request({ messages });
+  assert.equal(response.status, 200); await response.json();
+  assert.deepEqual(f.calls[0].body.messages, messages);
+});
+
+test("anthropic: a new instruction alongside tool results takes priority over continuation", async (t) => {
+  const f = await fixture(t, "anthropic", { maxMessages: 8, maxRetainedRatio: 0.1, postCompactionInput: true });
+  const messages = tools("anthropic", 12);
+  messages.at(-1).content.push({ type: "text", text: "请暂停并报告结果。" });
+  const response = await f.request({ messages });
+  assert.equal(response.status, 200); await response.json();
+  assert.equal(f.summaries.length, 1);
+  assert.deepEqual(f.calls[0].body.messages.slice(-2), messages.slice(-2));
+  assert.doesNotMatch(JSON.stringify(f.summaries[0].body), /请暂停/);
+});
+
 for (const protocol of ["chat", "anthropic"] as const) {
   test(`${protocol}: window prompts preserve existing string and block system instructions`, async (t) => {
     const f = await fixture(t, protocol, { maxMessages: 2, contextWindowPrompt: "Window {n}; batch tools ({n})." });
@@ -235,7 +257,8 @@ for (const protocol of ["chat", "anthropic"] as const) {
       assert.equal(f.calls.length, 1);
       assert.equal(f.summaries.length, 1);
       await f.restart();
-      const next = await f.request({ messages: [...messages, { role: "assistant", content: "上下文已摘要。" }, { role: "user", content: "continue" }] });
+      const notice = `上下文已摘要到 ${f.calls[0].body.messages.length} 条消息。\n\n`;
+      const next = await f.request({ messages: [...messages, { role: "assistant", content: notice }, { role: "user", content: "continue" }] });
       assert.equal(next.status, 200); await next.json();
       assert.equal(f.summaries.length, 1);
       assert.equal(f.calls.length, 2);
@@ -333,6 +356,36 @@ for (const protocol of ["chat", "anthropic"] as const) {
       const response = await f.request({ messages: history(), ...change }, { key }); assert.equal(response.status, 200); await response.json();
       assert.equal(f.summaries.length, before + 1);
     }
+  });
+
+  test(`${protocol}: summary and simultaneous rotation prioritize the instruction, including replay`, async (t) => {
+    const f = await fixture(t, protocol, { maxMessages: 6, maxRequests: 1,
+      postCompactionInput: "继续核对", postCompactionEvents: ["compaction", "sessionRotation"] });
+    const messages = history();
+    for (let i = 0; i < 2; i++) {
+      const response = await f.request({ messages });
+      assert.equal(response.status, 200); await response.json();
+      assert.ok(f.calls[i].body.messages.at(-1).content.endsWith(messages.at(-1).content));
+      assert.doesNotMatch(JSON.stringify(f.calls[i].body.messages), /继续核对/);
+    }
+    assert.equal(f.summaries.length, 1);
+    assert.notEqual(f.summaries[0].headers["session-id"], f.calls[0].headers["session-id"]);
+  });
+
+  test(`${protocol}: a summary can rotate the session before the inference carrying the custom input`, async (t) => {
+    const content = "继续核对 {n}。";
+    const f = await fixture(t, protocol, { maxMessages: 10, maxRequests: 1,
+      postCompactionInput: content, postCompactionEvents: ["sessionRotation"] });
+    const messages = tools(protocol, 12);
+    const response = await f.request({ messages });
+    assert.equal(response.status, 200);
+    await response.json();
+    assert.equal(f.summaries.length, 1);
+    assert.notEqual(f.summaries[0].headers["session-id"], f.calls[0].headers["session-id"]);
+    assert.ok(!JSON.stringify(f.summaries[0].body).includes(content));
+    const sent = f.calls[0].body.messages;
+    assert.ok(sent.length <= 10);
+    assert.deepEqual(sent.slice(-3), [...messages.slice(-2), { role: "user", content }]);
   });
 
   test(`${protocol}: stable-session request limits rotate IDs without triggering compression`, async (t) => {

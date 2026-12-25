@@ -4,6 +4,24 @@ import type { CompactionKind } from "./session-compaction.ts";
 import type { StreamOutput } from "./session-http.ts";
 import type { StreamPrefix } from "./session-stream-prefix.ts";
 
+// Clients can replay a standalone notice or prepend it to the assistant's text.
+const noticePrefix = /^(?:上下文已(?:强制)?(?:压缩|摘要|打包)到 \d+ 条消息。(?:\r?\n\r?\n|\s*$))+/;
+
+export function stripCompactionNotice(item: JsonObject): JsonObject {
+  if (item.role !== "assistant" || (item.type !== undefined && item.type !== "message")) return item;
+  if (typeof item.content === "string") {
+    const content = item.content.replace(noticePrefix, "");
+    return content === item.content ? item : { ...item, content };
+  }
+  if (!Array.isArray(item.content)) return item;
+  const first = item.content[0];
+  if (!["text", "input_text", "output_text"].includes(first?.type) || typeof first.text !== "string") return item;
+  const text = first.text.replace(noticePrefix, "");
+  if (text === first.text) return item;
+  const rest = item.content.slice(1);
+  return { ...item, content: text ? [{ ...first, text }, ...rest] : rest };
+}
+
 // A notice belongs to the same assistant turn as the upstream inference.
 export function compactionNotice(protocol: Protocol, body: JsonObject, kind: CompactionKind, count: number): StreamPrefix & { nextSequence(): number } {
   const messages = { compaction: "压缩", forced_compaction: "强制压缩", summary: "摘要", forced_summary: "强制摘要", pack: "打包", forced_pack: "强制打包" };

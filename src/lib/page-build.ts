@@ -64,6 +64,7 @@ export async function pageSourceHash(): Promise<string> {
   for (const name of classicPageScripts) {
     hash.update(`classic/${name}\0${await readFile(new URL(`${name}.ts`, sourceRoot), "utf8")}\0`);
   }
+  hash.update(await readFile(new URL("./compaction-prompts.ts", import.meta.url)));
   return hash.digest("hex");
 }
 

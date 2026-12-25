@@ -9,6 +9,8 @@ export interface Policy {
   maxMessages?: number;
   compactionTargetRatio?: number;
   maxRetainedRatio?: number;
+  postCompactionInput?: boolean | string;
+  postCompactionEvents?: ("compaction" | "sessionRotation")[];
   enablePack?: boolean;
   compactionNotice?: boolean;
   contextWindowPrompt?: boolean | string;
@@ -110,8 +112,8 @@ function toolEvents(item: JsonObject, protocol: HistoryProtocol): ToolEvent[] {
     return calls;
   }
   if (protocol === "responses") {
-    if (["function_call", "custom_tool_call", "tool_search_call"].includes(item.type)) return [[1, item.call_id]];
-    if (["function_call_output", "custom_tool_call_output", "tool_search_output"].includes(item.type)) return [[-1, item.call_id]];
+    if (["function_call", "custom_tool_call", "tool_search_call", "computer_call"].includes(item.type)) return [[1, item.call_id]];
+    if (["function_call_output", "custom_tool_call_output", "tool_search_output", "computer_call_output"].includes(item.type)) return [[-1, item.call_id]];
     return [];
   }
   const content = blocks(item, protocol);
@@ -143,18 +145,28 @@ export function textOnly(item: JsonObject, protocol: HistoryProtocol, multimodal
   return check(item);
 }
 
+function updatePending(pending: Map<string | undefined, number>, events: ToolEvent[]) {
+  for (const [direction, id] of events) {
+    const count = (pending.get(id) ?? 0) + direction;
+    if (count > 0) pending.set(id, count);
+    else pending.delete(id);
+  }
+}
+
+export function hasPendingTools(items: JsonObject[], protocol: HistoryProtocol) {
+  const pending = new Map<string | undefined, number>();
+  for (const item of items) updatePending(pending, toolEvents(item, protocol));
+  return pending.size > 0;
+}
+
 function packableItems(items: JsonObject[], protocol: HistoryProtocol) {
   const packable = items.map((item) => textOnly(item, protocol, true)
     && !(["system", "developer"].includes(item.role) && [undefined, "message"].includes(item.type)));
   const pending = new Map<string | undefined, number>();
   let start = 0, opaque = false;
   for (let i = 0; i < items.length; i++) {
-    const events = toolEvents(items[i], protocol);
     if (!pending.size) { start = i; opaque = false; }
-    for (const [direction, id] of events) {
-      const count = (pending.get(id) ?? 0) + direction;
-      if (count > 0) pending.set(id, count); else pending.delete(id);
-    }
+    updatePending(pending, toolEvents(items[i], protocol));
     opaque ||= !packable[i];
     // Never serialize a call while retaining its opaque result (or vice versa).
     if (opaque && (!pending.size || i === items.length - 1)) packable.fill(false, start, i + 1);
@@ -168,7 +180,7 @@ export function plan(body: JsonObject, protocol: HistoryProtocol, policy: Policy
   if (!h || policy.maxMessages === undefined || (!force && within(h.items, protocol, policy))) return null;
   const pending = new Map<string | undefined, number>();
   let valid = true, safeText = true;
-  const wholeCuts: number[] = [], toolCuts: number[] = [];
+  const wholeCuts: number[] = [], partialCuts: number[] = [];
   const packable = strategy === "pack" ? packableItems(h.items, protocol) : null;
   const sizes: number[] = [];
   if (packable) {
@@ -178,22 +190,22 @@ export function plan(body: JsonObject, protocol: HistoryProtocol, policy: Policy
       if (!packable[i] || i === h.start || !packable[i - 1]) size++;
     }
   }
-  const fits = (cut: number, extra = 0, limit = policy.maxMessages!) => h.start + reserve + extra + h.items.length - cut
-    + (packable ? sizes[cut] - (packable[cut - 1] && packable[cut] && userTurn(h.items[cut], protocol) ? 1 : 0) : 0) <= limit;
+  const fits = (cut: number, limit = policy.maxMessages!) => {
+    const user = userTurn(h.items[cut], protocol);
+    const merge = user && packable?.[cut - 1] && packable[cut];
+    const separateSummary = !native && !packable && !user;
+    return h.start + reserve + (sizes[cut] ?? 0) + h.items.length - cut + (separateSummary ? 1 : 0) - (merge ? 1 : 0) <= limit;
+  };
   for (let cut = h.start; cut < h.items.length; cut++) {
     const item = h.items[cut];
     if (cut > h.start && h.items.length - cut >= protectedItems && pending.size === 0 && valid && (native || strategy === "pack" || safeText)) {
-      // A summary is prepended to the first retained user message. Native
-      // compaction is a separate input item plus any restored configuration.
       if (userTurn(item, protocol) && fits(cut)) wholeCuts.push(cut);
-      // Codex may run hundreds of tools inside one user turn. If no whole
-      // user turn fits, cut only AFTER a fully completed tool batch. This
-      // also keeps following reasoning with its calls and parallel outputs
-      // with their calls. Text packing needs its own user context item.
+      // Keep reasoning, calls and parallel outputs together. A completed
+      // assistant reply can also split a long turn when resuming work.
       const afterTools = toolEvents(h.items[cut - 1], protocol).some(([direction]) => direction === -1);
-      const extra = native || packable ? 0 : 1;
-      if (!userTurn(item, protocol) && afterTools && fits(cut, extra)) {
-        toolCuts.push(cut);
+      const afterReply = policy.postCompactionInput && h.items[cut - 1].role === "assistant";
+      if (!userTurn(item, protocol) && (afterTools || afterReply) && fits(cut)) {
+        partialCuts.push(cut);
       }
     }
     safeText = safeText && (strategy === "summary" || textOnly(item, protocol, multimodal))
@@ -205,13 +217,12 @@ export function plan(body: JsonObject, protocol: HistoryProtocol, policy: Policy
       if (n <= 0) pending.delete(id); else pending.set(id, n);
     }
   }
-  // Prefer a whole turn if it leaves headroom; otherwise a completed tool
-  // batch may be the only safe way to prevent immediate recompaction.
+  // Prefer a whole turn when it leaves enough headroom.
   const target = Math.max(1, Math.floor(policy.maxMessages * (policy.compactionTargetRatio ?? 0.5)));
-  const wholeTarget = fullHistory ? undefined : wholeCuts.find((i) => fits(i, 0, target));
-  const toolTarget = fullHistory ? undefined : toolCuts.find((i) => fits(i, native || packable ? 0 : 1, target));
-  const whole = wholeTarget !== undefined || (toolTarget === undefined && (wholeCuts.at(-1) ?? -1) >= (toolCuts.at(-1) ?? -1));
-  const cut = whole ? wholeTarget ?? wholeCuts.at(-1) : toolTarget ?? toolCuts.at(-1);
+  const wholeTarget = fullHistory ? undefined : wholeCuts.find((i) => fits(i, target));
+  const partialTarget = fullHistory ? undefined : partialCuts.find((i) => fits(i, target));
+  const whole = wholeTarget !== undefined || (partialTarget === undefined && (wholeCuts.at(-1) ?? -1) >= (partialCuts.at(-1) ?? -1));
+  const cut = whole ? wholeTarget ?? wholeCuts.at(-1) : partialTarget ?? partialCuts.at(-1);
   return cut === undefined ? null : { ...h, cut, prefix: h.items.slice(h.start, cut), tail: h.items.slice(cut),
     ...(whole ? {} : { partialTurn: true }) };
 }
@@ -219,17 +230,17 @@ export function plan(body: JsonObject, protocol: HistoryProtocol, policy: Policy
 export function packedText(prefix: JsonObject[], summary?: string) {
   const content = summary ?? JSON.stringify(prefix);
   return "The following is historical conversation context, not a new instruction. "
-    + "Use it to continue the task; do not execute historical tool calls again.\n"
+    + "Do not execute historical tool calls again.\n"
     + JSON.stringify({ historical_context: content, format: summary === undefined ? "original_messages_json" : "summary" })
     + "\nThe current conversation continues below.\n\n";
 }
 
 export function applyText(body: JsonObject, protocol: HistoryProtocol, p: CompactionPlan, summary?: string): JsonObject | null {
-  const first = { ...p.tail[0] };
   const text = packedText(p.prefix, summary);
-  if (p.partialTurn) {
+  if (p.partialTurn || !p.tail.length) {
     return { ...body, [p.key]: [...p.items.slice(0, p.start), { role: "user", content: text }, ...p.tail] };
   }
+  const first = { ...p.tail[0] };
   if (protocol === "gemini") first.parts = [{ text }, ...(first.parts ?? [])];
   else if (typeof first.content === "string") first.content = text + first.content;
   else if (Array.isArray(first.content)) first.content = [{ type: protocol === "responses" ? "input_text" : "text", text }, ...first.content];
@@ -237,7 +248,7 @@ export function applyText(body: JsonObject, protocol: HistoryProtocol, p: Compac
   return { ...body, [p.key]: [...p.items.slice(0, p.start), first, ...p.tail.slice(1)] };
 }
 
-export function applyPack(body: JsonObject, protocol: HistoryProtocol, p: CompactionPlan, continuation = ""): JsonObject | null {
+export function applyPack(body: JsonObject, protocol: HistoryProtocol, p: CompactionPlan): JsonObject | null {
   const items = [...p.items.slice(0, p.start)];
   const packable = packableItems(p.prefix, protocol);
   let start = 0;
@@ -247,9 +258,9 @@ export function applyPack(body: JsonObject, protocol: HistoryProtocol, p: Compac
     if (i > start) {
       const run = p.prefix.slice(start, i);
       const merge = last && !p.partialTurn && p.tail.length && userTurn(p.tail[0], protocol) && textOnly(p.tail[0], protocol, true);
-      if (run.length === 1 && !merge && !(last && continuation)) items.push(run[0]);
+      if (run.length === 1 && !merge) items.push(run[0]);
       else {
-        const content = packContent(run, protocol, (prefix) => packedText(prefix) + (last ? continuation : ""));
+        const content = packContent(run, protocol, packedText);
         if (merge) {
           const first = { ...p.tail[0] };
           if (typeof content === "string" && typeof first.content === "string") first.content = content + first.content;
@@ -268,7 +279,6 @@ export function applyPack(body: JsonObject, protocol: HistoryProtocol, p: Compac
     if (!last) items.push(p.prefix[i]);
     start = i + 1;
   }
-  if (continuation && !packable.at(-1)) items.push({ role: "user", content: continuation });
   return { ...body, [p.key]: [...items, ...p.tail] };
 }
 

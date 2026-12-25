@@ -1,4 +1,5 @@
 // 表单分区定义：全局/模板/供应商三层的字段布局（顺序按依赖排列：余额与签到先于账号）。
+import { CONTEXT_WINDOW_PROMPT, DEFAULT_POST_COMPACTION_INPUT } from "../../lib/compaction-prompts.ts";
 
 const L = globalThis.AutocompactLogic;
 
@@ -9,6 +10,7 @@ export interface SectionField {
   wide?: boolean;
   hint?: string;
   placeholder?: string;
+  customPrefill?: string;
   def?: string | number | boolean;
   min?: number;
   max?: number;
@@ -72,11 +74,16 @@ export function buildSections(provider: boolean, protocol: PageProtocol | undefi
     { title: "压缩策略", desc: "触发条件、保留比例与提示词。", fields: [
       { type: "int", path: ["maxMessages"], label: "消息数上限", min: 0, max: 100000, def: 0, hint: "消息数超过该值才压缩；0 或留空表示不压缩。" },
       { type: "ratio", path: ["compactionTargetRatio"], label: "压缩目标比例", min: 0, max: 1, def: 0.5, hint: "压缩后保留 maxMessages 的此比例（0–1）。" },
-      { type: "ratio", path: ["maxRetainedRatio"], label: "强制压缩阈值", min: 0, max: 1, hint: "保留比例超过此值时强制压缩整个历史；留空则禁用。" },
+      { type: "ratio", path: ["maxRetainedRatio"], label: "强制压缩阈值", min: 0, max: 1, hint: "保留比例超过此值时强制压缩历史，保留当前用户指令。留空则禁用。" },
       bool(["enablePack"], "启用 pack", "最后一级压缩；关闭后全部失败会返回 422。", { def: true }),
-      bool(["compactionNotice"], "压缩后输出提示", "压缩成功后先输出一条提示。", { def: false }),
+      bool(["compactionNotice"], "压缩后输出提示", "压缩成功后仅在客户端显示提示。", { def: false }),
       { type: "int", path: ["maxRequests"], label: "session ID 轮换（调用数）", min: 0, max: 100000, def: 0, hint: "同一 Session-Id 累计调用达到该值后，在下一次上游调用前更换 session ID；含同供应商压缩与摘要。" },
-      { type: "prompt", path: ["contextWindowPrompt"], label: "节约上下文提示词", wide: true, hint: "提示模型节约上下文，仅在 maxMessages > 0 时注入。" },
+      { type: "prompt", path: ["postCompactionInput"], label: "追加用户输入", wide: true, customPrefill: DEFAULT_POST_COMPACTION_INPUT,
+        hint: `内置内容为“${DEFAULT_POST_COMPACTION_INPUT}”。自定义内容按原文发送，保留 {n}。` },
+      { type: "events", path: ["postCompactionEvents"], label: "追加时机", wide: true,
+        hint: "每次请求最多追加一次。用户新指令触发压缩或仍有工具结果待返回时跳过追加。" },
+      { type: "prompt", path: ["contextWindowPrompt"], label: "节约上下文提示词", wide: true, customPrefill: CONTEXT_WINDOW_PROMPT,
+        hint: "仅在消息数上限大于 0 时生效。自定义提示词中的 {n} 会替换为该上限。" },
     ] },
     { title: "摘要", desc: "摘要阶段的服务、模型与限额。", fields: [
       bool(["summary", "enabled"], "启用摘要", "关闭后跳过摘要阶段。", { def: true }),

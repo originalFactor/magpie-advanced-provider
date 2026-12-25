@@ -10,6 +10,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { mkdtemp, rm, readFile, readdir, mkdir, copyFile, cp, symlink, writeFile } from "node:fs/promises";
 import { tmpdir, homedir } from "node:os";
 import { join, relative, resolve } from "node:path";
+import { serviceVersion } from "../lib/service-contract.ts";
 import type { JsonObject } from "../lib/types.ts";
 import type { ProviderConfig } from "../lib/provider-config.ts";
 
@@ -61,6 +62,8 @@ interface PanelRequest {
 interface SessionOptions {
   maxMessages?: number;
   maxRequests?: number;
+  postCompactionInput?: ProviderConfig["postCompactionInput"];
+  postCompactionEvents?: ProviderConfig["postCompactionEvents"];
   enablePack?: boolean;
   summary?: { provider: string; model: string; prompt: string };
 }
@@ -516,7 +519,7 @@ async function waitService(signal?: AbortSignal) {
       secrets.add(connection.token);
       const response = await fetch(serviceURL + "/internal/health", { redirect: "error", signal: AbortSignal.any([AbortSignal.timeout(500), ...(signal ? [signal] : [])]) });
       if (response.status === 200) {
-        assert.deepEqual(await response.json(), { service: "advanced-provider", version: 5 });
+        assert.deepEqual(await response.json(), { service: "advanced-provider", version: serviceVersion });
         return;
       }
       await response.body?.cancel();
@@ -554,7 +557,7 @@ async function stopService() {
   try {
     const health = await fetch(publishedURL + "/internal/health", { redirect: "error", signal: AbortSignal.timeout(500) });
     assert.equal(health.status, 200);
-    assert.deepEqual(await health.json(), { service: "advanced-provider", version: 5 });
+    assert.deepEqual(await health.json(), { service: "advanced-provider", version: serviceVersion });
   } catch (error) {
     if (((error as Error).cause as NodeJS.ErrnoException)?.code !== "ECONNREFUSED") throw error;
     listening = false;
@@ -1084,25 +1087,34 @@ async function testSessions() {
   assert.deepEqual(compactionAttempts.slice(-3), ["trigger", "compact", "summary"]);
   rejectTrigger = rejectCompact = rejectProviderSummary = false;
   await stopGateway();
-  // Rotation is controlled only by successful inference count, even when the
-  // effective history is large enough that native compression would run.
-  await configure({ maxMessages: 4, maxRequests: 2 }); await startGateway();
-  const beforeCount = compactionAttempts.length;
+  // Each native compaction and its inference consume the two calls together.
+  const postCompactionInput = "继续检查 {n}。";
+  await configure({ maxMessages: 4, maxRequests: 2, postCompactionInput, postCompactionEvents: ["compaction", "sessionRotation"] });
+  await startGateway();
+  const beforeCount = compactSessions.length;
   for (let i = 0; i < 4; i++) {
-    await request("responses", { model: "session/test", input: fallbackInput(`rotation ${i}`), prompt_cache_key: "rotation-key", store: false, stream: i % 2 === 1 });
+    const afterTool = i % 2 === 1;
+    const input = fallbackInput(`rotation ${i}`);
+    const history = afterTool ? [...input.slice(0, -1), ...toolTail] : input;
+    await request("responses", { model: "session/test", input: history, tools, prompt_cache_key: `rotation-key-${i}`, store: false, stream: afterTool });
+    const sent = upstreamRequests.at(-1)!.input;
+    assert.ok(sent.length <= 4);
+    assert.equal(sent.filter((item: JsonObject) => item.content === postCompactionInput).length, afterTool ? 1 : 0);
+    assert.deepEqual(sent.at(-1), afterTool ? { role: "user", content: postCompactionInput } : input.at(-1));
   }
   const rotated = upstreamSessions.slice(-4).map((row) => row.id);
-  // Earlier tests already used the configured client ID, so changing to a
-  // new prompt_cache_key provides a distinct session counter.
-  assert.equal(rotated[0], "codex-integration-client"); assert.equal(rotated[1], rotated[0]);
-  assert.notEqual(rotated[2], rotated[0]); assert.equal(rotated[3], rotated[2]);
-  assert.ok(compactionAttempts.length > beforeCount);
+  assert.notEqual(rotated[0], clientId, "the existing session already consumed its budget");
+  assert.deepEqual(compactSessions.slice(beforeCount).map((row) => row.id), rotated);
+  assert.equal(new Set(rotated).size, 4);
+  assert.deepEqual(upstreamSessions.slice(-4).map((row) => row.cacheKey), rotated);
   await stopGateway();
-  await configure({ maxMessages: undefined, maxRequests: 1 }); await startGateway();
+  await configure({ maxMessages: undefined, maxRequests: 1, postCompactionInput, postCompactionEvents: ["sessionRotation"] });
+  await startGateway();
   const beforeRotationOnly = compactionAttempts.length;
   for (let i = 0; i < 2; i++) {
     await request("responses", { model: "session/test", input: fallbackInput(`rotation-only ${i}`), prompt_cache_key: "rotation-only-key", store: false, stream: i === 1 });
-    assert.equal(upstreamRequests.at(-1)!.input.length, messages.length);
+    assert.equal(upstreamRequests.at(-1)!.input.length, messages.length + 1);
+    assert.deepEqual(upstreamRequests.at(-1)!.input.at(-1), { role: "user", content: postCompactionInput });
   }
   assert.equal(compactionAttempts.length, beforeRotationOnly);
   assert.notEqual(upstreamSessions.at(-1)!.id, upstreamSessions.at(-2)!.id);

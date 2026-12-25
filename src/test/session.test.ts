@@ -72,6 +72,14 @@ async function fixture(t: test.TestContext, policy: FixturePolicy = {}, fetchImp
         const data = items.slice(start, start + 2);
         res.end(JSON.stringify({ data, has_more: start + 2 < items.length, last_id: data.at(-1)?.id })); return;
       }
+      if (req.method === "DELETE" && url.pathname.includes("/items/")) {
+        const parts = url.pathname.split("/");
+        const items = conversations.get(decodeURIComponent(parts.at(-3)));
+        const index = items?.findIndex((item) => item.id === decodeURIComponent(parts.at(-1)));
+        if (index === undefined || index < 0) { res.writeHead(404).end("{}"); return; }
+        items.splice(index, 1);
+        res.end(JSON.stringify({ deleted: true })); return;
+      }
       if (req.method === "POST" && url.pathname.endsWith("/items")) {
         const id = decodeURIComponent(url.pathname.split("/").at(-2));
         const items = conversations.get(id);
@@ -192,6 +200,15 @@ async function fixture(t: test.TestContext, policy: FixturePolicy = {}, fetchImp
   };
 }
 
+test("notice cleanup preserves ordinary assistant text and later blocks", async (t) => {
+  const f = await fixture(t);
+  const notice = "上下文已强制压缩到 2 条消息。\n\n";
+  const plain = { role: "assistant", content: "上下文已摘要。" };
+  const blocks = [{ type: "output_text", text: "正文" }, { type: "output_text", text: notice + "引用" }];
+  await f.turn({ input: [plain, { role: "assistant", content: [{ type: "output_text", text: notice }, ...blocks] }] });
+  assert.deepEqual(f.calls[0].body.input, [plain, { role: "assistant", content: blocks }]);
+});
+
 test("empty consecutive messages are removed before message counting and forwarding", async (t) => {
   const f = await fixture(t, { maxMessages: 3 });
   const response = await f.request({ input: [
@@ -289,7 +306,8 @@ for (const stream of [false, true]) {
     assert.equal(f.calls[1].body.previous_response_id, undefined);
     assert.ok(f.calls[1].sessionId);
     assert.equal(f.calls[1].body.input[0].type, "compaction");
-    assert.match(JSON.stringify(f.calls[1].body.input), /上下文已压缩/);
+    assert.doesNotMatch(JSON.stringify(f.calls[1].body.input), /上下文已压缩/);
+    assert.deepEqual(f.calls[1].body.input.at(-2), visible[1]);
   });
 }
 
@@ -1200,16 +1218,15 @@ for (const [kind, policy, failNative, expected] of [
   });
 }
 
-test("forced conversation compaction continues from the fully compacted history", async (t) => {
-  const f = await fixture(t, { maxMessages: 8, maxRetainedRatio: 0.125 });
+test("forced conversation compaction keeps the instruction even when extra input is disabled", async (t) => {
+  const f = await fixture(t, { maxMessages: 8, maxRetainedRatio: 0.125, postCompactionInput: false });
   f.conversations.set("conv_client", loopHistory(8).map((item, index) => ({ ...item, id: `item_${index}` })));
   await f.turn({ conversation: "conv_client", input: "Newest instruction" });
   assert.equal(f.compactions.length, 1);
-  assert.match(JSON.stringify(f.compactions[0].input), /Newest instruction/);
+  assert.doesNotMatch(JSON.stringify(f.compactions[0].input), /Newest instruction/);
   const sent = f.calls.at(-1).body;
-  assert.equal(sent.input.length, 1);
-  assert.match(sent.input[0].content, /Continue the task/);
-  assert.equal(f.calls.at(-1).history.filter((item) => item.content === "Newest instruction").length, 0);
+  assert.deepEqual(sent.input, [{ role: "user", content: "Newest instruction" }]);
+  assert.equal(f.calls.at(-1).history.filter((item) => item.content === "Newest instruction").length, 1);
   assert.ok(f.calls.at(-1).history.some((item) => item.type === "compaction"));
 });
 
@@ -1509,6 +1526,211 @@ test("compaction after reaching the limit starts on the rotated session", async 
   assert.match(rotated, /^[0-9a-f-]{36}$/);
   assert.equal(f.calls.at(-1)!.sessionId, rotated);
   assert.ok([...f.sessionTurns.values()].every((calls) => calls <= limit));
+});
+
+test("rotation appends custom input to the current delta only and preserves literal text", async (t) => {
+  const content = "请检查当前进度，保留 {n}。";
+  const f = await fixture(t, { maxMessages: 0, stateful: { maxRequests: 2 },
+    postCompactionInput: content, postCompactionEvents: ["sessionRotation"] });
+  const first = await f.turn({ input: "first" });
+  const second = await f.turn({ previous_response_id: first.id, input: "second" });
+  await f.restart();
+  const third = await f.turn({ previous_response_id: second.id, input: "third" });
+  await f.turn({ previous_response_id: third.id, input: "fourth" });
+  assert.equal(f.calls[2].body.previous_response_id, second.id);
+  assert.notEqual(f.calls[2].sessionId, f.calls[1].sessionId);
+  assert.deepEqual(f.calls.map(({ body }) => body.input.map((item) => item.content)), [["first"], ["second"], ["third", content], ["fourth"]]);
+});
+
+test("rotation alone waits for every server-side tool result, including computer calls", async (t) => {
+  const f = await fixture(t, { maxMessages: 0, stateful: { maxRequests: 1 }, postCompactionInput: true,
+    postCompactionEvents: ["sessionRotation"] });
+  const conversation = "conv_client";
+  await f.turn({ conversation, input: "first", metadata: { tool: true } });
+  f.conversations.get(conversation)!.push({ type: "computer_call", id: "cu_1", call_id: "computer_1", action: { type: "screenshot" } });
+  const result = { type: "function_call_output", call_id: "active_call", output: "done" };
+  await f.turn({ conversation, input: [result] });
+  assert.deepEqual(f.calls[1].body.input, [result]);
+  const screenshot = { type: "computer_call_output", call_id: "computer_1", output: { type: "computer_screenshot", image_url: "data:image/png;base64,AA==" } };
+  await f.turn({ conversation, input: [screenshot] });
+  assert.deepEqual(f.calls[2].body.input, [screenshot, { role: "user", content: "继续" }]);
+});
+
+for (const chain of ["previous_response_id", "conversation"]) test(`rotation counts upstream history against the ${chain} window`, async (t) => {
+  const f = await fixture(t, { maxMessages: 3, stateful: { maxRequests: 1 }, postCompactionInput: true,
+    postCompactionEvents: ["sessionRotation"] });
+  const conversation = chain === "conversation" ? "conv_client" : undefined;
+  const first = await f.turn({ conversation, input: "first" });
+  await f.turn({ [chain]: conversation ?? first.id, input: "second" });
+  assert.equal(f.calls[1].history.length, 3);
+  assert.deepEqual(f.calls[1].body.input, [{ role: "user", content: "second\n\n继续" }]);
+});
+
+test("previous responses count earlier automatic input after restart and replay only the original history", async (t) => {
+  const f = await fixture(t, { maxMessages: 5, stateful: { maxRequests: 1 }, postCompactionInput: true,
+    postCompactionEvents: ["sessionRotation"] });
+  const first = await f.turn({ input: "first" });
+  const second = await f.turn({ previous_response_id: first.id, input: "second" });
+  assert.equal(f.calls[1].body.input.at(-1).content, "继续");
+  await f.restart();
+  const third = await f.turn({ previous_response_id: second.id, input: "third" });
+  assert.equal(f.calls[2].body.previous_response_id, undefined);
+  assert.equal(f.calls[2].history.length, 5);
+  assert.equal(f.calls[2].body.input.at(-1).content, "third\n\n继续");
+  await f.turn({ previous_response_id: third.id, input: "latest" });
+  assert.equal(f.compactions.length, 1);
+  assert.doesNotMatch(JSON.stringify(f.compactions[0].input), /继续/);
+  assert.deepEqual(f.calls[3].body.input.at(-1), { role: "user", content: "latest" });
+});
+
+test("deleting conversation items preserves identical manual text when automatic inputs shift", async (t) => {
+  const f = await fixture(t, { maxMessages: 7, stateful: { maxRequests: 1 }, postCompactionInput: true,
+    postCompactionEvents: ["sessionRotation"] });
+  const conversation = "conv_client";
+  for (const input of ["first", "second", "继续"]) await f.turn({ conversation, input });
+  const items = f.conversations.get(conversation)!;
+  const manual = items[5];
+  for (const item of items.slice(0, 2)) await f.turn({}, { method: "DELETE", path: `/conversations/${conversation}/items/${item.id}` });
+  await f.restart();
+  const input = [{ role: "user", content: "a" }, { role: "assistant", content: "b" }, { role: "user", content: "c" }, { role: "user", content: "latest" }];
+  await f.turn({ conversation, input });
+  assert.deepEqual(f.compactions[0].input.filter((item: JsonObject) => item.content === "继续"), [manual]);
+  assert.deepEqual(f.calls[3].body.input, input);
+});
+
+test("custom input follows selected events once, including rotation between compaction and inference", async (t) => {
+  const content = "继续验证 {n}。";
+  const input = loopHistory(8);
+  for (const events of [undefined, ["sessionRotation"], ["compaction", "sessionRotation"]] as const) {
+    const f = await fixture(t, { maxMessages: 8, stateful: { maxRequests: 2 }, postCompactionInput: content,
+      postCompactionEvents: events && [...events] });
+    const send = (id: string) => f.turn({ input, store: false }, { headers: { "session-id": id } });
+    await send("fresh");
+    await send("fresh");
+    await send("fresh");
+    await f.turn({ input: "one", store: false }, { headers: { "session-id": "split" } });
+    await send("split");
+    assert.equal(f.compactions.length, 2);
+    assert.notEqual(f.compactions[1].sessionId, f.calls[4].sessionId);
+    assert.ok(!JSON.stringify(f.compactions).includes(content));
+    const count = (body: JsonObject) => body.input.filter((item) => item.role === "user" && item.content === content).length;
+    assert.deepEqual(f.calls.map(({ body }) => count(body)), [events?.length === 1 ? 0 : 1, events ? 1 : 0, 0, 0, 1]);
+    assert.ok(f.calls.every(({ body }) => body.input.length <= 8));
+  }
+});
+
+test("only standalone rotation can merge custom text into a user's current instruction", async (t) => {
+  const content = "  自定义指令 {n}  ";
+  const f = await fixture(t, { maxMessages: 1, responses: { enabled: false }, summary: { enabled: false }, postCompactionInput: content,
+    stateful: { maxRequests: 1 }, postCompactionEvents: ["compaction", "sessionRotation"] });
+  const input = [{ role: "user", content: "first" }, { role: "assistant", content: "answer" }, { role: "user", content: "latest" }];
+  const headers = { "session-id": "replay" };
+  await f.turn({ input }, { headers });
+  await f.turn({ input }, { headers });
+  assert.equal(f.calls[0].body.input.length, 1);
+  assert.ok(f.calls[0].body.input[0].content.endsWith("latest"));
+  assert.deepEqual(f.calls[1].body.input, f.calls[0].body.input);
+
+  const rotate = await fixture(t, { maxMessages: 1, stateful: { maxRequests: 1 }, postCompactionInput: content,
+    postCompactionEvents: ["sessionRotation"] });
+  const send = (input: JsonObject[]) => rotate.turn({ input }, { headers: { "session-id": "one-message" } });
+  const question = { role: "user", content: [{ type: "input_text", text: "latest" }] };
+  await send([question]);
+  await send([question]);
+  assert.deepEqual(rotate.calls[1].body.input, [{ role: "user", content: [...question.content, { type: "input_text", text: content }] }]);
+});
+
+for (const config of [true, "继续检查"] as const) test(`replaying a conversation after restart preserves manual input identical to ${config === true ? "built-in" : "custom"} text`, async (t) => {
+  const content = config === true ? "继续" : config;
+  const f = await fixture(t, { maxMessages: 5, postCompactionInput: config, stateful: { maxRequests: 1 },
+    postCompactionEvents: ["sessionRotation"] });
+  const send = (input: string) => f.turn({ conversation: "conv_client", input });
+  await send(content);
+  await send("second");
+  assert.equal(f.calls[1].body.input.at(-1).content, content);
+  // The server expands string input into typed blocks with its own field order.
+  f.conversations.get("conv_client")!.at(-2)!.content = [{ text: content, type: "input_text" }];
+  await f.restart();
+  await send("third");
+  assert.equal(f.compactions.length, 0);
+  await send("latest");
+  assert.equal(f.compactions.length, 1);
+  assert.equal(f.compactions[0].input.filter((item: JsonObject) => item.content === content).length, 1);
+  assert.deepEqual(f.calls[3].body.input.map((item: JsonObject) => item.content), ["latest"]);
+  assert.ok(f.calls.every((call) => call.history.length <= 5));
+});
+
+for (const forced of [false, true]) test(`the first inference after ${forced ? "forced" : "ordinary"} conversation compaction gets one continuation`, async (t) => {
+  const f = await fixture(t, { maxMessages: 34, compactionTargetRatio: 0.2,
+    postCompactionInput: true, maxRetainedRatio: forced ? 0.1 : undefined });
+  const model = "nas/pirten/gpt-6.3-astra";
+  const history = loopHistory(25);
+  const output = history.pop()!;
+  f.conversations.set("conv_client", history.map((item, i) => ({ ...item, id: `item_${i}` })));
+  await f.turn({ model, conversation: "conv_client", input: [output] });
+  const first = f.calls[0];
+  assert.equal(first.body.input.length, forced ? 1 : 2);
+  assert.deepEqual(first.body.input.at(-1), { role: "user", content: "继续" });
+  if (forced) {
+    assert.equal(first.history.length, 2);
+    assert.equal(first.history[0].type, "compaction");
+  } else {
+    assert.equal(first.history.at(-2).output, output.output);
+    assert.equal(first.history.at(-3).call_id, output.call_id);
+  }
+  assert.doesNotMatch(JSON.stringify(f.compactions), /继续/);
+
+  const question = { role: "user", content: "请只报告当前测试结果，暂停修改。" };
+  await f.turn({ model, conversation: "conv_client", input: [question] });
+  assert.equal(f.compactions.length, 1);
+  assert.deepEqual(f.calls[1].body.input, [question]);
+});
+
+test("long tool loops send one continuation after summary, rotation and prefix replay", async (t) => {
+  const f = await fixture(t, { maxMessages: 200, compactionTargetRatio: 0.2, maxRetainedRatio: 0.8,
+    postCompactionInput: true, postCompactionEvents: ["compaction", "sessionRotation"],
+    responses: { enabled: false }, stateful: { maxRequests: 2 }, contextWindowPrompt: true });
+  f.setSessionTurnLimit(2);
+  f.setModelTurnLimit(100);
+  const questions = [
+    { role: "user", content: [{ type: "input_text", text: "请复现分片并发写入时的数据丢失问题。" }] },
+    { role: "user", content: "请修复写入顺序，并补充并发重试测试。" },
+  ];
+  const first = { role: "assistant", content: "两个分片同时更新了写入位置。" };
+  const input: JsonObject[] = [questions[0], first, questions[1]];
+  const model = "nas/pirten/gpt-6.3-astra";
+  const tools = [{ type: "function", name: "run_test", parameters: { type: "object" } }];
+  const send = () => f.turn({ model, input, store: false, tools }, { headers: { "session-id": "coding-session" } });
+  for (let i = 0; i < 140; i++) {
+    input.push({ type: "message", role: "assistant", content: [{ type: "output_text", text: `验证分片 ${i} 的写入结果。` }] },
+      { type: "function_call", call_id: `test_${i}`, name: "run_test", arguments: "{}" },
+      { type: "function_call_output", call_id: `test_${i}`, output: "passed" });
+    if (i === 69) {
+      await send();
+      await f.restart();
+      await send();
+      assert.equal(f.summaries.length, 1);
+      assert.notEqual(f.calls[0].sessionId, f.calls[1].sessionId);
+      assert.deepEqual(f.calls[0].body.input, f.calls[1].body.input);
+    }
+  }
+  await send();
+  assert.equal(f.summaries.length, 2);
+  for (const { body } of f.summaries) {
+    assert.equal(body.instructions, undefined);
+    assert.equal(body.tools, undefined);
+    assert.equal(body.model, model);
+    assert.doesNotMatch(JSON.stringify(body.input), /继续/);
+  }
+  assert.deepEqual(f.calls[0].body.tools, tools);
+  for (const { body } of f.calls) {
+    assert.equal(body.model, model);
+    assert.ok(body.input.length <= 40);
+    assert.deepEqual(body.input.at(-1), { role: "user", content: "继续" });
+    assert.equal(body.input.filter((item: JsonObject) => item.content === "继续").length, 1);
+    assert.equal(body.input.filter((item: JsonObject) => item.role === "user").length, 2);
+  }
+  assert.deepEqual(f.calls.at(-1)!.body.input.slice(-3, -1), input.slice(-2));
 });
 
 test("identical histories in different client sessions or tenants receive distinct mappings", async (t) => {

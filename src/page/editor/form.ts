@@ -57,6 +57,16 @@ function BasicControl(ctx: FormCtx, def: SectionField): VNode | null {
     case "select": return h(NativeSelect, { value: value === undefined ? "" : String(value), onChange: (e: Event) => { const next = (e.target as HTMLSelectElement).value; commit(next === "" ? undefined : next); } },
       h("option", { value: "" }, inheritLabel(effectiveInherited)),
       (def.options ?? []).map((o) => h("option", { value: o }, o)));
+    case "events": {
+      const labels: Record<string, string> = { compaction: "压缩后", sessionRotation: "session ID 轮换后", both: "压缩后或 session ID 轮换后" };
+      const choice = (events: unknown) => Array.isArray(events) ? (events.length === 2 ? "both" : events[0]) : "";
+      return h(NativeSelect, { "aria-label": def.label, value: choice(value), onChange: (e: Event) => {
+        const next = (e.target as HTMLSelectElement).value;
+        commit(next === "" ? undefined : next === "both" ? ["compaction", "sessionRotation"] : [next]);
+      } },
+        h("option", { value: "" }, inheritLabel(labels[choice(inheritedRaw) || "compaction"])),
+        Object.entries(labels).map(([id, label]) => h("option", { value: id }, label)));
+    }
     case "balance": {
       const specs = L.BALANCE_SPECS;
       const inheritedChoice = L.balanceChoice(effectiveInherited);
@@ -244,34 +254,32 @@ export default defineComponent({
 // ---------- 子字段：提示词、模板、文本框 ----------
 const PromptField = defineComponent({
   name: "PromptField",
-  props: { ctx: Object as PropType<FormCtx>, def: Object as PropType<SectionField> },
+  props: {
+    ctx: { type: Object as PropType<FormCtx>, required: true },
+    def: { type: Object as PropType<SectionField>, required: true },
+  },
   setup(props) {
-    const value = () => L.getPath(props.ctx!.layer, props.def!.path);
-    const mode = () => (value() === undefined ? "" : value() === false ? "off" : value() === true ? "builtin" : "custom");
-    const inheritedValue = () => (L.getPath(props.ctx!.inherited, props.def!.path) === undefined ? false : L.getPath(props.ctx!.inherited, props.def!.path));
-    const inheritedMode = () => {
-      const effective = value() === undefined ? inheritedValue() : value();
-      return effective === false ? "关闭" : effective === true ? "内置提示词" : "自定义提示词";
-    };
     return () => {
-      const current = value();
-      const areaVisible = current !== "custom" && typeof current !== "string";
+      const { ctx, def } = props;
+      const current = L.getPath(ctx.layer, def.path);
+      const mode = current === undefined ? "" : current === false ? "off" : current === true ? "builtin" : "custom";
+      const inherited = L.getPath(ctx.inherited, def.path) ?? false;
+      const inheritedMode = inherited === false ? "关闭" : inherited === true ? "内置提示词" : "自定义提示词";
+      const commit = (value: boolean | string | undefined) => { ctx.set(def.path, value); touch(); };
       return h("div", { class: "stack" },
-        h(NativeSelect, { value: mode(), onChange: (e: Event) => {
-          const v = (e.target as HTMLSelectElement).value;
-          const existing = typeof current === "string" ? current : "";
-          props.ctx!.set(props.def!.path, v === "" ? undefined : v === "off" ? false : v === "builtin" ? true : (existing || "当前自动压缩窗口为 {n} 条消息，工具调用和结果也计数。超过窗口后历史会自动压缩，请减少工具调用轮次，尽量批量调用工具。"));
-          touch();
+        h(NativeSelect, { "aria-label": def.label, value: mode, onChange: (e: Event) => {
+          const next = (e.target as HTMLSelectElement).value;
+          if (next === "custom") commit(typeof current === "string" ? current : def.customPrefill);
+          else commit(next === "" ? undefined : next === "builtin");
         } },
-          h("option", { value: "" }, props.ctx!.kind !== "global" ? `继承（${inheritedMode()}）` : "默认（关闭）"),
+          h("option", { value: "" }, ctx.kind !== "global" ? `继承（${inheritedMode}）` : "默认（关闭）"),
           h("option", { value: "off" }, "关闭"),
           h("option", { value: "builtin" }, "使用内置提示词"),
           h("option", { value: "custom" }, "自定义")),
-        h(Textarea, {
-          rows: 4, spellcheck: "false", hidden: areaVisible, value: typeof current === "string" ? current : "",
-          placeholder: "自定义提示词；{n} 会替换为 maxMessages",
-          onInput: (e: Event) => { const raw = (e.target as HTMLTextAreaElement).value; props.ctx!.set(props.def!.path, raw === "" ? "" : raw); touch(); },
-        }));
+        mode === "custom" ? h(Textarea, {
+          "aria-label": `自定义${def.label}`, rows: 4, spellcheck: "false", value: typeof current === "string" ? current : "",
+          onInput: (e: Event) => commit((e.target as HTMLTextAreaElement).value),
+        }) : null);
     };
   },
 });

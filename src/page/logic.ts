@@ -418,8 +418,15 @@ declare var AutocompactLogic: PageLogic;
     }
     ratio("compactionTargetRatio", cfg.compactionTargetRatio);
     ratio("maxRetainedRatio", cfg.maxRetainedRatio);
-    if (cfg.contextWindowPrompt !== undefined && typeof cfg.contextWindowPrompt !== "boolean"
-      && (typeof cfg.contextWindowPrompt !== "string" || !cfg.contextWindowPrompt.trim())) add("contextWindowPrompt", "必须是布尔值或非空字符串");
+    const events = cfg.postCompactionEvents;
+    if (events !== undefined && (!Array.isArray(events) || !events.length || new Set(events).size !== events.length
+      || events.some((event) => event !== "compaction" && event !== "sessionRotation"))) {
+      add("postCompactionEvents", "必须是非空数组，compaction 和 sessionRotation 各可选一次");
+    }
+    for (const field of ["contextWindowPrompt", "postCompactionInput"]) {
+      const value = cfg[field];
+      if (value !== undefined && typeof value !== "boolean" && (typeof value !== "string" || !value.trim())) add(field, "必须是布尔值或非空字符串");
+    }
     if (cfg.headers !== undefined) {
       if (!isObj(cfg.headers) || Object.values(cfg.headers).some((v) => typeof v !== "string")) add("headers", "必须是名称到字符串值的对象");
       else if (Object.keys(cfg.headers).some((name) => /^(authorization|x-api-key|api-key)$/i.test(name))) add("headers", "不要在 headers 中放认证信息，请使用 key");

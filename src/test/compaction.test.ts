@@ -154,6 +154,18 @@ test("native compaction restores dynamic tools and configuration without exposin
   assert.deepEqual(source, original);
 });
 
+test("trailing developer instructions and configuration keep the current user turn active", async () => {
+  const input = chat().messages;
+  input.push({ role: "developer", content: "Keep the answer brief." }, { type: "configuration_update", reasoning: { effort: "high" } });
+  const result = await compactSession({ model: "test", input }, { maxMessages: 6, maxRetainedRatio: 0.1, postCompactionInput: true }, {
+    async nativePost() {
+      return { status: "completed", output: [{ type: "compaction", encrypted_content: "opaque-state" }] };
+    },
+  });
+  assert.equal(result[COMPACTION_KIND], "forced_compaction");
+  assert.deepEqual(result.input.slice(-3), input.slice(-3));
+});
+
 test("invalid native compaction falls back to packing around opaque history", async () => {
   for (const output of [{ status: "incomplete", output: [{ type: "compaction", encrypted_content: "partial" }] }, { status: "completed", output: [] }]) {
     const body = responsesBody();
@@ -216,6 +228,66 @@ test("Codex's single-user tool loop compacts below the configured message limit"
   assert.deepEqual(body, original);
 });
 
+for (const kind of ["forced_compaction", "forced_summary", "forced_pack"]) {
+  test(`${kind} appends only the configured user message for a matching event`, async () => {
+    const body = toolLoop(40);
+    const policy = { maxMessages: 32, maxRetainedRatio: 0.1, postCompactionInput: true,
+      responses: { enabled: kind === "forced_compaction" }, summary: { enabled: kind === "forced_summary" } };
+    const callbacks = {
+      nativePost: async () => ({ status: "completed", output: [{ type: "compaction", encrypted_content: "sealed" }] }),
+      summaryPost: async () => ({ choices: [{ finish_reason: "stop", message: { content: "Work in progress." } }] }),
+    };
+    const result = await compactSession(body, policy, callbacks);
+    assert.equal(result[COMPACTION_KIND], kind);
+    assert.equal(result.input.length, 2);
+    assert.deepEqual(result.input[1], { role: "user", content: "继续" });
+    const skipped = await compactSession(body, { ...policy, postCompactionEvents: ["sessionRotation"] }, callbacks);
+    assert.deepEqual(skipped.input, result.input.slice(0, 1));
+  });
+}
+
+test("custom input can follow a single long turn", async () => {
+  const goal = { role: "user", content: "Review the project." };
+  const replies = Array.from({ length: 30 }, (_, i) => ({ role: "assistant", content: `Reviewed file ${i}.` }));
+  const policy = { maxMessages: 8, postCompactionInput: "继续检查。", responses: { enabled: false }, summary: { enabled: false } };
+  const result = await compactSession({ input: [goal, ...replies] }, policy);
+  assert.ok(result.input.length <= policy.maxMessages);
+  assert.deepEqual(result.input.slice(-2), [replies.at(-1), { role: "user", content: policy.postCompactionInput }]);
+  assert.match(result.input[0].content, /Review the project/);
+});
+
+test("compaction skips the extra user message while a tool call is outstanding", async () => {
+  const body = toolLoop(10);
+  body.input.pop();
+  const result = await compactSession(body, { maxMessages: 8, postCompactionInput: "继续", responses: { enabled: false }, summary: { enabled: false } });
+  assert.deepEqual(result.input.at(-1), body.input.at(-1));
+});
+
+test("a fresh instruction keeps the last slot at the retention threshold", async () => {
+  const prefix = [{ role: "user", content: "one" }, { role: "assistant", content: "ack" }];
+  const latest = { role: "user", content: "latest request" };
+  const result = await compactSession({ input: [...prefix, latest] }, {
+    maxMessages: 2, maxRetainedRatio: 1, postCompactionInput: true,
+    responses: { maxInputChars: JSON.stringify(prefix).length }, summary: { enabled: false }, enablePack: false,
+  }, {
+    async nativePost(payload) {
+      assert.deepEqual(payload.input.slice(0, -1), prefix);
+      return { status: "completed", output: [{ type: "compaction", encrypted_content: "sealed" }] };
+    },
+  });
+  assert.equal(result[COMPACTION_KIND], "compaction");
+  assert.deepEqual(result.input, [{ type: "compaction", encrypted_content: "sealed" }, latest]);
+});
+
+test("a full tool loop skips continuation without forcing a larger cut", async () => {
+  const body = toolLoop(3);
+  const result = await compactSession(body, { maxMessages: 3, maxRetainedRatio: 1, postCompactionInput: true }, {
+    nativePost: async () => ({ status: "completed", output: [{ type: "compaction", encrypted_content: "sealed" }] }),
+  });
+  assert.equal(result[COMPACTION_KIND], "compaction");
+  assert.deepEqual(result.input.slice(1), body.input.slice(-2));
+});
+
 test("last fallback tool-loop pack preserves every historical item and the active tool batch", async () => {
   const body = toolLoop();
   const result = await compactSession(body, { maxMessages: 80 }, {});
@@ -227,15 +299,16 @@ test("last fallback tool-loop pack preserves every historical item and the activ
 });
 
 for (const protocol of ["responses", "chat", "anthropic"] as const) {
-  test(`${protocol}: forced pack includes the final item and continues the task`, async () => {
+  test(`${protocol}: forced pack keeps the current instruction outside historical JSON`, async () => {
     const key = protocol === "responses" ? "input" : "messages";
     const items = chat().messages;
     const body = { model: "test", [key]: items };
-    const result = await compactHistory(body, protocol, { maxMessages: 6, maxRetainedRatio: 0.1 }, {});
+    const result = await compactHistory(body, protocol, { maxMessages: 6, maxRetainedRatio: 0.1, postCompactionInput: true }, {});
     assert.equal(result[COMPACTION_KIND], "forced_pack");
     const text = result[key].at(-1).content;
-    assert.deepEqual(JSON.parse(JSON.parse(text.split("\n")[1]).historical_context), items.slice(1));
-    assert.match(text, /Continue the task/);
+    assert.deepEqual(JSON.parse(JSON.parse(text.split("\n")[1]).historical_context), items.slice(1, -1));
+    assert.ok(text.endsWith(items.at(-1).content));
+    assert.doesNotMatch(text, /继续/);
     assert.deepEqual(result[key][0], items[0]);
   });
 }
@@ -255,7 +328,7 @@ for (const [protocol, media] of [
     assert.deepEqual(content.slice(1, 3), media);
     assert.match(content[0].text, /historical_media/);
     assert.equal(result[COMPACTION_KIND], forced ? "forced_pack" : "pack");
-    if (!forced) assert.equal(result[key].at(-1).content.at(-1).text, items.at(-1).content);
+    assert.equal(result[key].at(-1).content.at(-1).text, items.at(-1).content);
     assert.deepEqual(body, original);
   });
 }
@@ -286,7 +359,7 @@ test("forced pack retains encrypted history natively and packs adjacent tool ite
   const result = await compactSession(body, { maxMessages: 6, maxRetainedRatio: 0.1 }, {});
   assert.equal(result[COMPACTION_KIND], "forced_pack");
   assert.deepEqual(result.input.slice(0, 2), body.input.slice(0, 2));
-  assert.match(result.input[2].content, /Continue the task/);
+  assert.equal(result.input.length, 3);
   assert.doesNotMatch(result.input[2].content, /encrypted_content/);
 });
 
@@ -356,15 +429,20 @@ test("Responses compaction falls back to a validated summary after both native m
   assert.doesNotMatch(JSON.stringify(result.input), /original_messages_json/);
 });
 
-test("retention ratio forces native compaction through the final item", async () => {
+test("forced native compaction sends the final instruction only to inference", async () => {
   const body = { model: "test", input: chat().messages };
   const calls: string[] = [];
-  const result = await compactSession(body, { maxMessages: 6, maxRetainedRatio: 0.2 }, {
-    nativePost: async (payload) => { calls.push("native"); assert.match(JSON.stringify(payload.input.at(-2)), /question 7/); return { status: "completed", output: [{ type: "compaction", encrypted_content: "sealed" }] }; },
+  const result = await compactSession(body, { maxMessages: 6, maxRetainedRatio: 0.2, postCompactionInput: "继续检查" }, {
+    nativePost: async (payload) => {
+      calls.push("native");
+      assert.deepEqual(payload.input.slice(0, -1), body.input.slice(0, -1));
+      return { status: "completed", output: [{ type: "compaction", encrypted_content: "sealed" }] };
+    },
   });
   assert.deepEqual(calls, ["native"]);
   assert.equal(result.input[1].type, "compaction");
-  assert.match(result.input.at(-1).content, /Continue the task/);
+  assert.equal(result[COMPACTION_KIND], "forced_compaction");
+  assert.deepEqual(result.input.slice(2), body.input.slice(-1));
 });
 
 test("retained count at the threshold keeps the native result", async () => {
@@ -377,18 +455,19 @@ test("retained count at the threshold keeps the native result", async () => {
   assert.deepEqual(result, baseline);
 });
 
-test("forced summary includes the final item and continuation instructions", async () => {
+test("forced summary leaves the current instruction after the historical summary", async () => {
   const body = { model: "test", input: chat().messages };
-  const result = await compactSession(body, { maxMessages: 6, maxRetainedRatio: 0.2, enablePack: false }, {
+  const result = await compactSession(body, { maxMessages: 6, maxRetainedRatio: 0.2, enablePack: false, postCompactionInput: true }, {
     nativePost: async () => { throw new Error("unavailable"); },
     compactPost: async () => { throw new Error("unavailable"); },
     summaryPost: async (payload) => {
-      assert.match(JSON.stringify(payload.messages[1]), /question 7/);
+      assert.doesNotMatch(JSON.stringify(payload.messages[1]), /question 7/);
       return { choices: [{ finish_reason: "stop", message: { content: "Instructions and next step." } }] };
     },
   });
   assert.match(result.input.at(-1).content, /Instructions and next step/);
-  assert.match(result.input.at(-1).content, /Continue the task/);
+  assert.ok(result.input.at(-1).content.endsWith(body.input.at(-1).content));
+  assert.doesNotMatch(result.input.at(-1).content, /继续/);
 });
 
 test("forced same-provider summary consumes encrypted history as native input", async () => {
@@ -397,7 +476,7 @@ test("forced same-provider summary consumes encrypted history as native input", 
   const result = await compactSession(body, { maxMessages: 6, maxRetainedRatio: 0.2, enablePack: false }, {
     summaryPost: async (payload) => {
       assert.equal(payload.native, true);
-      assert.deepEqual(payload.messages.slice(1, -1), body.input.slice(1));
+      assert.deepEqual(payload.messages.slice(1, -1), body.input.slice(1, -1));
       return { choices: [{ finish_reason: "stop", message: { content: "Keep the requirements." } }] };
     },
   });
@@ -512,9 +591,9 @@ test("forced pack appends continuation after a final encrypted item without alte
   const body = toolLoop(4);
   const final = { type: "compaction", encrypted_content: "final-sealed-state" };
   body.input.push(final);
-  const result = await compactSession(body, { maxMessages: 4, maxRetainedRatio: 0.1 });
+  const result = await compactSession(body, { maxMessages: 4, maxRetainedRatio: 0.1, postCompactionInput: "继续" });
   assert.deepEqual(result.input.at(-2), final);
-  assert.match(result.input.at(-1).content, /^Continue the task/);
+  assert.deepEqual(result.input.at(-1), { role: "user", content: "继续" });
   assert.doesNotMatch(result.input[0].content, /final-sealed-state/);
 });
 
@@ -523,6 +602,6 @@ test("pack fails explicitly when preserved encrypted items alone exceed the limi
     { role: "user", content: "Continue." }] };
   for (const forced of [false, true]) {
     await assert.rejects(compactSession(body, { maxMessages: 3, ...(forced ? { maxRetainedRatio: 0.1 } : {}) }),
-      (error) => error instanceof CompactionError && error.attempts.at(-1).code === (forced ? "pack_over_limit" : "no_safe_cut"));
+      (error) => error instanceof CompactionError && error.attempts.at(-1).code === "no_safe_cut");
   }
 });

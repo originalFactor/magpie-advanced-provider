@@ -98,6 +98,8 @@ export interface ProviderConfig extends JsonObject {
   timeoutMs?: number;
   retry?: RetryConfig;
   maxRetainedRatio?: number;
+  postCompactionInput?: boolean | string;
+  postCompactionEvents?: Policy["postCompactionEvents"];
   compactionTargetRatio?: number;
   compactionNotice?: boolean;
   contextWindowPrompt?: boolean | string;
@@ -409,8 +411,15 @@ export function providerSettings(raw: JsonObject, id: string) {
   if (config.compactionTargetRatio !== undefined && (typeof config.compactionTargetRatio !== "number" || !Number.isFinite(config.compactionTargetRatio)
     || config.compactionTargetRatio <= 0 || config.compactionTargetRatio > 1)) throw new Error("compactionTargetRatio 必须大于 0 且不大于 1");
   if (config.compactionNotice !== undefined && typeof config.compactionNotice !== "boolean") throw new Error("compactionNotice must be a boolean");
-  if (config.contextWindowPrompt !== undefined && typeof config.contextWindowPrompt !== "boolean"
-    && (typeof config.contextWindowPrompt !== "string" || !config.contextWindowPrompt.trim())) throw new Error("contextWindowPrompt 必须是布尔值或非空字符串");
+  const events = config.postCompactionEvents;
+  if (events !== undefined && (!Array.isArray(events) || !events.length || new Set(events).size !== events.length
+    || events.some((event) => event !== "compaction" && event !== "sessionRotation")))
+    throw new Error("postCompactionEvents 必须是非空数组，compaction 和 sessionRotation 各可选一次");
+  for (const field of ["contextWindowPrompt", "postCompactionInput"] as const) {
+    const value = config[field];
+    if (value !== undefined && typeof value !== "boolean" && (typeof value !== "string" || !value.trim()))
+      throw new Error(field + " 必须是布尔值或非空字符串");
+  }
   if (config.enablePack !== undefined && typeof config.enablePack !== "boolean") throw new Error("enablePack 必须是布尔值");
   if (config.enableAlphaSearch !== undefined && typeof config.enableAlphaSearch !== "boolean") throw new Error("enableAlphaSearch 必须是布尔值");
   if (config.enableSearch !== undefined && typeof config.enableSearch !== "boolean") throw new Error("enableSearch 必须是布尔值");

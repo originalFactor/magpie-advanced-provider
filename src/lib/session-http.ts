@@ -1,5 +1,8 @@
 import { HTTPError } from "./session-request.ts";
 import { failureCode } from "./diagnostics.ts";
+import type { Policy } from "./core.ts";
+import { stripCompactionNotice } from "./compaction-notice.ts";
+import { CONTEXT_WINDOW_PROMPT } from "./compaction-prompts.ts";
 import type { CompactionError } from "./session-compaction.ts";
 import { createSseParser } from "./sse.ts";
 import type { JsonObject, Protocol } from "./types.ts";
@@ -11,7 +14,6 @@ export interface StreamOutput {
 
 const HOP = new Set(["host", "connection", "keep-alive", "transfer-encoding", "content-length", "content-encoding", "accept-encoding", "upgrade", "proxy-authorization", "proxy-authenticate", "trailer", "te"]);
 const TERMINAL = new Set(["response.completed", "response.incomplete", "response.failed", "response.cancelled"]);
-const CONTEXT_WINDOW_PROMPT = "当前对话的自动压缩窗口为 {n} 条消息（工具调用和结果也计数）。超过窗口后，历史消息会被自动压缩。请节约上下文，减少工具调用轮次，尽量批量调用工具。";
 
 export function headersFrom(source?: HeadersInit) {
   return new Headers([...new Headers(source)].filter(([key]) => !HOP.has(key.toLowerCase())));
@@ -123,6 +125,7 @@ export function inputItems(input?: unknown): JsonObject[] {
 
 export function emptyMessage(item: JsonObject) {
   if (typeof item.role !== "string" || (item.type !== undefined && item.type !== "message")) return false;
+  if (item.role === "tool" || item.role === "function" || item.tool_calls?.length || item.function_call) return false;
   if (typeof item.content === "string") return !item.content.trim();
   if (!Array.isArray(item.content)) return false;
   return item.content.every((part) => part && typeof part === "object"
@@ -130,11 +133,10 @@ export function emptyMessage(item: JsonObject) {
 }
 
 export function nonEmptyMessages(items: JsonObject[]) {
-  return items.filter((item) => !emptyMessage(item));
+  return items.map(stripCompactionNotice).filter((item) => !emptyMessage(item));
 }
 
-export function withContextWindowPrompt(body: JsonObject, protocol: Protocol,
-  policy: { maxMessages?: number; contextWindowPrompt?: boolean | string }): JsonObject {
+export function withContextWindowPrompt(body: JsonObject, protocol: Protocol, policy: Policy): JsonObject {
   const configured = policy.contextWindowPrompt;
   if (!policy.maxMessages || configured === undefined || configured === false) return body;
   const prompt = (configured === true ? CONTEXT_WINDOW_PROMPT : configured).replaceAll("{n}", String(policy.maxMessages));
