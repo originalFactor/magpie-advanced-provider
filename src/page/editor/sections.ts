@@ -20,6 +20,7 @@ export interface SectionField {
   noReset?: boolean;
   own?: boolean;
   options?: string[];
+  labels?: Record<string, string>;
   addLabel?: string;
 }
 
@@ -31,10 +32,21 @@ export interface Section {
 }
 
 /** 生成当前选中图层的表单分区。 */
-export function buildSections(provider: boolean, protocol: PageProtocol | undefined): Section[] {
+export function buildSections(provider: boolean, protocol: PageProtocol | undefined, mode: string | undefined, summary: PageObject): Section[] {
   const notResponses = protocol !== undefined && protocol !== "responses";
   const bool = (path: string[], label: string, hint: string, extra: Partial<SectionField> = {}): SectionField =>
     ({ type: "bool", path, label, hint, ...extra });
+  const formats = { line: "一行", dialogue: "对话" };
+  const rotationFormats = { off: "仅轮换，不压缩", ...formats };
+  const defaultCurrent = !(summary.model || summary.provider);
+  const useCurrent = summary.useCurrentModel ?? defaultCurrent;
+  const modelFields: SectionField[] = [
+    bool(["summary", "useCurrentModel"], "压缩模型", "", { def: defaultCurrent, rerender: true, labels: { true: "本模型", false: "其他模型" } }),
+    ...(!useCurrent ? [
+      { type: "providerRef", path: ["summary", "provider"], label: "压缩供应商", rerender: true },
+      { type: "summaryModel", path: ["summary", "model"], label: "模型别名或 ID" },
+    ] : []),
+  ];
   return [
     { title: "基本", desc: provider ? "名称、协议与模板引用。" : "协议。", fields: [
       ...(provider ? [
@@ -71,34 +83,43 @@ export function buildSections(provider: boolean, protocol: PageProtocol | undefi
       ] },
       { title: "模型", desc: "自动获取、ID 列表或手动声明。", fields: [{ type: "models", path: ["models"], label: "模型列表", wide: true }] },
     ] : []),
-    { title: "压缩策略", desc: "触发条件、保留比例与提示词。", fields: [
-      { type: "int", path: ["maxMessages"], label: "消息数上限", min: 0, max: 100000, def: 0, hint: "消息数超过该值才压缩；0 或留空表示不压缩。" },
-      { type: "ratio", path: ["compactionTargetRatio"], label: "压缩目标比例", min: 0, max: 1, def: 0.5, hint: "压缩后保留 maxMessages 的此比例（0–1）。" },
-      { type: "ratio", path: ["maxRetainedRatio"], label: "强制压缩阈值", min: 0, max: 1, hint: "保留比例超过此值时强制压缩历史，保留当前用户指令。留空则禁用。" },
-      bool(["enablePack"], "启用 pack", "最后一级压缩；关闭后全部失败会返回 422。", { def: true }),
-      bool(["compactionNotice"], "压缩后输出提示", "压缩成功后仅在客户端显示提示。", { def: false }),
-      { type: "int", path: ["maxRequests"], label: "session ID 轮换（调用数）", min: 0, max: 100000, def: 0, hint: "同一 Session-Id 累计调用达到该值后，在下一次上游调用前更换 session ID；含同供应商压缩与摘要。" },
+    { title: "压缩策略", fields: [
+      { type: "select", path: ["compactionMode"], label: "压缩模式", rerender: true, def: "按阶段设置",
+        options: provider && notResponses && mode !== "responses" ? ["off", "model"] : ["off", "responses", "model"],
+        labels: { off: "关", responses: "Responses 压缩", model: "使用模型压缩" } },
+      ...(mode === "model" ? modelFields : []),
+      ...(mode !== "off" ? [
+        { type: "int", path: ["maxMessages"], label: "消息数上限", min: 0, max: 100000, def: 0, hint: "0 关闭消息数限制。" },
+        { type: "select", path: ["messageLimitFormat"], label: "消息超限后", options: Object.keys(formats), labels: formats, def: mode ? "line" : "按阶段设置" },
+      ] : []),
+      { type: "int", path: ["maxRequests"], label: "session ID 轮换（调用数）", min: 0, max: 100000, def: 0, hint: "同供应商的压缩调用计入次数，0 关闭轮换。" },
+      ...(mode !== "off" ? [
+        { type: "select", path: ["sessionRotationFormat"], label: "SID 轮换后", options: Object.keys(rotationFormats), labels: rotationFormats, def: mode ? "line" : "off" },
+        { type: "ratio", path: ["compactionTargetRatio"], label: "压缩目标比例", min: 0, max: 1, def: 0.5 },
+        { type: "ratio", path: ["maxRetainedRatio"], label: "强制压缩阈值", min: 0, max: 1, hint: "保留比例超过此值时强制压缩历史，保留当前用户指令。" },
+        ...(!mode ? [bool(["enablePack"], "启用 pack", "所有压缩方式失败时返回 422。", { def: true })] : []),
+        bool(["compactionNotice"], "压缩后输出提示", "", { def: false }),
+      ] : []),
+      bool(["sessionRotationNotice"], "SID 轮换提示", "仅在客户端显示。", { def: false }),
       { type: "prompt", path: ["postCompactionInput"], label: "追加用户输入", wide: true, customPrefill: DEFAULT_POST_COMPACTION_INPUT,
         hint: `内置内容为“${DEFAULT_POST_COMPACTION_INPUT}”。自定义内容按原文发送。` },
       { type: "events", path: ["postCompactionEvents"], label: "追加时机", wide: true,
         hint: "每次请求最多追加一次。用户新指令触发压缩或仍有工具结果待返回时跳过追加。" },
-      { type: "prompt", path: ["contextWindowPrompt"], label: "节约上下文提示词", wide: true, customPrefill: CONTEXT_WINDOW_PROMPT,
-        hint: "仅在消息数上限大于 0 时生效。自定义提示词中的 {n} 会替换为该上限。" },
+      ...(mode !== "off" ? [{ type: "prompt", path: ["contextWindowPrompt"], label: "节约上下文提示词", wide: true, customPrefill: CONTEXT_WINDOW_PROMPT,
+        hint: "仅在消息数上限大于 0 时生效。自定义提示词中的 {n} 会替换为该上限。" }] : []),
     ] },
-    { title: "摘要", desc: "摘要阶段的服务、模型与限额。", fields: [
-      bool(["summary", "enabled"], "启用摘要", "关闭后跳过摘要阶段。", { def: true }),
-      { type: "providerRef", path: ["summary", "provider"], label: "摘要服务", hint: "默认使用当前供应商，也可选其他已启用的供应商。" },
-      { type: "text", path: ["summary", "model"], label: "摘要模型", hint: "别名或实际 ID；所选供应商未配置 models 时必填。" },
+    ...(!mode || mode === "model" ? [{ title: "摘要", fields: [
+      ...(!mode ? [bool(["summary", "enabled"], "启用摘要", "", { def: true }), ...modelFields] : []),
       { type: "int", path: ["summary", "timeoutMs"], label: "摘要超时（ms）", min: 0, def: 25000 },
       { type: "int", path: ["summary", "maxTokens"], label: "摘要输出 token 上限", min: 0, def: 2048, hint: "0 表示不限制，由上游决定。" },
       { type: "int", path: ["summary", "maxInputChars"], label: "摘要输入字符上限", min: 0, def: 200000, hint: "0 为不限。" },
-      { type: "textarea", path: ["summary", "prompt"], label: "摘要提示词", wide: true, rows: 4, hint: "替换默认摘要提示词；留空使用默认值。" },
-    ] },
-    { title: "Responses 原生压缩", desc: "仅 responses 协议使用。", note: protocol !== undefined && protocol !== "responses" ? "仅 responses 协议生效。" : "", fields: [
-      bool(["responses", "enabled"], "启用原生压缩", "关闭后跳过原生压缩，直接进入摘要。", { def: true }),
+      { type: "textarea", path: ["summary", "prompt"], label: "摘要提示词", wide: true, rows: 4, hint: "留空使用内置提示词。插件按所选格式补充输出要求。" },
+    ] }] : []),
+    ...(!mode || mode === "responses" ? [{ title: "Responses 原生压缩", note: notResponses ? "仅 responses 协议生效。" : "", fields: [
+      ...(!mode ? [bool(["responses", "enabled"], "启用原生压缩", "关闭后直接进入摘要。", { def: true })] : []),
       { type: "int", path: ["responses", "timeoutMs"], label: "单次尝试超时（ms）", min: 0, def: 25000, hint: "0 为不限。" },
       { type: "int", path: ["responses", "maxInputChars"], label: "历史前缀字符上限", min: 0, def: 2000000, hint: "0 为不限。" },
-    ] },
+    ] }] : []),
     { title: "搜索与传输", desc: "联网搜索能力与 Responses WebSocket 传输。", fields: [
       bool(["enableSearch"], "通用搜索", "向 Magpie 注册搜索能力，支持 responses 和 anthropic。", { def: false, disabled: protocol === "chat" }),
       bool(["enableAlphaSearch"], "Alpha 搜索", "仅 responses；宿主可能不转发，详见 README。", { def: false, disabled: notResponses }),

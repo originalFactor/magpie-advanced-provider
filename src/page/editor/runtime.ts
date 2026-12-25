@@ -285,10 +285,19 @@ export function duplicateProvider(id: string): void {
   select({ kind: "provider", name: id2 });
 }
 
+function updateSummaryProvider(from: string, to?: string): void {
+  const { global, templates, providers } = state.options;
+  for (const cfg of [global, ...Object.values(templates ?? {}), ...Object.values(providers ?? {})]) {
+    if (!isObj(cfg?.summary) || cfg.summary.provider !== from) continue;
+    if (to) cfg.summary.provider = to;
+    else delete cfg.summary.provider;
+  }
+}
+
 export function removeEntry(kind: EntryKind, name: string): void {
   if (kind === "provider") {
     delete state.options.providers![name];
-    for (const cfg of Object.values(state.options.providers!) as PageObject[]) if (isObj(cfg?.summary) && cfg.summary.provider === name) delete cfg.summary.provider;
+    updateSummaryProvider(name);
   } else {
     delete state.options.templates![name];
     for (const cfg of Object.values(state.options.providers ?? {}) as PageObject[]) {
@@ -310,9 +319,9 @@ export function renameEntry(kind: EntryKind, from: string, to: string): boolean 
     return false;
   }
   L.renameKey(bucket, from, to);
-  for (const cfg of Object.values(state.options.providers ?? {}) as PageObject[]) {
-    if (kind === "template" && Array.isArray(cfg?.templates)) cfg.templates = cfg.templates.map((t) => (t === from ? to : t));
-    if (kind === "provider" && isObj(cfg?.summary) && cfg.summary.provider === from) cfg.summary.provider = to;
+  if (kind === "provider") updateSummaryProvider(from, to);
+  else for (const cfg of Object.values(state.options.providers ?? {}) as PageObject[]) {
+    if (Array.isArray(cfg?.templates)) cfg.templates = cfg.templates.map((t) => (t === from ? to : t));
   }
   state.sel = { kind, name: to };
   showStatus("");

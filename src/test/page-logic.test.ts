@@ -101,6 +101,29 @@ test("页面校验与服务端接受/拒绝结果一致", async () => {
   }
 });
 
+test("压缩策略按继承的协议校验模式，并拒绝无效的压缩格式和 SID 轮换提示", async () => {
+  for (const protocol of ["responses", "chat", "anthropic"]) {
+    for (const compactionMode of ["off", "responses", "model"]) {
+      const options = wrap({ ...base, compactionMode, sessionRotationFormat: "off" }, { global: { protocol } });
+      const accepted = compactionMode !== "responses" || protocol === "responses";
+      assert.deepEqual(L.validateAll(options).map(e => e.field), accepted ? [] : ["compactionMode"], JSON.stringify(options));
+      assert.equal(await serverAccepts(options), accepted, JSON.stringify(options));
+    }
+  }
+  for (const [field, value] of Object.entries({
+    compactionMode: "unknown", messageLimitFormat: "off", sessionRotationFormat: "unknown", sessionRotationNotice: "false",
+  })) {
+    const options = wrap({ ...base, [field]: value });
+    assert.deepEqual(L.validateAll(options).map(e => e.field), [field]);
+    assert.equal(await serverAccepts(options), false, field);
+  }
+  for (const useCurrentModel of [false, "false"]) {
+    const options = wrap({ ...base, compactionMode: "model", summary: { useCurrentModel } });
+    assert.deepEqual(L.validateAll(options).map(e => e.field), [useCurrentModel === false ? "summary.model" : "summary.useCurrentModel"]);
+    assert.equal(await serverAccepts(options), false);
+  }
+});
+
 test("压缩策略在 global、模板和供应商中校验追加内容和追加时机", async () => {
   const places = [
     (field: string, value: unknown) => wrap({ ...base, [field]: value }),
@@ -502,6 +525,51 @@ test("三级签到调度错误定位到原字段，未使用模板和 JSON 保�
   const disabled = wrap({ enabled: false, checkinCron: null, advancedAutoCheckin: "true" });
   assert.deepEqual(L.validateAll(disabled), []);
   assert.equal(await serverAccepts(disabled), true);
+});
+
+test("压缩策略按层保存模式、两种触发条件的格式和 SID 轮换提示", async () => {
+  const page = await loadPage(wrap({ ...base, templates: ["t"] }, { templates: { t: {} } }));
+  page.nav("全局设置").fire("click");
+  page.byLabel("压缩模式").fire("change", "model");
+  page.byLabel("消息超限后").fire("change", "line");
+  page.byLabel("SID 轮换后").fire("change", "dialogue");
+  page.byLabel("SID 轮换提示").fire("change", "true");
+  page.nav("t").fire("click");
+  page.byLabel("消息超限后").fire("change", "dialogue");
+  page.nav("main").fire("click");
+  page.byLabel("SID 轮换后").fire("change", "off");
+  page.byLabel("SID 轮换提示").fire("change", "false");
+  await page.roots.save.fire("click");
+  const saved = page.saved();
+  assert.deepEqual(saved.global, {
+    compactionMode: "model", messageLimitFormat: "line", sessionRotationFormat: "dialogue", sessionRotationNotice: true,
+  });
+  assert.deepEqual(saved.templates.t, { messageLimitFormat: "dialogue" });
+  assert.deepEqual(saved.providers.main, { ...base, templates: ["t"], sessionRotationFormat: "off", sessionRotationNotice: false });
+  const effective = L.mergedFor(saved, saved.providers.main);
+  assert.equal(effective.messageLimitFormat, "dialogue");
+  assert.equal(effective.sessionRotationFormat, "off");
+  assert.equal(effective.sessionRotationNotice, false);
+  assert.equal(await serverAccepts(saved), true);
+});
+
+test("压缩模型可从目标供应商选择别名，供应商也能覆盖模板切回本模型", async () => {
+  const options = wrap({ ...base, templates: ["t"] }, { templates: { t: { compactionMode: "model" } } });
+  options.providers.helper = { ...base, models: { quick: { id: "small-id" } } };
+  const page = await loadPage(options);
+  page.nav("t").fire("click");
+  page.byLabel("压缩模型").fire("change", "false");
+  page.byLabel("压缩供应商").fire("change", "helper");
+  assert.equal(page.document.querySelector("#summary-models option")?.getAttribute("value"), "quick");
+  page.byLabel("模型别名或 ID").fire("input", "quick");
+  page.nav("main").fire("click");
+  page.byLabel("压缩模型").fire("change", "true");
+  assert.equal(page.byLabel("压缩供应商"), undefined);
+  await page.roots.save.fire("click");
+  const saved = page.saved();
+  assert.deepEqual(saved.templates.t.summary, { useCurrentModel: false, provider: "helper", model: "quick" });
+  assert.deepEqual(saved.providers.main.summary, { useCurrentModel: true });
+  assert.equal(await serverAccepts(saved), true);
 });
 
 test("压缩策略在三种协议间继承，两个提示词各自预填并按原文保存", async () => {

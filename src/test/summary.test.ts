@@ -26,6 +26,7 @@ test("summary references and legacy fields are validated before credential write
   assert.equal(writes, 0);
   assert.equal(resolveSummaryProvider({ provider: "source" }, "source", {}), null);
   assert.equal(resolveSummaryProvider({}, "source", {}), null);
+  assert.equal(resolveSummaryProvider({ useCurrentModel: true, provider: "missing", model: "other" }, "source", {}, "model"), null);
   assert.equal(resolveSummaryProvider({ provider: "helper" }, "source", { helper: { ...base, rejectUnauthorized: false } }).model, "small-actual");
   assert.equal(resolveSummaryProvider({ provider: "helper" }, "source", { helper: { ...base, rejectUnauthorized: false } }).rejectUnauthorized, false);
   assert.equal(resolveSummaryProvider({ provider: "helper", model: "small-actual" }, "source", { helper: base }).headers["x-model"], "selected");

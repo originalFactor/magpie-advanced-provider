@@ -93,6 +93,10 @@ export interface ProviderConfig extends JsonObject {
   enableSearch?: boolean;
   enableAlphaSearch?: boolean;
   enablePack?: boolean;
+  compactionMode?: Policy["compactionMode"];
+  messageLimitFormat?: Policy["messageLimitFormat"];
+  sessionRotationFormat?: Policy["sessionRotationFormat"];
+  sessionRotationNotice?: boolean;
   maxMessages?: number;
   maxRequests?: number;
   timeoutMs?: number;
@@ -200,6 +204,7 @@ export function validateSummary(summary?: JsonObject): asserts summary is Policy
   if (Object.hasOwn(summary, "url") || Object.hasOwn(summary, "apiKeyEnv")) throw new Error("summary.url / summary.apiKeyEnv 已移除，请用 summary.provider 引用 providers 中的供应商 ID");
   if (summary.provider !== undefined && (typeof summary.provider !== "string" || !/^[a-z0-9][a-z0-9_-]*$/.test(summary.provider))) throw new Error("summary.provider 必须是有效的供应商 ID");
   if (summary.enabled !== undefined && typeof summary.enabled !== "boolean") throw new Error("summary.enabled 必须是布尔值");
+  if (summary.useCurrentModel !== undefined && typeof summary.useCurrentModel !== "boolean") throw new Error("summary.useCurrentModel 必须是布尔值");
   for (const field of ["model", "prompt"]) if (summary[field] !== undefined && (typeof summary[field] !== "string" || !summary[field].trim())) throw new Error(`summary.${field} 必须是非空字符串`);
   for (const [field, min] of [["timeoutMs", 100], ["maxTokens", 1], ["maxInputChars", 1]] as const)
     if (summary[field] !== undefined && (!Number.isSafeInteger(summary[field]) || (summary[field] !== 0 && summary[field] < min))) throw new Error(`summary.${field} 必须是 0（不限）或至少 ${min} 的整数`);
@@ -326,11 +331,15 @@ export function providerBalanceCredentials(config: JsonObject, id: string) {
   }));
 }
 
-export function resolveSummaryProvider(summary: JsonObject | undefined, currentId: string, providers: Record<string, ProviderConfig> = {}): SummaryTarget | null {
+export function resolveSummaryProvider(summary: JsonObject | undefined, currentId: string, providers: Record<string, ProviderConfig> = {}, mode?: Policy["compactionMode"]): SummaryTarget | null {
+  if (mode === "off" || mode === "responses") return null;
   validateSummary(summary);
   const id = summary?.provider;
-  // An explicit self-reference uses the current request's protocol and model.
-  if (id === undefined || id === currentId) return null;
+  if (summary?.useCurrentModel) return null;
+  if (id === undefined || id === currentId) {
+    if (summary?.useCurrentModel === false && !summary.model) throw new Error("选择其他压缩模型时请填写 summary.model");
+    return null;
+  }
   const config = Object.hasOwn(providers, id) ? providers[id] : null;
   if (!config || typeof config !== "object" || Array.isArray(config) || config.enabled === false) throw new Error(`summary.provider ${id} 不存在或已禁用`);
   const settings = providerSettings(config, id), key = providerCredential(config, id);
@@ -411,6 +420,10 @@ export function providerSettings(raw: JsonObject, id: string) {
   if (config.compactionTargetRatio !== undefined && (typeof config.compactionTargetRatio !== "number" || !Number.isFinite(config.compactionTargetRatio)
     || config.compactionTargetRatio <= 0 || config.compactionTargetRatio > 1)) throw new Error("compactionTargetRatio 必须大于 0 且不大于 1");
   if (config.compactionNotice !== undefined && typeof config.compactionNotice !== "boolean") throw new Error("compactionNotice must be a boolean");
+  if (config.sessionRotationNotice !== undefined && typeof config.sessionRotationNotice !== "boolean") throw new Error("sessionRotationNotice 必须是布尔值");
+  if (config.compactionMode !== undefined && !["off", "responses", "model"].includes(config.compactionMode)) throw new Error("compactionMode 必须是 off、responses 或 model");
+  if (config.messageLimitFormat !== undefined && !["line", "dialogue"].includes(config.messageLimitFormat)) throw new Error("messageLimitFormat 必须是 line 或 dialogue");
+  if (config.sessionRotationFormat !== undefined && !["off", "line", "dialogue"].includes(config.sessionRotationFormat)) throw new Error("sessionRotationFormat 必须是 off、line 或 dialogue");
   const events = config.postCompactionEvents;
   if (events !== undefined && (!Array.isArray(events) || !events.length || new Set(events).size !== events.length
     || events.some((event) => event !== "compaction" && event !== "sessionRotation")))
@@ -431,6 +444,7 @@ export function providerSettings(raw: JsonObject, id: string) {
     if (credential.validateLogin && hasCheckinCredential(config) && !accountCredential(config.cred)) throw new Error(`${name} 的 cred 必须包含用户名和登录口令`);
   }
   const protocol = protocolOf(config), { path, npm } = PROTOCOLS[protocol];
+  if (config.compactionMode === "responses" && protocol !== "responses") throw new Error("Responses 压缩仅支持 responses 上游");
   if (config.enableAlphaSearch === true && protocol !== "responses") throw new Error("enableAlphaSearch 仅支持 responses 上游");
   if (config.enableWebSocket === true && protocol !== "responses") throw new Error("enableWebSocket 仅支持 responses 上游");
   if (config.enableSearch === true && !["responses", "anthropic"].includes(protocol)) throw new Error("enableSearch 仅支持 responses 和 anthropic 上游");
@@ -449,7 +463,7 @@ export function providerSettings(raw: JsonObject, id: string) {
   const policy: StatefulPolicy = { ...transportConfig, protocol, maxMessages: config.maxMessages || undefined, enablePack: config.enablePack ?? true,
     stateful: { enabled: true, url: new URL(path, base).href, maxRequests: config.maxRequests || undefined, timeoutMs: config.timeoutMs } };
   const transportOptions = { providers: { [id]: policy } };
-  if (config.maxMessages !== undefined && (!Number.isSafeInteger(config.maxMessages) || config.maxMessages < 0 || config.maxMessages > 100000)) throw new Error("maxMessages 必须是 0–100000 的整数；不填或 0 表示不压缩");
+  if (config.maxMessages !== undefined && (!Number.isSafeInteger(config.maxMessages) || config.maxMessages < 0 || config.maxMessages > 100000)) throw new Error("maxMessages 必须是 0–100000 的整数，0 关闭消息数限制");
   if (config.maxRequests !== undefined && (!Number.isSafeInteger(config.maxRequests) || config.maxRequests < 0 || config.maxRequests > 100000)) throw new Error("maxRequests 必须是 0–100000 的整数；不填或 0 表示不更换 session ID");
   if (config.timeoutMs !== undefined && (!Number.isSafeInteger(config.timeoutMs) || (config.timeoutMs !== 0 && config.timeoutMs < 100))) throw new Error("timeoutMs 必须是 0（不限）或至少 100 的整数");
   const stateDir = providerStateDir(config, id);

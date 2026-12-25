@@ -1,11 +1,17 @@
 import { packContent } from "./summary-input.ts";
 import type { JsonObject, Protocol } from "./types.ts";
 
+export type CompactionFormat = "line" | "dialogue";
+
 export interface Policy {
   [setting: string]: unknown;
   id?: string;
   enabled?: boolean;
   protocol?: Protocol;
+  compactionMode?: "off" | "responses" | "model";
+  messageLimitFormat?: CompactionFormat;
+  sessionRotationFormat?: CompactionFormat | "off";
+  sessionRotationNotice?: boolean;
   maxMessages?: number;
   compactionTargetRatio?: number;
   maxRetainedRatio?: number;
@@ -31,6 +37,7 @@ export interface Policy {
   responses?: { enabled?: boolean; maxInputChars?: number; timeoutMs?: number };
   summary?: {
     enabled?: boolean;
+    useCurrentModel?: boolean;
     provider?: string;
     model?: string;
     prompt?: string;
@@ -66,9 +73,14 @@ export function policies(options: PolicyOptions) {
     if (p.enabled === false) return [];
     // Retired settings do not select strategies or trigger compaction anymore.
     const { mode: _mode, maxTurns: _maxTurns, keepTurns: _keepTurns, ...settings } = p;
-    return [[id, { ...settings, maxMessages: p.maxMessages || undefined, enablePack: p.enablePack ?? true,
+    return [[id, { ...settings, maxMessages: p.compactionMode === "off" ? undefined : p.maxMessages || undefined, enablePack: p.enablePack ?? true,
       ...(p.stateful ? { stateful: { ...p.stateful, maxRequests: p.stateful.maxRequests === 0 ? undefined : p.stateful.maxRequests } } : {}) }]];
   });
+}
+
+export function rotationCompactionFormat(policy: Policy): CompactionFormat | undefined {
+  if (policy.compactionMode === "off" || policy.sessionRotationFormat === "off") return;
+  return policy.sessionRotationFormat ?? (policy.compactionMode ? "line" : undefined);
 }
 
 export function history(body: JsonObject, protocol: HistoryProtocol): History | null {
@@ -175,7 +187,8 @@ function packableItems(items: JsonObject[], protocol: HistoryProtocol) {
 }
 
 export function plan(body: JsonObject, protocol: HistoryProtocol, policy: Policy, native = false, reserve = 0, force = false,
-  protectedItems = 0, multimodal = false, fullHistory = false, strategy: "text" | "pack" | "summary" = "text"): (CompactionPlan & { cut: number }) | null {
+  protectedItems = 0, multimodal = false, fullHistory = false, strategy: "text" | "pack" | "summary" = "text",
+  format?: CompactionFormat): (CompactionPlan & { cut: number }) | null {
   const h = history(body, protocol);
   if (!h || policy.maxMessages === undefined || (!force && within(h.items, protocol, policy))) return null;
   const pending = new Map<string | undefined, number>();
@@ -193,8 +206,9 @@ export function plan(body: JsonObject, protocol: HistoryProtocol, policy: Policy
   const fits = (cut: number, limit = policy.maxMessages!) => {
     const user = userTurn(h.items[cut], protocol);
     const merge = user && packable?.[cut - 1] && packable[cut];
-    const separateSummary = !native && !packable && !user;
-    return h.start + reserve + (sizes[cut] ?? 0) + h.items.length - cut + (separateSummary ? 1 : 0) - (merge ? 1 : 0) <= limit;
+    const separateSummary = !native && !packable && (format || !user);
+    const summarySize = separateSummary ? (format === "dialogue" ? 2 : 1) : 0;
+    return h.start + reserve + (sizes[cut] ?? 0) + h.items.length - cut + summarySize - (merge ? 1 : 0) <= limit;
   };
   for (let cut = h.start; cut < h.items.length; cut++) {
     const item = h.items[cut];
@@ -219,7 +233,11 @@ export function plan(body: JsonObject, protocol: HistoryProtocol, policy: Policy
   }
   // Prefer a whole turn when it leaves enough headroom.
   const target = Math.max(1, Math.floor(policy.maxMessages * (policy.compactionTargetRatio ?? 0.5)));
-  const wholeTarget = fullHistory ? undefined : wholeCuts.find((i) => fits(i, target));
+  let wholeTarget = fullHistory ? undefined : wholeCuts.find((i) => fits(i, target));
+  // Native results are opaque. Keep a complete recent exchange alongside them when it fits.
+  if (native && format === "dialogue" && !fullHistory && wholeCuts.length >= 2) {
+    wholeTarget = Math.min(wholeTarget ?? Infinity, wholeCuts.at(-2)!);
+  }
   const partialTarget = fullHistory ? undefined : partialCuts.find((i) => fits(i, target));
   const whole = wholeTarget !== undefined || (partialTarget === undefined && (wholeCuts.at(-1) ?? -1) >= (partialCuts.at(-1) ?? -1));
   const cut = whole ? wholeTarget ?? wholeCuts.at(-1) : partialTarget ?? partialCuts.at(-1);

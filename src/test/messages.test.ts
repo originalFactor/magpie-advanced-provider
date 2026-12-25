@@ -14,6 +14,11 @@ type MessageProtocol = "chat" | "anthropic";
 type MessageCall = { path: string; headers: IncomingHttpHeaders; body: JsonObject };
 type RequestOptions = { key?: string; session?: string; path?: string; signal?: AbortSignal };
 
+function isSummaryRequest(protocol: MessageProtocol, body: JsonObject) {
+  const prompt = protocol === "chat" ? body.messages?.[0]?.content : body.system;
+  return typeof prompt === "string" && prompt.startsWith("You are an expert context compression engine.");
+}
+
 const history = (): JsonObject[] => Array.from({ length: 6 }, (_, i) => [
   { role: "user", content: `question ${i}: ${"keep historical requirements ".repeat(5)}` },
   ...(i === 5 ? [] : [{ role: "assistant", content: `answer ${i}` }]),
@@ -43,8 +48,7 @@ async function fixture(t: test.TestContext, protocol: MessageProtocol, settings:
       if (req.url !== (protocol === "chat" ? "/v1/chat/completions" : "/v1/messages")) {
         forbidden.push(row); res.writeHead(500).end("Native Responses endpoints must never be called"); return;
       }
-      const isSummary = (protocol === "chat" ? body.messages?.[0]?.content : body.system)?.startsWith?.("Summarize the historical conversation");
-      if (isSummary) {
+      if (isSummaryRequest(protocol, body)) {
         summaries.push(row);
         if (controls.summary === "error") { res.writeHead(503).end(JSON.stringify({ error: { message: "Summary unavailable" } })); return; }
         const text = controls.summary === "empty" ? "" : controls.summary === "long" ? "x".repeat(20000) : "Keep the task goal and pending changes.";
@@ -171,8 +175,7 @@ for (const protocol of ["chat", "anthropic"] as const) {
     const controller = new AbortController();
     const f = await fixture(t, protocol, { compactionNotice: true }, async (url, init) => {
       const body = JSON.parse(init.body as string);
-      const summary = (protocol === "chat" ? body.messages[0].content : body.system)?.startsWith?.("Summarize the historical conversation");
-      if (!summary) await waiting;
+      if (!isSummaryRequest(protocol, body)) await waiting;
       return fetch(url, init);
     });
     try {
@@ -241,6 +244,35 @@ for (const protocol of ["chat", "anthropic"] as const) {
   });
 
   for (const stream of [false, true]) {
+    test(`${protocol}: rotation notice stays local with compaction off (stream=${stream})`, async (t) => {
+      const f = await fixture(t, protocol, { compactionMode: "off", maxMessages: 1, maxRequests: 1, sessionRotationNotice: true });
+      const messages = history().slice(0, 3);
+      const first = await f.request({ messages });
+      assert.equal(first.status, 200);
+      assert.doesNotMatch(await first.text(), /会话 ID 已轮换。/);
+      const response = await f.request({ messages, stream });
+      assert.equal(response.status, 200);
+      let content: string | JsonObject[];
+      if (stream) {
+        const text = await response.text();
+        assert.match(text, protocol === "chat" ? /\[DONE\]/ : /message_stop/);
+        const events = text.split(/\r?\n/).filter((line) => line.startsWith("data: {")).map((line) => JSON.parse(line.slice(6)));
+        content = events.map((event) => protocol === "chat" ? event.choices[0].delta.content : event.delta?.text).join("");
+      } else {
+        const reply = await response.json();
+        content = protocol === "chat" ? reply.choices[0].message.content : reply.content;
+      }
+      assert.equal(typeof content === "string" ? content : content.map((part) => part.text).join(""), "会话 ID 已轮换。\n\nACK");
+      assert.notEqual(f.calls[1].headers["session-id"], f.calls[0].headers["session-id"]);
+      assert.deepEqual(f.calls[1].body.messages, messages);
+      const next = { role: "user", content: "Continue" };
+      const replay = await f.request({ messages: [...messages, { role: "assistant", content }, next] });
+      assert.equal(replay.status, 200); await replay.json();
+      const clean = typeof content === "string" ? "ACK" : [{ type: "text", text: "ACK" }];
+      assert.deepEqual(f.calls[2].body.messages, [...messages, { role: "assistant", content: clean }, next]);
+      assert.equal(f.summaries.length, 0);
+    });
+
     test(`${protocol}: compaction notice precedes inference and persists the prefix (stream=${stream})`, async (t) => {
       const f = await fixture(t, protocol, { compactionNotice: true });
       const messages = history();
@@ -356,6 +388,41 @@ for (const protocol of ["chat", "anthropic"] as const) {
       const response = await f.request({ messages: history(), ...change }, { key }); assert.equal(response.status, 200); await response.json();
       assert.equal(f.summaries.length, before + 1);
     }
+  });
+
+  test(`${protocol}: rotation alone forwards new messages without rewriting the model summary`, async (t) => {
+    const f = await fixture(t, protocol, { compactionMode: "model", sessionRotationFormat: "off", maxRequests: 1 });
+    const messages = history();
+    for (const count of [7, 9]) {
+      const response = await f.request({ messages: messages.slice(0, count) });
+      assert.equal(response.status, 200);
+      await response.json();
+    }
+    assert.equal(f.summaries.length, 1);
+    assert.notEqual(f.calls[0].headers["session-id"], f.calls[1].headers["session-id"]);
+    assert.deepEqual(f.calls[1].body.messages, [...f.calls[0].body.messages, ...messages.slice(7, 9)]);
+  });
+
+  test(`${protocol}: a model summary exhausting the session budget shows both notices only to the client`, async (t) => {
+    const f = await fixture(t, protocol, { compactionMode: "model", maxRequests: 1, compactionNotice: true, sessionRotationNotice: true });
+    const response = await f.request({ messages: history() });
+    assert.equal(response.status, 200);
+    const reply = await response.json();
+    const content = protocol === "chat" ? reply.choices[0].message.content : reply.content;
+    const text = protocol === "chat" ? content : content.map((part) => part.text).join("");
+    assert.equal(f.summaries.length, 1);
+    const summary = f.summaries[0].body;
+    assert.match(protocol === "chat" ? summary.messages[0].content : summary.system, /one line/);
+    assert.deepEqual(f.calls[0].body.messages[0], { role: "user", content: "Keep the task goal and pending changes." });
+    assert.notEqual(f.summaries[0].headers["session-id"], f.calls[0].headers["session-id"]);
+    const lines = text.split(/\n+/);
+    assert.equal(lines.pop(), "ACK");
+    assert.deepEqual(lines.sort(), [`上下文已摘要到 ${f.calls[0].body.messages.length} 条消息。`, "会话 ID 已轮换。"]);
+    const replay = await f.request({ messages: [{ role: "user", content: "Start" }, { role: "assistant", content }, ...history()] });
+    assert.equal(replay.status, 200); await replay.json();
+    assert.equal(f.summaries.length, 2);
+    assert.match(JSON.stringify(f.summaries[1].body.messages), /ACK/);
+    assert.doesNotMatch(JSON.stringify([f.summaries, f.calls]), /会话 ID 已轮换。|上下文已摘要到/);
   });
 
   test(`${protocol}: summary and simultaneous rotation prioritize the instruction, including replay`, async (t) => {

@@ -276,7 +276,7 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: { reque
     return { config, id, accounts };
   });
   const summaryProviders = Object.fromEntries(configs.map((config) => [config.id, config]));
-  for (const config of configs) if (config.enabled !== false) resolveSummaryProvider(config.summary, config.id, summaryProviders);
+  for (const config of configs) if (config.enabled !== false) resolveSummaryProvider(config.summary, config.id, summaryProviders, config.compactionMode);
   const jobs: ScheduledCheckin[] = [];
   const schedules = new Map<string, ScheduledCheckin["matches"]>();
   const scheduledCheckinResults = new Map<string, Map<string, CheckinResult>>();

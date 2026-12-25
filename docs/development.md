@@ -86,7 +86,11 @@ npm run service -- --stop           # 停止当前用户服务
 | `checkin` | 签到配置 |
 | `checkinCron` | 服务自动签到 Cron，默认 `5 0 * * *` |
 | `models` | 模型列表与别名；`models.keys` 指定可用账号 |
-| `maxMessages` | 超过该消息数时压缩，`0` 或省略关闭 |
+| `compactionMode` | `off` 关闭、`responses` 原生压缩（限 Responses 协议）、`model` 使用模型压缩。省略沿用分阶段策略 |
+| `maxMessages` | 超过该消息数时压缩，`0` 或省略关闭消息数限制 |
+| `messageLimitFormat` | 消息超限时使用 `line` 或 `dialogue` |
+| `sessionRotationFormat` | `off` 仅轮换 SID，`line` 或 `dialogue` 在轮换时压缩 |
+| `sessionRotationNotice` | 轮换时向客户端显示「会话 ID 已轮换。」，默认关闭 |
 | `maxRequests` | 每个上游 session ID 的模型调用次数上限，`0` 或省略关闭轮换 |
 | `postCompactionInput` | `true` 发送「继续」，非空字符串按原文发送，`false` 或省略关闭 |
 | `postCompactionEvents` | 非空且无重复项的数组，可选 `"compaction"` 和 `"sessionRotation"`，默认 `["compaction"]` |
@@ -96,6 +100,8 @@ npm run service -- --stop           # 停止当前用户服务
 | `compactionNotice` | 按压缩方式与保留消息数显示提示，默认关闭 |
 | `responses.enabled` | Responses 原生压缩，默认 `true` |
 | `summary.enabled` | 摘要阶段，默认 `true` |
+| `summary.useCurrentModel` | `true` 使用本次请求模型，优先于继承的 `summary.provider` 和 `summary.model`。`false` 选择其他模型 |
+| `summary.provider` / `summary.model` | 供应商 ID 与模型别名或 ID。当前供应商可只填模型，其他供应商可默认用首个配置模型 |
 | `enablePack` | 打包阶段，默认 `true` |
 | `enableSearch` | 联网搜索，默认 `false`；支持 Responses 与 Anthropic |
 | `enableAlphaSearch` | Codex 原生 `/alpha/search`，默认 `false`；仅 Responses |
@@ -217,12 +223,16 @@ npm run service -- --stop           # 停止当前用户服务
 ## 压缩与响应行为
 
 - 压缩或摘要期间，流式请求会发送保活：上游有进度时立即发送，静默时每 15 秒一次。
-- `compactionNotice` 仅向客户端显示。客户端回传历史时，插件在计数和转发前移除助手消息开头带消息数的压缩通知和空文本消息，保留正文、工具调用和空的工具结果。
+- `sessionRotationNotice` 和 `compactionNotice` 分别控制轮换与压缩提示，可同时开启。提示仅在客户端响应中出现。客户端回传历史时，插件在计数、缓存、压缩和转发前移除助手消息开头的提示和空文本消息，保留正文、工具调用和空的工具结果。
 - 非流式响应与单个 SSE 事件上限为 16 MiB；WebSocket 单帧上限为 8 MiB，单条消息上限为 16 MiB。
-- 压缩顺序：Responses 原生压缩 → Summary → Pack；非 Responses 协议只尝试后两者。
+- 显式选择 `responses` 时依次尝试 `compaction_trigger` 和 `/responses/compact`。`model` 仅调用压缩模型。`off` 关闭两种触发条件，仍按 `maxRequests` 轮换。省略模式时沿用原生压缩、摘要、打包的顺序，非 Responses 协议从摘要开始。
+- 显式启用压缩后，两项格式默认 `line`。`sessionRotationFormat` 选 `line` 或 `dialogue` 时，轮换本身就会触发压缩，完整命中已压缩前缀或没有安全历史可切分时跳过。两者同时触发时优先采用轮换格式，包括同供应商压缩调用用完本轮额度的情况。
+- `sessionRotationFormat: "off"` 或旧配置同时省略模式与轮换格式时，仅由消息数触发压缩。轮换和超限同时发生时按 `messageLimitFormat` 压缩一次。轮换提示和 `sessionRotation` 追加事件独立生效。
+- 模型压缩按格式调整内置提示词或给 `summary.prompt` 补充输出要求。`line` 生成单行上下文，窗口仅能容纳当前指令时将上下文合入该消息。`dialogue` 要求模型返回包含 `user` 和 `assistant` 两个非空字符串的 JSON 对象，插件将其还原为一轮对话。当前用户指令单独保留。
+- 原生压缩的结果是加密项。`line` 选择最长的安全历史前缀，`dialogue` 按目标比例保留近期对话，窗口允许时至少保留最近一轮完整对话。强制压缩阈值优先。
 - 所有压缩方式都失败且尚未开流时，返回 HTTP 422 和 `compaction_failed`；已开流时通过 SSE 错误帧报告。
 - 正常推理响应不做完整性校验，上游错误和不完整响应继续透传。只有足以恢复会话的响应才写入会话状态。
-- 摘要与打包支持复用已压缩的历史前缀，缓存位于各账号的 `stateDir`。
+- 摘要与打包支持复用已压缩的历史前缀，缓存位于各账号的 `stateDir`。客户端重发完整历史时，插件用匹配的压缩前缀拼接新增消息，再判断是否超限。上游 SID 轮换后仍可复用该前缀。`model` 模式再次超限时，同供应商和跨供应商的压缩模型都基于这份历史生成新摘要。
 - `postCompactionEvents` 中的 `compaction` 包括原生压缩、摘要和打包成功。只复用缓存时跳过该事件。`sessionRotation` 对应 `maxRequests` 触发的轮换，包括内部压缩用完剩余次数后、推理前发生的轮换。可单独开启轮换并设置 `["sessionRotation"]`。
 - Responses、Chat 和 Anthropic 收到新用户指令并触发压缩时，保留当前指令并跳过自动追加。强制压缩、同时轮换 session ID、重放同一条已压缩的指令也遵守此规则。Anthropic 的 `tool_result` 同时带有用户指令时，按新指令处理。
 - 工具结果全部返回后触发压缩，或单独轮换 session ID 时，按配置在最终推理输入末尾追加一次 `user` 消息。自定义内容保留换行、空格和字面量 `{n}`。仍有工具结果待返回时跳过追加。

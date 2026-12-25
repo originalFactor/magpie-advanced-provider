@@ -49,14 +49,14 @@ function BasicControl(ctx: FormCtx, def: SectionField): VNode | null {
     case "cron": return h(CronEditor, { value: value as string | undefined, inherit: String(effectiveInherited ?? ""), placeholder, commit: (v?: string) => { ctx.set(def.path, v); touch(); } });
     case "bool": {
       const current = value === undefined ? "" : String(value);
-      const inheritedBool = effectiveInherited === undefined ? def.def : effectiveInherited;
-      const base = inheritLabel(inheritedBool).replace(String(inheritedBool), inheritedBool ? "开启" : "关闭");
-      return h(NativeSelect, { "aria-label": def.label, value: current, onChange: (e: Event) => { const next = (e.target as HTMLSelectElement).value; ctx.set(def.path, next === "" ? undefined : next === "true"); if (def.rerender) refreshMain(); touch(); } },
-        h("option", { value: "" }, base), h("option", { value: "true" }, "开启"), h("option", { value: "false" }, "关闭"));
+      const labels = def.labels ?? { true: "开启", false: "关闭" };
+      const base = inheritLabel(labels[String(effectiveInherited)]);
+      return h(NativeSelect, { "aria-label": def.label, value: current, onChange: (e: Event) => { const next = (e.target as HTMLSelectElement).value; commit(next === "" ? undefined : next === "true"); } },
+        h("option", { value: "" }, base), h("option", { value: "true" }, labels.true), h("option", { value: "false" }, labels.false));
     }
-    case "select": return h(NativeSelect, { value: value === undefined ? "" : String(value), onChange: (e: Event) => { const next = (e.target as HTMLSelectElement).value; commit(next === "" ? undefined : next); } },
-      h("option", { value: "" }, inheritLabel(effectiveInherited)),
-      (def.options ?? []).map((o) => h("option", { value: o }, o)));
+    case "select": return h(NativeSelect, { "aria-label": def.label, value: value === undefined ? "" : String(value), onChange: (e: Event) => { const next = (e.target as HTMLSelectElement).value; commit(next === "" ? undefined : next); } },
+      h("option", { value: "" }, inheritLabel(def.labels?.[String(effectiveInherited)] ?? effectiveInherited)),
+      (def.options ?? []).map((o) => h("option", { value: o }, def.labels?.[o] ?? o)));
     case "events": {
       const labels: Record<string, string> = { compaction: "压缩后", sessionRotation: "session ID 轮换后", both: "压缩后或 session ID 轮换后" };
       const choice = (events: unknown) => Array.isArray(events) ? (events.length === 2 ? "both" : events[0]) : "";
@@ -83,13 +83,23 @@ function BasicControl(ctx: FormCtx, def: SectionField): VNode | null {
     }
     case "providerRef": {
       const providers = isObj(state.options.providers) ? state.options.providers : {};
-      const ids = Object.entries(providers).filter(([id, cfg]) => id !== ctx.name && isObj(cfg) && cfg.enabled !== false).map(([id]) => id);
+      const ids = Object.entries(providers).filter(([, cfg]) => isObj(cfg) && cfg.enabled !== false).map(([id]) => id);
       const stale = value !== undefined && !ids.includes(value as string);
       const own = inheritedScope ? `继承（${effectiveInherited ?? "当前供应商本身"}）` : "默认（当前供应商本身）";
-      return h(NativeSelect, { value: value === undefined ? "" : String(value), onChange: (e: Event) => commit((e.target as HTMLSelectElement).value === "" ? undefined : (e.target as HTMLSelectElement).value) },
+      return h(NativeSelect, { "aria-label": def.label, value: value === undefined ? "" : String(value), onChange: (e: Event) => commit((e.target as HTMLSelectElement).value || undefined) },
         h("option", { value: "" }, own),
         stale ? h("option", { value: value as string }, `${value}（不可用）`) : null,
         ids.map((id) => h("option", { value: id }, id)));
+    }
+    case "summaryModel": {
+      const id = ctx.layer.summary?.provider ?? ctx.inherited.summary?.provider ?? (ctx.kind === "provider" ? ctx.name : undefined);
+      const target = id && state.options.providers?.[id];
+      const models = target && L.mergedFor(state.options, target).models;
+      const aliases = Array.isArray(models) ? models : isObj(models) ? Object.keys(models) : [];
+      return h("div", {},
+        h(Input, { "aria-label": def.label, list: "summary-models", value: value ?? "", placeholder, spellcheck: "false",
+          onInput: (e: Event) => commit((e.target as HTMLInputElement).value || undefined) }),
+        h("datalist", { id: "summary-models" }, aliases.map((alias) => h("option", { value: alias }, models[alias]?.id ?? alias))));
     }
     default: return null;
   }
@@ -160,7 +170,8 @@ export default defineComponent({
         : kind === "template" ? "可复用的配置片段，由供应商引用。" : `供应商 ID：${name}`;
       const scope = scopeOf(sel);
       const scopeErrors = errorsFor(scope);
-      const sections = buildSections(provider, protocol);
+      const sections = buildSections(provider, protocol, layer.compactionMode ?? ctx.inherited.compactionMode,
+        { ...ctx.inherited.summary, ...layer.summary });
       const ids = sections.map((_, i) => `sec-${i}`);
       const sectionHasError = (section: Section) => scopeErrors.some((e) => section.fields.some((f) => {
         const key = f.path.join(".");

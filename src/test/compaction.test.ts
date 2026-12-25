@@ -43,6 +43,46 @@ test("compaction target ratio controls retained history across protocols", () =>
   }
 });
 
+test("native line compresses all safe history while dialogue keeps the last complete exchange", async () => {
+  const input = chat(5).messages;
+  const sealed = { type: "compaction", encrypted_content: "sealed" };
+  for (const messageLimitFormat of ["line", "dialogue"] as const) {
+    const result = await compactSession({ input }, { maxMessages: 5, compactionMode: "responses", messageLimitFormat,
+      responses: { enabled: false } }, { nativePost: async () => ({ status: "completed", output: [sealed] }) });
+    assert.deepEqual(result.input, [input[0], sealed, ...input.slice(messageLimitFormat === "line" ? -1 : -3)]);
+  }
+  await assert.rejects(compactSession({ input }, { maxMessages: 5, compactionMode: "responses" }),
+    (error: CompactionError) => error.attempts.map(a => a.method).join() === "compaction_trigger,/responses/compact");
+});
+
+test("model compression picks one format and provider even when summary consumes the final call", async () => {
+  const input = chat(5).messages, body = { model: "current", input };
+  const dialogue = { user: "Check the change.", assistant: "Tests passed." };
+  for (const useCurrentModel of [false, true]) {
+    const result = await compactSession(body, {
+      maxMessages: 4, compactionMode: "model", messageLimitFormat: "line", sessionRotationFormat: "dialogue",
+      summary: { enabled: false, useCurrentModel, model: "other", provider: "other-provider", prompt: "保留测试结果。" },
+    }, {
+      willRotate: calls => calls === 1,
+      summaryPost: async ({ model, messages }) => {
+        assert.equal(model, useCurrentModel ? "current" : "other");
+        assert.match(messages[0].content, /^保留测试结果。/);
+        assert.match(messages[0].content, useCurrentModel ? /dialogue.*JSON/ : /one line/);
+        return { choices: [{ finish_reason: "stop", message: { content: useCurrentModel ? JSON.stringify(dialogue) : "Tests passed." } }] };
+      },
+    });
+    const replacement = useCurrentModel ? [{ role: "user", content: dialogue.user }, { role: "assistant", content: dialogue.assistant }]
+      : [{ role: "user", content: dialogue.assistant }];
+    assert.deepEqual(result.input, [input[0], ...replacement, input.at(-1)]);
+  }
+});
+
+test("dialogue format rejects missing speakers without silently packing the history", async () => {
+  await assert.rejects(compactHistory(chat(), "chat", { maxMessages: 5, compactionMode: "model", messageLimitFormat: "dialogue" }, {
+    summaryPost: async () => ({ choices: [{ finish_reason: "stop", message: { content: '{"user":"ok","assistant":""}' } }] }),
+  }), (error: CompactionError) => error.attempts.length === 1 && error.attempts[0].code === "invalid_summary");
+});
+
 test("packs old text, pins instructions, preserves current input and request controls", () => {
   const body = chat(), original = structuredClone(body), result = route(body, context());
   assert.equal(result.messages.length, 2);

@@ -154,7 +154,7 @@ declare var AutocompactLogic: PageLogic;
   }
 
   const checkinCron = globalThis.AutocompactCheckinCron;
-  const BOOLEANS = ["http1Only", "rejectUnauthorized", "diagnostics", "compactionNotice", "enablePack", "enableAlphaSearch", "enableSearch", "enableWebSocket"];
+  const BOOLEANS = ["http1Only", "rejectUnauthorized", "diagnostics", "compactionNotice", "sessionRotationNotice", "enablePack", "enableAlphaSearch", "enableSearch", "enableWebSocket"];
   const BALANCE_STYLES = ["openai", "sub2api", "newapi", "anyrouter", "none"];
   const BALANCE_ERROR = `必须是 ${BALANCE_STYLES.join("、")} 或布尔值`;
   const TEXTS = ["stateDir", "name"];
@@ -394,6 +394,9 @@ declare var AutocompactLogic: PageLogic;
     if (cfg.protocol !== undefined && !PROTOCOLS.includes(cfg.protocol)) add("protocol", "必须是 responses、chat 或 anthropic");
     int("maxMessages", cfg.maxMessages, { min: 0, max: 100000 });
     int("maxRequests", cfg.maxRequests, { min: 0, max: 100000 });
+    if (cfg.compactionMode !== undefined && !["off", "responses", "model"].includes(cfg.compactionMode)) add("compactionMode", "必须是 off、responses 或 model");
+    if (cfg.messageLimitFormat !== undefined && !["line", "dialogue"].includes(cfg.messageLimitFormat)) add("messageLimitFormat", "必须是 line 或 dialogue");
+    if (cfg.sessionRotationFormat !== undefined && !["off", "line", "dialogue"].includes(cfg.sessionRotationFormat)) add("sessionRotationFormat", "必须是 off、line 或 dialogue");
     int("timeoutMs", cfg.timeoutMs, { min: 100 });
     if (cfg.retry !== undefined) {
       if (!isObj(cfg.retry)) add("retry", "必须是对象");
@@ -446,6 +449,7 @@ declare var AutocompactLogic: PageLogic;
       if (!isObj(s)) add("summary", "必须是对象");
       else {
         if (s.enabled !== undefined && typeof s.enabled !== "boolean") add("summary.enabled", "必须是布尔值");
+        if (s.useCurrentModel !== undefined && typeof s.useCurrentModel !== "boolean") add("summary.useCurrentModel", "必须是布尔值");
         if (s.provider !== undefined && (typeof s.provider !== "string" || !ID_RE.test(s.provider))) add("summary.provider", "必须是有效的供应商 ID");
         text("summary.model", s.model); text("summary.prompt", s.prompt);
         int("summary.timeoutMs", s.timeoutMs, { min: 100 });
@@ -722,15 +726,20 @@ declare var AutocompactLogic: PageLogic;
       if (cfg.key === undefined && cfg.apiKey === undefined) add(scope, "key", "请填写密钥或密钥账号列表");
       const protocol = cfg.protocol ?? "responses";
       if (PROTOCOLS.includes(protocol)) {
+        if (cfg.compactionMode === "responses" && protocol !== "responses") add(scope, "compactionMode", "Responses 压缩仅支持 responses 上游");
         if (cfg.enableAlphaSearch === true && protocol !== "responses") add(scope, "enableAlphaSearch", "仅支持 responses 上游");
         if (cfg.enableWebSocket === true && protocol !== "responses") add(scope, "enableWebSocket", "仅支持 responses 上游");
         if (cfg.enableSearch === true && !["responses", "anthropic"].includes(protocol)) add(scope, "enableSearch", "仅支持 responses 和 anthropic 上游");
       }
       const summary = cfg.summary;
-      if (isObj(summary) && typeof summary.provider === "string" && summary.provider !== id && ID_RE.test(summary.provider) && !hasLayerError(scope, "summary")) {
-        const target = options.providers[summary.provider];
-        if (!isObj(target) || target.enabled === false) add(scope, "summary.provider", `供应商 ${summary.provider} 不存在或已禁用`);
-        else if (merged[summary.provider]?.models === undefined && summary.model === undefined) add(scope, "summary.model", "目标供应商未配置模型，请填写摘要模型");
+      if (cfg.compactionMode !== "off" && cfg.compactionMode !== "responses" && isObj(summary) && !summary.useCurrentModel && !hasLayerError(scope, "summary")) {
+        if (summary.provider === undefined || summary.provider === id) {
+          if (summary.useCurrentModel === false && !summary.model) add(scope, "summary.model", "请选择或填写压缩模型");
+        } else if (typeof summary.provider === "string" && ID_RE.test(summary.provider)) {
+          const target = options.providers[summary.provider];
+          if (!isObj(target) || target.enabled === false) add(scope, "summary.provider", `供应商 ${summary.provider} 不存在或已禁用`);
+          else if (merged[summary.provider]?.models === undefined && summary.model === undefined) add(scope, "summary.model", "目标供应商未配置模型，请填写摘要模型");
+        }
       }
     }
     return errors;

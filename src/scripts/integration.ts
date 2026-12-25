@@ -159,7 +159,7 @@ const upstream = createServer(async (req, res) => {
     ] })); return;
   }
   if (["/v1/chat/completions", "/v1/messages"].includes(req.url!)) {
-    const isSummary = (req.url === "/v1/messages" ? body.system : body.messages?.[0]?.content)?.startsWith?.("Summarize the historical conversation");
+    const isSummary = (req.url === "/v1/messages" ? body.system : body.messages?.[0]?.content)?.startsWith?.("You are an expert context compression engine.");
     const row = { path: req.url!, body, headers: { ...req.headers } };
     (isSummary ? messageSummaries : messageRequests).push(row);
     if (isSummary) {
@@ -216,7 +216,7 @@ const upstream = createServer(async (req, res) => {
     if (compactCalls !== 1) res.end();
     return;
   }
-  if (body.input?.[0]?.role === "system" && body.input[0].content?.startsWith("Summarize the historical conversation for continuation.")) {
+  if (body.input?.[0]?.role === "system" && body.input[0].content?.startsWith("You are an expert context compression engine.")) {
     compactionAttempts.push("summary");
     providerSummaries.push(body);
     if (rejectProviderSummary) { res.writeHead(503).end(JSON.stringify({ error: { message: "provider summary unavailable" } })); return; }

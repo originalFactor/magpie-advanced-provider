@@ -21,6 +21,8 @@ type SummaryCall = { body: JsonObject; authorization?: string; userAgent?: strin
 type InferenceCall = UpstreamCall & SummaryCall & { history: JsonObject[] };
 type Stage = "native" | "compact" | "summary";
 
+const summaryPromptStart = "You are an expert context compression engine.";
+
 function captureDiagnostics(t: test.TestContext) {
   const events: JsonObject[] = [];
   t.mock.method(console, "info", (line: string) => {
@@ -38,6 +40,7 @@ async function fixture(t: test.TestContext, policy: FixturePolicy = {}, fetchImp
   const calls: InferenceCall[] = [], compactions: JsonObject[] = [], summaries: SummaryCall[] = [];
   const sessionTurns = new Map<string, number>(), managementCalls: { path: string; sessionId?: string }[] = [];
   const compactEndpoints: UpstreamCall[] = [], alphaSearches: (UpstreamCall & { raw: string })[] = [];
+  let summaryText = "Historical task summary.";
   let counter = 0, failCompaction = false, failCompactEndpoint = false, failSummary = false, summaryFailure = "summary unavailable", delayCompaction = 0, modelTurnLimit = Infinity, sessionTurnLimit = Infinity;
   const upstream = createServer(async (req, res) => {
     try {
@@ -125,12 +128,12 @@ async function fixture(t: test.TestContext, policy: FixturePolicy = {}, fetchImp
         // Exercise item recovery when the terminal response omits its output.
         res.end(`data: ${JSON.stringify({ type: "response.completed", response: { ...reply, output: [] } })}\r\n\r\ndata: [DONE]\r\n\r\n`); return;
       }
-      if (body.input?.[0]?.role === "system" && body.input[0].content?.startsWith("Summarize the historical conversation for continuation.")) {
+      if (body.input?.[0]?.role === "system" && body.input[0].content?.startsWith?.(summaryPromptStart)) {
         summaries.push({ body, sessionId, authorization: req.headers.authorization, userAgent: req.headers["user-agent"] });
         if (failSummary) { res.writeHead(503).end(JSON.stringify({ error: { code: "summary_down", message: summaryFailure } })); return; }
         res.setHeader("content-type", "text/event-stream");
         res.end(`data: ${JSON.stringify({ type: "response.completed", response: { id: `summary_${++counter}`, status: "completed", output: [
-          { type: "message", role: "assistant", content: [{ type: "output_text", text: "Historical task summary." }] },
+          { type: "message", role: "assistant", content: [{ type: "output_text", text: summaryText }] },
         ] } })}\n\n`); return;
       }
       const incoming = typeof body.input === "string" ? [{ role: "user", content: body.input }] : body.input ?? [];
@@ -190,6 +193,7 @@ async function fixture(t: test.TestContext, policy: FixturePolicy = {}, fetchImp
     failCompaction() { failCompaction = true; },
     failCompactEndpoint() { failCompactEndpoint = true; },
     failSummary(message?: string) { failSummary = true; if (message) summaryFailure = message; },
+    setSummaryText(text: string) { summaryText = text; },
     setModelTurnLimit(n: number) { modelTurnLimit = n; },
     setSessionTurnLimit(n: number) { sessionTurnLimit = n; },
     delayCompaction(ms: number) { delayCompaction = ms; },
@@ -204,8 +208,11 @@ test("notice cleanup preserves ordinary assistant text and later blocks", async 
   const f = await fixture(t);
   const notice = "上下文已强制压缩到 2 条消息。\n\n";
   const plain = { role: "assistant", content: "上下文已摘要。" };
-  const blocks = [{ type: "output_text", text: "正文" }, { type: "output_text", text: notice + "引用" }];
-  await f.turn({ input: [plain, { role: "assistant", content: [{ type: "output_text", text: notice }, ...blocks] }] });
+  const space = { type: "output_text", text: "  " };
+  const blocks = [space, { type: "output_text", text: "正文" }, { type: "output_text", text: notice + "引用" }];
+  await f.turn({ input: [plain, { role: "assistant", content: [
+    { type: "output_text", text: "会话 ID 已轮换。" }, space, { type: "output_text", text: notice }, ...blocks,
+  ] }] });
   assert.deepEqual(f.calls[0].body.input, [plain, { role: "assistant", content: blocks }]);
 });
 
@@ -278,6 +285,36 @@ test("Responses window prompt is disabled by default and without a message limit
 });
 
 for (const stream of [false, true]) {
+  test(`Responses rotation notice stays out of replayed inference and compaction (stream=${stream})`, async (t) => {
+    const f = await fixture(t, { sessionRotationNotice: true, stateful: { maxRequests: 1 } });
+    const opts = { headers: { "session-id": "rotation-notice" } };
+    const user = { role: "user", content: "Continue" };
+    const first = await f.turn({ input: "Start", store: false }, opts);
+    assert.doesNotMatch(JSON.stringify(first.output), /会话 ID 已轮换。/);
+    const response = await f.request({ input: [user], store: false, stream }, opts);
+    assert.equal(response.status, 200);
+    const events = stream ? streamEvents(await response.text()) : undefined;
+    const reply = events ? events.at(-1).response : await response.json();
+    const notice = "会话 ID 已轮换。\n\n";
+    if (events) {
+      assert.equal(events.at(-1).type, "response.completed");
+      assert.equal(events.filter((event) => event.type === "response.output_text.delta").map((event) => event.delta).join(""), notice + "streamed text");
+    }
+    assert.notEqual(f.calls[1].sessionId, f.calls[0].sessionId);
+    assert.equal(reply.output.length, 2);
+    assert.equal(reply.output[0].content[0].text, notice);
+    const answer = reply.output[1];
+    assert.match(answer.content[0].text, /^reply resp_/);
+    const replay = [user, ...reply.output];
+    const next = { role: "user", content: "Next" };
+    await f.turn({ input: [...replay, next], store: false }, opts);
+    assert.deepEqual(f.calls[2].body.input, [user, answer, next]);
+    await f.turn({ input: [...replay, ...loopHistory()], store: false }, opts);
+    assert.equal(f.compactions.length, 1);
+    assert.ok(JSON.stringify(f.compactions[0].input).includes(answer.content[0].text));
+    assert.doesNotMatch(JSON.stringify([f.calls, f.compactions]), /会话 ID 已轮换。/);
+  });
+
   test(`compaction notice continues inference and resumes after restart (stream=${stream})`, async (t) => {
     const f = await fixture(t, { maxMessages: 8, compactionNotice: true, stateful: { maxRequests: 1 } });
     const input = Array.from({ length: 9 }, (_, index) => ({ role: index % 2 ? "assistant" : "user", content: `turn ${index}` }));
@@ -648,6 +685,17 @@ test("Responses summary fallback honors an external summarizer and isolates its 
   assert.equal(f.calls.at(-1).authorization, "Bearer tenant-a");
 });
 
+test("Responses model compaction sends the previous summary and new turns to an external model", async (t) => {
+  const f = await fixture(t, { compactionMode: "model", sessionRotationFormat: "off", stateful: { maxRequests: 1 },
+    summary: { provider: "summary-fixture", model: "small" } });
+  const input = Array.from({ length: 9 }, (_, i) => ({ role: i % 2 ? "assistant" : "user", content: `turn ${i}` }));
+  for (const count of [5, 9]) {
+    await f.turn({ input: input.slice(0, count), store: false }, { headers: { "session-id": "external-summary" } });
+  }
+  const history = JSON.parse(f.summaries[1].body.messages[1].content);
+  assert.deepEqual(history, [...f.calls[0].body.input, ...input.slice(5, 8)]);
+});
+
 test("external summary errors redact the target credential and preserve pack fallback", async (t) => {
   for (const enablePack of [false, true]) {
     const f = await fixture(t, { enablePack, summary: { provider: "summary-fixture" } });
@@ -815,7 +863,7 @@ const streamEvents = (text: string): JsonObject[] => text.split(/\r?\n/).filter(
 function internalStage(url: string | URL | Request, body: JsonObject): Stage | undefined {
   if (body?.input?.at(-1)?.type === "compaction_trigger") return "native";
   if (String(url).endsWith("/compact")) return "compact";
-  if (body?.input?.[0]?.content?.startsWith("Summarize the historical conversation for continuation.")) return "summary";
+  if (body?.input?.[0]?.content?.startsWith?.(summaryPromptStart)) return "summary";
 }
 
 function internalParts(stage: Stage, gaps: number[]) {
@@ -1091,7 +1139,7 @@ for (const protocol of ["chat", "anthropic"] as const) {
     let inferenceStarted = false;
     const request = await messageTransport(t, protocol, { maxMessages: 4 }, (_url, init) => {
       const body = JSON.parse(init.body as string);
-      const summary = protocol === "chat" ? body.messages[0]?.role === "system" : typeof body.system === "string" && body.system.startsWith("Summarize");
+      const summary = (protocol === "chat" ? body.messages[0]?.content : body.system)?.startsWith?.(summaryPromptStart);
       if (summary) {
         const value = protocol === "chat" ? { choices: [{ finish_reason: "stop", message: { content: "Historical task summary." } }] }
           : { content: [{ type: "text", text: "Historical task summary." }], stop_reason: "end_turn" };
@@ -1437,6 +1485,80 @@ test("mapped request replaces session markers together while preserving payloads
   assert.notEqual(clientSessionKey(new Headers({ "session-id": "a" }), { model: "test" }),
     clientSessionKey(new Headers({ "session-id": "b" }), { model: "test" }));
 });
+
+test("Responses still rotates with compaction off and an exceeded message limit", async (t) => {
+  const f = await fixture(t, { compactionMode: "off", maxMessages: 1, stateful: { maxRequests: 1 } });
+  const opts = { headers: { "session-id": "rotation-only" } };
+  const input = loopHistory();
+  await f.turn({ input, store: false }, opts);
+  const reply = await f.turn({ input, store: false }, opts);
+  assert.doesNotMatch(JSON.stringify(reply.output), /会话 ID 已轮换。/);
+  assert.notEqual(f.calls[1].sessionId, f.calls[0].sessionId);
+  assert.deepEqual(f.calls[1].body.input, input);
+  assert.equal(f.compactions.length + f.compactEndpoints.length + f.summaries.length, 0);
+});
+
+test("SID rotation alone reuses the compressed dialogue until effective history exceeds the message limit", async (t) => {
+  const f = await fixture(t, {
+    compactionMode: "model", messageLimitFormat: "dialogue", sessionRotationFormat: "off",
+    maxMessages: 6, stateful: { maxRequests: 1 },
+  });
+  f.setSummaryText(JSON.stringify({ user: "Review changes.", assistant: "Tests passed." }));
+  const input = Array.from({ length: 11 }, (_, i) => ({ role: i % 2 ? "assistant" : "user", content: `turn ${i}` }));
+  const send = (count: number) => f.turn({ input: input.slice(0, count), store: false }, { headers: { "session-id": "reuse-dialogue" } });
+
+  await send(7);
+  assert.notEqual(f.calls[0].sessionId, f.summaries[0].sessionId);
+  assert.deepEqual(f.calls[0].body.input, [
+    { role: "user", content: "Review changes." }, { role: "assistant", content: "Tests passed." }, input[6],
+  ]);
+
+  await send(9);
+  assert.notEqual(f.calls[1].sessionId, f.calls[0].sessionId);
+  assert.equal(f.summaries.length, 1);
+  assert.deepEqual(f.calls[1].body.input, [...f.calls[0].body.input, ...input.slice(7, 9)]);
+
+  await send(11);
+  assert.equal(f.summaries.length, 2);
+  assert.deepEqual(JSON.parse(f.summaries[1].body.input[1].content), [...f.calls[1].body.input, input[9]]);
+});
+
+test("rotation without a message cap skips single instructions and compacts a subsequent Responses chain", async (t) => {
+  const f = await fixture(t, { compactionMode: "model", maxMessages: 0, stateful: { maxRequests: 1 }, sessionRotationNotice: true });
+  const opts = { headers: { "session-id": "rotate-only" } };
+  await f.turn({ input: "First" }, opts);
+  const second = await f.turn({ input: "Keep this instruction" }, opts);
+  assert.equal(f.summaries.length, 0);
+  assert.match(second.output[0].content[0].text, /会话 ID 已轮换/);
+  await f.turn({ input: "Continue", previous_response_id: second.id }, opts);
+  assert.equal(f.summaries.length, 1);
+  assert.match(JSON.stringify(f.summaries[0].body.input), /Keep this instruction/);
+  assert.doesNotMatch(JSON.stringify([f.calls, f.summaries]), /会话 ID 已轮换/);
+  assert.equal(f.calls[2].body.previous_response_id, undefined);
+  assert.equal(f.calls[2].body.input.at(-1).content, "Continue");
+});
+
+for (const format of ["line", "dialogue"] as const) {
+  test(`Responses rotation alone compresses history as ${format} below the message limit`, async (t) => {
+    const f = await fixture(t, { compactionMode: "model", maxMessages: 10, stateful: { maxRequests: 2 }, sessionRotationFormat: format });
+    const dialogue = { user: "Review changes.", assistant: "Tests passed." };
+    f.setSummaryText(format === "line" ? "Review changes.\nTests passed." : JSON.stringify(dialogue));
+    const input = Array.from({ length: 5 }, (_, i) => ({ role: i % 2 ? "assistant" : "user", content: `turn ${i}` }));
+    const send = () => f.turn({ input, store: false }, { headers: { "session-id": "model-rotation" } });
+    await send(); await send();
+    assert.equal(f.summaries.length, 0);
+    await send();
+    assert.equal(f.summaries.length, 1);
+    assert.equal(f.compactions.length + f.compactEndpoints.length, 0);
+    const summary = f.summaries[0];
+    assert.notEqual(summary.sessionId, f.calls[1].sessionId);
+    assert.equal(summary.sessionId, f.calls[2].sessionId);
+    assert.match(summary.body.input[0].content, format === "line" ? /one line/ : /dialogue.*JSON/i);
+    const prefix = format === "line" ? [{ role: "user", content: "Review changes. Tests passed." }]
+      : [{ role: "user", content: dialogue.user }, { role: "assistant", content: dialogue.assistant }];
+    assert.deepEqual(f.calls[2].body.input, [...prefix, input.at(-1)]);
+  });
+}
 
 test("request limits rotate persistent generations; compaction calls consume the same count", async (t) => {
   const limit = 2;
@@ -1843,7 +1965,7 @@ test("Responses no-control passthrough preserves raw JSON and SSE and ignores re
 });
 
 test("Responses rotation only never compacts, accepts existing upstream response chains and survives restart", async (t) => {
-  const f = await fixture(t, { maxMessages: undefined, stateful: { maxRequests: 1 } });
+  const f = await fixture(t, { compactionMode: "responses", sessionRotationFormat: "off", maxMessages: undefined, stateful: { maxRequests: 1 } });
   // An upstream response created before this transport started is valid when
   // no history-based compression has been requested.
   f.responses.set("resp_existing", { history: [{ role: "user", content: "remote context" }], reply: {} });

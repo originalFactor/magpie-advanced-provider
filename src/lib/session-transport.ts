@@ -9,7 +9,7 @@ import type { StreamOutput } from "./session-http.ts";
 import type { IdleTimeout, Progress, TransportFetch } from "./session-request.ts";
 import type { ProgressPrefix, StreamPrefix } from "./session-stream-prefix.ts";
 import { createWafState, withWaf } from "wafer-ts";
-import { policies, within } from "./core.ts";
+import { policies, rotationCompactionFormat, within } from "./core.ts";
 import { appendUserInput, hasCurrentUserInput, postCompactionItem, compactSession, CompactionError, COMPACTED_CURRENT_INPUT, COMPACTION_KIND, REUSABLE_INPUT } from "./session-compaction.ts";
 import { compactMessages } from "./message-compaction.ts";
 import { summaryMessages } from "./summary-input.ts";
@@ -148,7 +148,7 @@ export async function createSessionTransport(options: PolicyOptions,
   const configured = new Map<string, Route>();
   for (const [id, policy] of policies(options)) {
     if (policy.stateful?.enabled !== true) continue;
-    const target = resolveSummaryProvider(policy.summary, id, summaryProviders);
+    const target = resolveSummaryProvider(policy.summary, id, summaryProviders, policy.compactionMode);
     const local = Object.hasOwn(summaryProviders, id) ? providerSettings(summaryProviders[id], id) : null;
     const identity = target && upstreams.get(target.id)?.identityScope;
     // Keep credentials only in memory; cache scope contains a digest alone.
@@ -239,7 +239,8 @@ export async function createSessionTransport(options: PolicyOptions,
     const runSerialized = <T>(key: string | undefined, fn: () => Promise<T> | T): Promise<T> =>
       key ? locks.run(key, signal, fn) : Promise.resolve().then(fn);
     const requestLimit = policy.stateful.maxRequests;
-    const compressionEnabled = policy.maxMessages !== undefined;
+    const compressOnRotation = requestLimit !== undefined && rotationCompactionFormat(policy) !== undefined;
+    const compressionEnabled = policy.maxMessages !== undefined || compressOnRotation;
     let upstreamSessionId: string | undefined, rotatedSessionId: string | undefined;
     let upstreamCalls = 0, rotated = false;
     let persistedRequests = 0, persistedUpstreamSessionId: string | undefined;
@@ -255,6 +256,8 @@ export async function createSessionTransport(options: PolicyOptions,
     };
     // Counted compaction calls can use the last request of a generation.
     const willRotate = (additionalCalls: number) => rotated || (requestLimit !== undefined && upstreamCalls + additionalCalls >= requestLimit);
+    const shouldCompact = (items: JsonObject[], replayed: boolean) => !within(items, protocol, policy)
+      || (compressOnRotation && willRotate(0) && !replayed);
     const onRotation = policy.postCompactionInput && policy.postCompactionEvents?.includes("sessionRotation");
     const rotationInput = (history: JsonObject[], replayed: boolean) => {
       if (!rotated || !onRotation || (replayed && hasCurrentUserInput(history))) return;
@@ -546,12 +549,16 @@ export async function createSessionTransport(options: PolicyOptions,
         onFailure: diagnostic ? (method, durationMs, error) => diagnostic({ event: "compaction_attempt_failed",
           method, durationMs, ...failureDetails(error, signal) }) : undefined };
       try {
-        // Both callers have already tested the same history against the policy limit.
-        return (await withKeepalive(controller, signal, pulse, (onProgress) => run(onProgress, options)))!;
+        return await withKeepalive(controller, signal, pulse, (onProgress) => run(onProgress, options));
       } catch (error) {
         diagnostic?.({ event: "compaction_failed", ...failureDetails(error, signal) });
         throw error;
       }
+    }
+    function inferencePrefix(original: JsonObject, compacted: CompactedBody | null, count: number) {
+      const kind = policy.compactionNotice ? compacted?.[COMPACTION_KIND] : undefined;
+      const rotation = rotated && policy.sessionRotationNotice === true;
+      return prefixes(progress, kind || rotation ? compactionNotice(protocol, original, kind, count, rotation) : null);
     }
     async function startNotice(original: JsonObject, notice: StreamPrefix | null | undefined) {
       if (!notice || !original.stream) return;
@@ -629,7 +636,8 @@ export async function createSessionTransport(options: PolicyOptions,
         const responseId = /^responses\/([^/]+)/.exec(route)?.[1];
         if (affinityEnabled && responseId) affinityRoute ||= !!(await store.get(namespace, "response", decodeURIComponent(responseId)))?.affinityId;
       }
-      if (!existingAlias && !affinityRoute) {
+      const historyWrite = req.method === "POST" && (route === "responses/compact" || route.startsWith("conversations"));
+      if (!existingAlias && !affinityRoute && !historyWrite) {
         const response = await trackedFetch(req.url, { method: req.method, headers,
           body: req.body ? await readText(req.body) : undefined, signal: requestSignal, redirect: "error" });
         await copyBody(response, stream(response)); return;
@@ -640,7 +648,7 @@ export async function createSessionTransport(options: PolicyOptions,
       const config = policy.summary;
       const { target } = context;
       const summaryProtocol = target?.protocol ?? protocol;
-      const model = target?.model ?? context.models[payload.model]?.id ?? payload.model;
+      const model = config?.useCurrentModel ? payload.model : target?.model ?? context.models[payload.model]?.id ?? payload.model;
       const limits = [config?.timeoutMs ?? 25000, target?.timeoutMs ?? 0].filter((value) => value > 0);
       const summaryTimeout = limits.length ? Math.min(...limits) : 0;
       if (payload.native && target) throw Object.assign(new Error("Encrypted history requires the original summary provider"), { code: "unsupported_summary_content" });
@@ -698,7 +706,7 @@ export async function createSessionTransport(options: PolicyOptions,
         persistUpstreamRotation = sessionKey ? async () => {
           await store.put(namespace, "session", sessionKey, { upstreamSessionId, requests: upstreamCalls, rotationVersion: ROTATION_VERSION });
         } : undefined;
-        let body: JsonObject = structuredClone(original), compacted: CompactedBody | undefined;
+        let body: JsonObject = structuredClone(original), compacted: CompactedBody | null = null;
         const replayKeys = compressionEnabled && (!affinityEnabled || sessionKey)
           ? historyPrefixKeys(original, original.messages, policy, sessionKey, affinityScope(context.scope)) : [];
         let matchedPrefix = 0;
@@ -710,16 +718,19 @@ export async function createSessionTransport(options: PolicyOptions,
           matchedPrefix = i + 1;
           break;
         }
+        const compressionRequired = shouldCompact(body.messages, matchedPrefix === original.messages.length);
         diagnostic?.({ event: "planning", session: sessionKey, stream: original.stream === true,
           maxMessages: policy.maxMessages ?? null, compactionTargetRatio: policy.compactionTargetRatio ?? 0.5,
           maxRetainedRatio: policy.maxRetainedRatio ?? null, cache: { eligible: compressionEnabled, matchedPrefix },
           incoming: describeItems(original.messages), effective: describeItems(body.messages),
-          compressionRequired: compressionEnabled && !within(body.messages, protocol, policy) });
+          compressionRequired });
         rotateIfExhausted();
-        if (compressionEnabled && !within(body.messages, protocol, policy)) {
+        if (compressionRequired) {
           compacted = await compact(original, (onProgress, options) => compactMessages(body, protocol, policy, {
             ...options, summaryPost: (payload) => summaryPost(payload, upstreamSessionId, undefined, onProgress, countUpstreamCall),
           }));
+        }
+        if (compacted) {
           body = compacted;
           diagnostic?.({ event: "compaction_completed", method: compacted[COMPACTION_KIND], noticeEnabled: policy.compactionNotice === true, output: describeItems(body.messages) });
         }
@@ -731,7 +742,7 @@ export async function createSessionTransport(options: PolicyOptions,
         rotateIfExhausted();
         const extra = !compacted && rotationInput(original.messages, matchedPrefix === original.messages.length);
         if (extra) body.messages = appendUserInput(body.messages, extra, protocol, policy.maxMessages);
-        const notice = prefixes(progress, compacted && policy.compactionNotice ? compactionNotice(protocol, original, compacted[COMPACTION_KIND], body.messages.length) : null);
+        const notice = inferencePrefix(original, compacted, body.messages.length);
         const noticeOutput = await startNotice(original, notice);
         const outgoingPayload = withContextWindowPrompt(body, protocol, policy);
         const response = await upstream("POST", upstreamURL, outgoingPayload);
@@ -997,15 +1008,16 @@ export async function createSessionTransport(options: PolicyOptions,
           break;
         }
       }
+      const compressionRequired = shouldCompact(full.input, matchedPrefix > 0 && matchedPrefix === incoming.length);
       diagnostic?.({ event: "planning", session: sessionKey, stream: original.stream === true,
         chain: conversationId ? "conversation" : previous ? "previous_response" : "full_history",
         maxMessages: policy.maxMessages ?? null, compactionTargetRatio: policy.compactionTargetRatio ?? 0.5,
         maxRetainedRatio: policy.maxRetainedRatio ?? null, cache: { eligible: !!replayKeys, matchedPrefix },
         incoming: describeItems(incoming), effective: describeItems(full.input),
-        compressionRequired: compressionEnabled && !within(full.input, "responses", policy) });
+        compressionRequired });
       rotateIfExhausted();
       let compacted = null;
-      if (compressionEnabled && !within(full.input, "responses", policy)) {
+      if (compressionRequired) {
         compacted = await compact(original, (onProgress, options) => compactSession(full, policy, {
           ...options, protectedItems: conversationId ? incoming.length : 0,
           nativePost: async (payload) => {
@@ -1023,11 +1035,10 @@ export async function createSessionTransport(options: PolicyOptions,
             return readJSON(response.body);
           },
           summaryPost: (payload) => summaryPost(payload, upstreamSessionId, full.prompt_cache_key, onProgress, countUpstreamCall),
-          // A foreign summarizer cannot interpret provider-bound encrypted state.
-          // Only that stage may need the client's original plaintext history.
-          ...(matchedPrefix && context.target ? { fallbackBody: { ...full, input: incoming } } : {}),
+          // Only the legacy fallback chain can pass a cached native compaction to a foreign summarizer.
+          ...(matchedPrefix && context.target && !policy.compactionMode ? { fallbackBody: { ...full, input: incoming } } : {}),
         }));
-        diagnostic?.({ event: "compaction_completed", method: compacted[COMPACTION_KIND], noticeEnabled: policy.compactionNotice === true, output: describeItems(compacted.input) });
+        if (compacted) diagnostic?.({ event: "compaction_completed", method: compacted[COMPACTION_KIND], noticeEnabled: policy.compactionNotice === true, output: describeItems(compacted.input) });
       }
       // The server also counts earlier automatic messages omitted from reusable history.
       const rebuild = !!compacted || (referencedLength > 0 && policy.maxMessages !== undefined && referencedLength + incoming.length > policy.maxMessages);
@@ -1057,10 +1068,10 @@ export async function createSessionTransport(options: PolicyOptions,
       if (compacted && replayKeys?.length) await store.put(namespace, "prefix", replayKeys.at(-1)!, {
         input: savedInput, affinityKey: affinity?.binding?.key,
       });
-      const notice = prefixes(progress, compacted && policy.compactionNotice ? compactionNotice("responses", original, compacted[COMPACTION_KIND], compacted.input.length) : null);
+      rotateIfExhausted();
+      const notice = inferencePrefix(original, compacted, full.input.length);
       const noticeOutput = await startNotice(original, notice);
 
-      rotateIfExhausted();
       const extra = !compacted && historyComplete && rotationInput(historyInput, matchedPrefix > 0 && matchedPrefix === incoming.length);
       const originalInput = compacted ? savedInput : body.input;
       if (extra) body.input = appendUserInput(body.input, extra, protocol, policy.maxMessages === undefined ? undefined : policy.maxMessages - referencedLength);

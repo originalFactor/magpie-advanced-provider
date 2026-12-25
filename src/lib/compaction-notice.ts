@@ -5,7 +5,8 @@ import type { StreamOutput } from "./session-http.ts";
 import type { StreamPrefix } from "./session-stream-prefix.ts";
 
 // Clients can replay a standalone notice or prepend it to the assistant's text.
-const noticePrefix = /^(?:上下文已(?:强制)?(?:压缩|摘要|打包)到 \d+ 条消息。(?:\r?\n\r?\n|\s*$))+/;
+const rotationNotice = "会话 ID 已轮换。";
+const noticePrefix = /^(?:(?:上下文已(?:强制)?(?:压缩|摘要|打包)到 \d+ 条消息。|会话 ID 已轮换。)(?:\r?\n(?:\r?\n)?|\s*$))+/;
 
 export function stripCompactionNotice(item: JsonObject): JsonObject {
   if (item.role !== "assistant" || (item.type !== undefined && item.type !== "message")) return item;
@@ -14,18 +15,22 @@ export function stripCompactionNotice(item: JsonObject): JsonObject {
     return content === item.content ? item : { ...item, content };
   }
   if (!Array.isArray(item.content)) return item;
-  const first = item.content[0];
-  if (!["text", "input_text", "output_text"].includes(first?.type) || typeof first.text !== "string") return item;
-  const text = first.text.replace(noticePrefix, "");
-  if (text === first.text) return item;
-  const rest = item.content.slice(1);
-  return { ...item, content: text ? [{ ...first, text }, ...rest] : rest };
+  let start = 0;
+  for (const [index, part] of item.content.entries()) {
+    if (!["text", "input_text", "output_text"].includes(part?.type) || typeof part.text !== "string") break;
+    if (!part.text.trim()) continue;
+    const text = part.text.replace(noticePrefix, "");
+    if (text === part.text) break;
+    start = index + 1;
+    if (text.trim()) return { ...item, content: [{ ...part, text }, ...item.content.slice(start)] };
+  }
+  return start ? { ...item, content: item.content.slice(start) } : item;
 }
 
 // A notice belongs to the same assistant turn as the upstream inference.
-export function compactionNotice(protocol: Protocol, body: JsonObject, kind: CompactionKind, count: number): StreamPrefix & { nextSequence(): number } {
+export function compactionNotice(protocol: Protocol, body: JsonObject, kind: CompactionKind | undefined, count: number, rotated = false): StreamPrefix & { nextSequence(): number } {
   const messages = { compaction: "压缩", forced_compaction: "强制压缩", summary: "摘要", forced_summary: "强制摘要", pack: "打包", forced_pack: "强制打包" };
-  const text = `上下文已${messages[kind]}到 ${count} 条消息。\n\n`;
+  const text = (rotated ? rotationNotice + "\n\n" : "") + (kind ? `上下文已${messages[kind]}到 ${count} 条消息。\n\n` : "");
   const id = `resp_autocompact_${randomUUID()}`, created = Math.floor(Date.now() / 1000);
   const part = { type: "output_text", text, annotations: [] };
   const item = { id: `msg_${randomUUID()}`, type: "message", role: "assistant", status: "completed", content: [part] };

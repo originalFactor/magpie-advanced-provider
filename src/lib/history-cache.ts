@@ -39,13 +39,12 @@ export function inputDigest(item: JsonObject) {
 export function historyPrefixKeys(body: JsonObject, items: JsonObject[], policy: Policy, sessionKey: string | null = null, summaryScope: string | null = null) {
   // A cached native item is valid only under the same model/configuration.
   // Account, endpoint and project isolation is provided by the store namespace.
-  const { diagnostics: _diagnostics, ...cachePolicy } = policy;
+  const { diagnostics: _diagnostics, sessionRotationNotice: _rotationNotice, ...cachePolicy } = policy;
   let key = hash(JSON.stringify(canonical({ model: body.model, instructions: body.instructions,
     tools: body.tools, reasoning: body.reasoning, text: body.text, system: body.system, thinking: body.thinking,
     tool_choice: body.tool_choice, response_format: body.response_format, output_config: body.output_config, policy: cachePolicy, sessionKey,
     ...(summaryScope ? { summaryProvider: summaryScope } : {}),
-    // Older forced compactions can fold the current instruction into history.
-    compactionStrategy: "trigger-compact-summary-pack-v6" })));
+    compactionStrategy: "trigger-compact-summary-pack-v7" })));
   return items.map((item) => {
     key = hash(key + ":" + JSON.stringify(canonical(normalizedHistoryItem(item))));
     return key;
