@@ -79,7 +79,7 @@ export function buildSections(provider: boolean, protocol: PageProtocol | undefi
       bool(["compactionNotice"], "压缩后输出提示", "压缩成功后仅在客户端显示提示。", { def: false }),
       { type: "int", path: ["maxRequests"], label: "session ID 轮换（调用数）", min: 0, max: 100000, def: 0, hint: "同一 Session-Id 累计调用达到该值后，在下一次上游调用前更换 session ID；含同供应商压缩与摘要。" },
       { type: "prompt", path: ["postCompactionInput"], label: "追加用户输入", wide: true, customPrefill: DEFAULT_POST_COMPACTION_INPUT,
-        hint: `内置内容为“${DEFAULT_POST_COMPACTION_INPUT}”。自定义内容按原文发送，保留 {n}。` },
+        hint: `内置内容为“${DEFAULT_POST_COMPACTION_INPUT}”。自定义内容按原文发送。` },
       { type: "events", path: ["postCompactionEvents"], label: "追加时机", wide: true,
         hint: "每次请求最多追加一次。用户新指令触发压缩或仍有工具结果待返回时跳过追加。" },
       { type: "prompt", path: ["contextWindowPrompt"], label: "节约上下文提示词", wide: true, customPrefill: CONTEXT_WINDOW_PROMPT,
