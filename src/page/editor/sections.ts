@@ -75,7 +75,7 @@ export function buildSections(provider: boolean, protocol: PageProtocol | undefi
       { type: "ratio", path: ["maxRetainedRatio"], label: "强制压缩阈值", min: 0, max: 1, hint: "保留比例超过此值时强制压缩整个历史；留空则禁用。" },
       bool(["enablePack"], "启用 pack", "最后一级压缩；关闭后全部失败会返回 422。", { def: true }),
       bool(["compactionNotice"], "压缩后输出提示", "压缩成功后先输出一条提示。", { def: false }),
-      { type: "int", path: ["maxRequests"], label: "session ID 轮换（请求数）", min: 0, max: 100000, def: 0, hint: "每成功推理这么多次后更换 session ID。" },
+      { type: "int", path: ["maxRequests"], label: "session ID 轮换（调用数）", min: 0, max: 100000, def: 0, hint: "同一 Session-Id 累计调用达到该值后，在下一次上游调用前更换 session ID；含同供应商压缩与摘要。" },
       { type: "prompt", path: ["contextWindowPrompt"], label: "节约上下文提示词", wide: true, hint: "提示模型节约上下文，仅在 maxMessages > 0 时注入。" },
     ] },
     { title: "摘要", desc: "摘要阶段的服务、模型与限额。", fields: [
