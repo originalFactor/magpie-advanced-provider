@@ -1411,10 +1411,19 @@ test("mapped request replaces session markers together while preserving payloads
   assert.equal(headers.get("session-id"), "old");
   assert.equal(clientSessionKey(new Headers({ "session-id": "old" }), { model: "test", prompt_cache_key: "old" }),
     clientSessionKey(new Headers({ session_id: "old", "thread-id": "old" }), { model: "test", prompt_cache_key: "old" }));
+  assert.equal(clientSessionKey(new Headers({ "session-id": "shared", "thread-id": "thread-a" }), { model: "test", prompt_cache_key: "cache-a" }),
+    clientSessionKey(new Headers({ "session-id": "shared", "thread-id": "thread-b" }), { model: "test", prompt_cache_key: "cache-b" }));
+  assert.notEqual(clientSessionKey(new Headers({ "session-id": "shared", "thread-id": "thread-a" }), { model: "test", prompt_cache_key: "cache-a" }),
+    clientSessionKey(new Headers({ "session-id": "shared", "thread-id": "thread-b" }), { model: "other", prompt_cache_key: "cache-b" }));
+  assert.equal(clientSessionKey(new Headers({ "thread-id": "thread-a" }), { model: "test", prompt_cache_key: "cache-a" }),
+    clientSessionKey(new Headers({ "thread-id": "thread-a" }), { model: "test", prompt_cache_key: "cache-b" }));
+  assert.notEqual(clientSessionKey(new Headers({ "session-id": "a" }), { model: "test" }),
+    clientSessionKey(new Headers({ "session-id": "b" }), { model: "test" }));
 });
 
-test("request limits alone rotate persistent generations; compaction does not reset the count", async (t) => {
-  const f = await fixture(t, { maxMessages: 8, stateful: { maxRequests: 2 } });
+test("request limits rotate persistent generations; compaction calls consume the same count", async (t) => {
+  const limit = 2;
+  const f = await fixture(t, { maxMessages: 8, stateful: { maxRequests: limit } });
   const originalId = "codex-client-session";
   const opts = { headers: { "session-id": originalId, session_id: originalId, "thread-id": originalId,
     "x-codex-turn-state": "old-route", "x-client-request-id": "preserve-this-request-id" } };
@@ -1422,25 +1431,84 @@ test("request limits alone rotate persistent generations; compaction does not re
   for (let i = 0; i < 8; i++) {
     const reply = await f.turn({ input, prompt_cache_key: originalId, store: false }, opts);
     const call = f.calls.at(-1);
-    if (i < 2) {
-      assert.equal(call.sessionId, originalId);
-      assert.equal(call.headers["x-codex-turn-state"], "old-route");
-    } else {
-      assert.match(call.sessionId, /^[0-9a-f-]{36}$/);
-      assert.equal(call.headers["x-codex-turn-state"], undefined);
-    }
+    if (!generations.length) assert.equal(call.sessionId, originalId);
+    else assert.match(call.sessionId, /^[0-9a-f-]{36}$/);
+    assert.equal(call.headers["x-codex-turn-state"], call.sessionId === originalId ? "old-route" : undefined);
     assert.equal(call.body.prompt_cache_key, call.sessionId);
     assert.equal(call.headers.session_id, call.sessionId);
     assert.equal(call.headers["thread-id"], call.sessionId);
     assert.equal(call.headers["x-client-request-id"], "preserve-this-request-id");
-    if (i % 2 === 1) assert.equal(call.sessionId, generations.at(-1));
-    else if (i > 0) assert.notEqual(call.sessionId, generations.at(-1));
     generations.push(call.sessionId);
     input.push(...reply.output, { role: "user", content: `Continue step ${i}.` });
     await f.restart();
   }
-  assert.equal(new Set(generations).size, 4);
+  assert.ok([...f.sessionTurns.values()].every((calls) => calls <= limit));
+  const total = [...f.sessionTurns.values()].reduce((sum, calls) => sum + calls, 0);
+  assert.equal(new Set(generations).size, Math.ceil(total / limit));
   assert.ok(f.compactions.length > 1);
+});
+
+test("threads and cache keys inside one session share one rotation counter", async (t) => {
+  const f = await fixture(t, { maxMessages: undefined, stateful: { maxRequests: 2 } });
+  f.setSessionTurnLimit(2);
+  const send = (thread: string, cache: string) => f.turn({ input: "Continue the implementation.", prompt_cache_key: cache, store: false },
+    { headers: { "session-id": "shared-session", "thread-id": thread } });
+  await send("thread-a", "cache-a");
+  await send("thread-b", "cache-b");
+  await send("thread-c", "cache-c");
+  assert.equal(f.calls[0].sessionId, "shared-session");
+  assert.equal(f.calls[1].sessionId, "shared-session");
+  assert.match(f.calls[2].sessionId, /^[0-9a-f-]{36}$/);
+  assert.equal(f.calls[2].headers["thread-id"], f.calls[2].sessionId);
+  assert.equal(f.calls[2].body.prompt_cache_key, f.calls[2].sessionId);
+  assert.ok([...f.sessionTurns.values()].every((calls) => calls <= 2));
+});
+
+test("same-provider compaction calls consume the session rotation budget", async (t) => {
+  for (const responses of [{ enabled: false }, undefined]) {
+    const limit = 3;
+    const f = await fixture(t, { maxMessages: 8, responses, stateful: { maxRequests: limit } });
+    f.setSessionTurnLimit(limit);
+    const headers = { "session-id": "limit-session", "thread-id": "limit-session" };
+    const send = (input: JsonObject[] | string) => f.turn({ input, prompt_cache_key: "limit-session", store: false }, { headers });
+    await send(loopHistory());
+    const changed = loopHistory(); changed[0].content = "Continue the same programming task.";
+    await send(changed);
+    for (let i = 0; i < 3; i++) await send("Small continuation.");
+    assert.ok(f.compactions.length + f.summaries.length >= 2);
+    assert.ok([...f.sessionTurns.values()].every((calls) => calls <= limit));
+    const ids = new Set(f.calls.map((call) => call.sessionId));
+    assert.ok(ids.has("limit-session"));
+    assert.ok([...ids].some((id) => /^[0-9a-f-]{36}$/.test(id)));
+  }
+});
+
+test("a Codex session with multiple threads and compaction stays under the upstream session limit", async (t) => {
+  const limit = 4;
+  const f = await fixture(t, { maxMessages: 8, responses: { enabled: false }, stateful: { maxRequests: limit } });
+  f.setSessionTurnLimit(limit);
+  const threads = ["root", "child-a", "child-b"];
+  const send = (index: number, input: JsonObject[] | string) => f.turn({ input, prompt_cache_key: `cache-${threads[index % 3]}`, store: false },
+    { headers: { "session-id": "codex-session", "thread-id": threads[index % 3] } });
+  for (let i = 0; i < 9; i++) await send(i, i % 3 === 0 ? loopHistory() : "Continue the implementation.");
+  assert.ok(f.summaries.length >= 1);
+  assert.ok(new Set(f.calls.map((call) => call.sessionId)).size >= 2);
+  assert.ok([...f.sessionTurns.values()].every((calls) => calls <= limit));
+});
+
+test("compaction after reaching the limit starts on the rotated session", async (t) => {
+  const limit = 2;
+  const f = await fixture(t, { maxMessages: 8, responses: { enabled: false }, stateful: { maxRequests: limit } });
+  f.setSessionTurnLimit(limit);
+  const headers = { "session-id": "limit-before-compaction", "thread-id": "limit-before-compaction" };
+  const send = (input: JsonObject[] | string) => f.turn({ input, prompt_cache_key: "limit-before-compaction", store: false }, { headers });
+  await send("First small step.");
+  await send("Second small step.");
+  await send(loopHistory());
+  const rotated = f.summaries.at(-1)!.sessionId;
+  assert.match(rotated, /^[0-9a-f-]{36}$/);
+  assert.equal(f.calls.at(-1)!.sessionId, rotated);
+  assert.ok([...f.sessionTurns.values()].every((calls) => calls <= limit));
 });
 
 test("identical histories in different client sessions or tenants receive distinct mappings", async (t) => {
@@ -1496,7 +1564,7 @@ test("all stages failing on irreducible opaque history do not publish a session 
 });
 
 test("response-chain rotation keeps the mapped session for continuation and response retrieval", async (t) => {
-  const f = await fixture(t, { stateful: { maxRequests: 2 } });
+  const f = await fixture(t, { stateful: { maxRequests: 3 } });
   const opts = { headers: { "session-id": "original-response-session" } };
   const a = await f.turn({ input: "first" }, opts);
   const b = await f.turn({ input: "second", previous_response_id: a.id }, opts);
@@ -1514,7 +1582,7 @@ test("response-chain rotation keeps the mapped session for continuation and resp
 });
 
 test("truncated conversation recovery uses the pending generation's ID rather than the old alias", async (t) => {
-  const f = await fixture(t, { stateful: { maxRequests: 2 } });
+  const f = await fixture(t, { stateful: { maxRequests: 3 } });
   const opts = { headers: { "session-id": "original-conversation-session" } };
   await f.turn({ conversation: "conv_client", input: "first" }, opts);
   await f.turn({ conversation: "conv_client", input: "second" }, opts);

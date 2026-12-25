@@ -134,8 +134,9 @@
       "diagnostics": false,
 
       // 与压缩独立：省略或 0 表示永不更换 session ID。
-      // 例如改为 80：前 80 次成功推理保持 ID，下一次推理前尝试轮换。
-      // 内部压缩、摘要及 alpha 搜索不计数；压缩本身不换 ID，也不重置计数。
+      // 例如改为 80：同一会话累计 80 次上游模型调用后，第 81 次调用前更换 session ID。
+      // 同一 Session-Id 下的不同 thread / prompt_cache_key 共享计数；
+      // 同供应商的压缩、摘要调用计入次数，外部摘要与 alpha 搜索不计入。
       "maxRequests": 0,
 
       // 压缩顺序固定：trigger > /responses/compact > summary > pack。

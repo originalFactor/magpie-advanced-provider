@@ -219,6 +219,21 @@ export async function createSessionTransport(options: PolicyOptions,
     const requestLimit = policy.stateful.maxRequests;
     const compressionEnabled = policy.maxMessages !== undefined;
     let upstreamSessionId: string | undefined, rotatedSessionId: string | undefined;
+    let upstreamCalls = 0;
+    let persistedRequests = 0, persistedUpstreamSessionId: string | undefined;
+    let persistUpstreamRotation: (() => Promise<void>) | undefined;
+    const rotateUpstreamSession = () => {
+      upstreamSessionId = randomUUID();
+      rotatedSessionId = upstreamSessionId;
+      upstreamCalls = 0;
+    };
+    const rotateIfExhausted = () => {
+      if (requestLimit !== undefined && upstreamCalls >= requestLimit) rotateUpstreamSession();
+    };
+    const countUpstreamCall = async () => {
+      upstreamCalls++;
+      await persistUpstreamRotation?.();
+    };
     let affinity: Affinity | undefined, affinityId: string | undefined, affinityPersistent = false;
     let resetGenerationCounters: (() => void) | undefined;
     const affinityEnabled = upstreams.get(provider)?.affinityEnabled === true;
@@ -590,7 +605,8 @@ export async function createSessionTransport(options: PolicyOptions,
         await copyBody(response, stream(response)); return;
       }
     }
-    async function summaryPost(payload: SummaryPayload, sessionId?: string, cacheKey?: string, onProgress?: Progress) {
+    async function summaryPost(payload: SummaryPayload, sessionId?: string, cacheKey?: string, onProgress?: Progress,
+      onCounted?: () => Promise<void> | void) {
       const config = policy.summary;
       const { target } = context;
       const summaryProtocol = target?.protocol ?? protocol;
@@ -617,7 +633,11 @@ export async function createSessionTransport(options: PolicyOptions,
         authenticatedHeaders.set("content-type", "application/json");
         response = await requireUpstreamSuccess(await trackedFetch(target.url, { method: "POST", headers: authenticatedHeaders,
           body: JSON.stringify(body), signal: requestSignal, redirect: "error" }, summaryTimeout, onProgress, target));
-      } else response = await requireUpstreamSuccess(await upstream("POST", upstreamURL, body, requestSignal, sessionId, summaryTimeout, onProgress));
+      } else {
+        rotateIfExhausted();
+        response = await requireUpstreamSuccess(await upstream("POST", upstreamURL, body, requestSignal, upstreamSessionId, summaryTimeout, onProgress));
+        await onCounted?.();
+      }
       const data = summaryProtocol === "responses" ? await readNativeResponse(response.body) : await readJSON(response.body);
       if (data.error) throw Object.assign(new Error(data.error.message ?? "Upstream summary failed"), { code: data.error.code ?? data.error.type ?? "summary_error" });
       if (summaryProtocol === "chat") return data;
@@ -643,10 +663,12 @@ export async function createSessionTransport(options: PolicyOptions,
       await runSerialized(sessionKey ? namespace + ":session:" + sessionKey : undefined, async () => {
         await loadAffinity(sessionKey ? "session:" + sessionKey : "request:" + randomUUID(), !!sessionKey);
         const session = sessionKey ? await store.get(namespace, "session", sessionKey) : null;
-        let { requests } = rotationState(session, requestLimit);
-        resetGenerationCounters = () => { requests = 0; };
+        ({ requests: upstreamCalls, upstreamSessionId } = rotationState(session, requestLimit));
+        resetGenerationCounters = () => { upstreamCalls = 0; };
+        persistUpstreamRotation = sessionKey ? async () => {
+          await store.put(namespace, "session", sessionKey, { upstreamSessionId, requests: upstreamCalls, rotationVersion: ROTATION_VERSION });
+        } : undefined;
         let body: JsonObject = structuredClone(original), compacted: CompactedBody | undefined;
-        upstreamSessionId = rotationState(session, requestLimit).upstreamSessionId;
         const replayKeys = compressionEnabled && (!affinityEnabled || sessionKey)
           ? historyPrefixKeys(original, original.messages, policy, sessionKey, affinityScope(context.scope)) : [];
         let matchedPrefix = 0;
@@ -663,10 +685,10 @@ export async function createSessionTransport(options: PolicyOptions,
           maxRetainedRatio: policy.maxRetainedRatio ?? null, cache: { eligible: compressionEnabled, matchedPrefix },
           incoming: describeItems(original.messages), effective: describeItems(body.messages),
           compressionRequired: compressionEnabled && !within(body.messages, protocol, policy) });
-        if (requestLimit !== undefined && requests >= requestLimit) { upstreamSessionId = randomUUID(); rotatedSessionId = upstreamSessionId; requests = 0; }
+        rotateIfExhausted();
         if (compressionEnabled && !within(body.messages, protocol, policy)) {
           compacted = await compact(original, (onProgress, options) => compactMessages(body, protocol, policy, {
-            ...options, summaryPost: (payload) => summaryPost(payload, upstreamSessionId, undefined, onProgress),
+            ...options, summaryPost: (payload) => summaryPost(payload, upstreamSessionId, undefined, onProgress, countUpstreamCall),
           }));
           body = compacted;
           diagnostic?.({ event: "compaction_completed", method: compacted[COMPACTION_KIND], noticeEnabled: policy.compactionNotice === true, output: describeItems(body.messages) });
@@ -677,12 +699,13 @@ export async function createSessionTransport(options: PolicyOptions,
         const notice = prefixes(progress, compacted && policy.compactionNotice ? compactionNotice(protocol, original, compacted[COMPACTION_KIND], body.messages.length) : null);
         const noticeOutput = await startNotice(original, notice);
         const outgoingPayload = withContextWindowPrompt(body, protocol, policy);
+        rotateIfExhausted();
         const response = await upstream("POST", upstreamURL, outgoingPayload);
         if (!response.ok) return rejectInference(response, noticeOutput);
         let committed = false;
         const commit = async () => {
           if (committed) return;
-          if (sessionKey) await store.put(namespace, "session", sessionKey, { upstreamSessionId, requests: requests + 1, rotationVersion: ROTATION_VERSION });
+          if (sessionKey) await store.put(namespace, "session", sessionKey, { upstreamSessionId, requests: upstreamCalls + 1, rotationVersion: ROTATION_VERSION });
           diagnostic?.({ event: "inference_completed" });
           committed = true;
         };
@@ -820,8 +843,8 @@ export async function createSessionTransport(options: PolicyOptions,
       await loadAffinity(conversationId ? "conversation:" + conversationId : priorAffinity
         ?? (sessionKey ? "session:" + sessionKey : "request:" + randomUUID()), !!(conversationId || priorAffinity || sessionKey));
       const incoming = nonEmptyMessages(inputItems(original.input));
-      let base: JsonObject[] = [], requests = 0, alias: Conversation, historyComplete = true, localPrevious = false;
-      resetGenerationCounters = () => { requests = 0; };
+      let base: JsonObject[] = [], alias: Conversation, historyComplete = true, localPrevious = false;
+      resetGenerationCounters = () => { upstreamCalls = 0; };
       if (conversationId) {
         alias = await store.get<Conversation>(namespace, "conversation", conversationId) ?? { upstreamId: conversationId, requests: 0 };
         upstreamSessionId = rotationState(alias, requestLimit).upstreamSessionId;
@@ -844,7 +867,7 @@ export async function createSessionTransport(options: PolicyOptions,
         }
         if (compressionEnabled) base = await listConversation(alias.upstreamId);
         else historyComplete = false;
-        requests = rotationState(alias, requestLimit).requests;
+        upstreamCalls = rotationState(alias, requestLimit).requests;
       } else if (previous) {
         let record = await store.get(namespace, "response", previous);
         if (!record && compressionEnabled) throw new HTTPError(409, "unknown_response_chain", "Response chain is not tracked by this provider; start it through this provider or restore its state directory");
@@ -872,21 +895,31 @@ export async function createSessionTransport(options: PolicyOptions,
                 upstreamSessionId: rotationState(record, requestLimit).upstreamSessionId, rotationVersion: ROTATION_VERSION });
           }
         }
-        base = record.history; requests = rotationState(record, requestLimit).requests;
+        base = record.history; upstreamCalls = rotationState(record, requestLimit).requests;
         localPrevious = !!record.localReply;
       } else if (sessionKey) {
         const session = await store.get(namespace, "session", sessionKey);
-        ({ upstreamSessionId, requests } = rotationState(session, requestLimit));
+        ({ upstreamSessionId, requests: upstreamCalls } = rotationState(session, requestLimit));
       }
       // A stable client session owns one counter even when it branches from an
       // older response. Snapshots still retain their original retrieval route.
       if (previous && sessionKey) {
         const session = await store.get(namespace, "session", sessionKey);
-        if (session) ({ upstreamSessionId, requests } = rotationState(session, requestLimit));
+        if (session) ({ upstreamSessionId, requests: upstreamCalls } = rotationState(session, requestLimit));
       }
-
-      const oldRequests = requests;
-      const previousUpstreamSessionId = upstreamSessionId;
+      persistedRequests = upstreamCalls;
+      persistedUpstreamSessionId = upstreamSessionId;
+      persistUpstreamRotation = conversationId
+        ? async () => {
+          await store.put(namespace, "conversation", conversationId, { ...alias, requests: upstreamCalls, upstreamSessionId, rotationVersion: ROTATION_VERSION });
+          persistedRequests = upstreamCalls;
+          persistedUpstreamSessionId = upstreamSessionId;
+        }
+        : sessionKey ? async () => {
+          await store.put(namespace, "session", sessionKey, { upstreamSessionId, requests: upstreamCalls, rotationVersion: ROTATION_VERSION });
+          persistedRequests = upstreamCalls;
+          persistedUpstreamSessionId = upstreamSessionId;
+        } : undefined;
       let targetConversationId = conversationId ? alias!.upstreamId : undefined;
       let body = structuredClone(original);
       body.input = incoming;
@@ -916,22 +949,26 @@ export async function createSessionTransport(options: PolicyOptions,
         maxRetainedRatio: policy.maxRetainedRatio ?? null, cache: { eligible: !!replayKeys, matchedPrefix },
         incoming: describeItems(incoming), effective: describeItems(full.input),
         compressionRequired: compressionEnabled && !within(full.input, "responses", policy) });
-      if (requestLimit !== undefined && requests >= requestLimit) { upstreamSessionId = randomUUID(); rotatedSessionId = upstreamSessionId; requests = 0; }
+      rotateIfExhausted();
       let compacted = null;
       if (compressionEnabled && !within(full.input, "responses", policy)) {
         compacted = await compact(original, (onProgress, options) => compactSession(full, policy, {
           ...options, protectedItems: conversationId ? incoming.length : 0,
           nativePost: async (payload) => {
+            rotateIfExhausted();
             const response = await requireUpstreamSuccess(await upstream("POST", upstreamURL, payload, requestSignal,
               upstreamSessionId, policy.responses?.timeoutMs ?? 25000, onProgress));
+            await countUpstreamCall();
             return readNativeResponse(response.body);
           },
           compactPost: async (payload) => {
+            rotateIfExhausted();
             const response = await requireUpstreamSuccess(await upstream("POST", new URL(upstreamURL.toString() + "/compact"), payload,
               requestSignal, upstreamSessionId, policy.responses?.timeoutMs ?? 25000, onProgress));
+            await countUpstreamCall();
             return readJSON(response.body);
           },
-          summaryPost: (payload) => summaryPost(payload, upstreamSessionId, full.prompt_cache_key, onProgress),
+          summaryPost: (payload) => summaryPost(payload, upstreamSessionId, full.prompt_cache_key, onProgress, countUpstreamCall),
           // A foreign summarizer cannot interpret provider-bound encrypted state.
           // Only that stage may need the client's original plaintext history.
           ...(matchedPrefix && context.target ? { fallbackBody: { ...full, input: incoming } } : {}),
@@ -961,9 +998,10 @@ export async function createSessionTransport(options: PolicyOptions,
       const notice = prefixes(progress, compacted && policy.compactionNotice ? compactionNotice("responses", original, compacted[COMPACTION_KIND], compacted.input.length) : null);
       const noticeOutput = await startNotice(original, notice);
 
-      const pending = { history: full.input, historyComplete, requests: requests + 1, previousRequests: oldRequests, affinityId,
-        failedRequests: affinityEnabled && upstreamSessionId !== previousUpstreamSessionId ? 0 : oldRequests,
-        sessionKey, previousUpstreamSessionId,
+      rotateIfExhausted();
+      const pending = { history: full.input, historyComplete, requests: upstreamCalls + 1, previousRequests: persistedRequests, affinityId,
+        failedRequests: upstreamCalls,
+        sessionKey, previousUpstreamSessionId: persistedUpstreamSessionId,
         original: { previous_response_id: previous, conversation: conversationId }, upstreamId: targetConversationId, upstreamSessionId, rotationVersion: ROTATION_VERSION };
       if (conversationId) {
         // Keep the old alias until inference succeeds. In pack/summary mode,
@@ -976,8 +1014,8 @@ export async function createSessionTransport(options: PolicyOptions,
       const response = await upstream("POST", upstreamURL, outgoingPayload);
       if (response.ok) {
         pending.upstreamSessionId = upstreamSessionId;
-        pending.requests = requests + 1;
-        pending.failedRequests = affinityEnabled && upstreamSessionId !== previousUpstreamSessionId ? 0 : oldRequests;
+        pending.requests = upstreamCalls + 1;
+        pending.failedRequests = upstreamCalls;
         if (conversationId) await store.put(namespace, "conversation", conversationId, alias!);
       }
       if (!response.ok) {
@@ -986,7 +1024,8 @@ export async function createSessionTransport(options: PolicyOptions,
         // Keep the pending journal unless the upstream explicitly rejected
         // the request, so retrying cannot silently execute it twice.
         if (conversationId && response.status < 500 && response.status !== 408)
-          await store.put(namespace, "conversation", conversationId, { upstreamId: alias!.upstreamId, requests: rotationState(alias!, requestLimit).requests, upstreamSessionId: rotationState(alias!, requestLimit).upstreamSessionId, rotationVersion: ROTATION_VERSION });
+          await store.put(namespace, "conversation", conversationId, { upstreamId: alias!.upstreamId,
+            requests: pending.previousRequests, upstreamSessionId: pending.previousUpstreamSessionId, rotationVersion: ROTATION_VERSION });
         return rejectInference(response, noticeOutput);
       }
       let committed = false;
@@ -1011,7 +1050,7 @@ export async function createSessionTransport(options: PolicyOptions,
         if (original.store !== false || conversationId) {
           await persistAffinity();
           await store.put(namespace, "response", reply.id, {
-            history: [...full.input, ...reply.output], historyComplete, affinityId, requests: ["completed", "incomplete"].includes(reply.status) ? requests + 1 : pending.failedRequests, status: reply.status,
+            history: [...full.input, ...reply.output], historyComplete, affinityId, requests: ["completed", "incomplete"].includes(reply.status) ? upstreamCalls + 1 : pending.failedRequests, status: reply.status,
             original: { previous_response_id: previous, conversation: conversationId },
             upstreamSessionId, rotationVersion: ROTATION_VERSION,
           });
@@ -1019,7 +1058,7 @@ export async function createSessionTransport(options: PolicyOptions,
             const localReply = notice.reply(reply);
             await store.put(namespace, "response", notice.id, {
               history: [...full.input, ...nonEmptyMessages(localReply.output)], historyComplete, affinityId,
-              requests: ["completed", "incomplete"].includes(reply.status) ? requests + 1 : pending.failedRequests, status: reply.status,
+              requests: ["completed", "incomplete"].includes(reply.status) ? upstreamCalls + 1 : pending.failedRequests, status: reply.status,
               original: { previous_response_id: previous, conversation: conversationId }, localReply,
               upstreamResponseId: reply.id, upstreamSessionId, rotationVersion: ROTATION_VERSION,
             });
@@ -1027,11 +1066,12 @@ export async function createSessionTransport(options: PolicyOptions,
         }
         if (conversationId) {
           const succeeded = ["completed", "incomplete"].includes(reply.status);
-          await store.put(namespace, "conversation", conversationId, { upstreamId: succeeded ? targetConversationId : alias.upstreamId, requests: succeeded ? requests + 1 : rotationState(alias, requestLimit).requests,
-            upstreamSessionId: succeeded ? upstreamSessionId : rotationState(alias, requestLimit).upstreamSessionId, rotationVersion: ROTATION_VERSION });
+          await store.put(namespace, "conversation", conversationId, { upstreamId: succeeded ? targetConversationId : alias.upstreamId,
+            requests: succeeded ? upstreamCalls + 1 : pending.previousRequests,
+            upstreamSessionId: succeeded ? upstreamSessionId : pending.previousUpstreamSessionId, rotationVersion: ROTATION_VERSION });
         }
         if (!conversationId && sessionKey && ["completed", "incomplete"].includes(reply.status)) {
-          await store.put(namespace, "session", sessionKey, { upstreamSessionId, requests: requests + 1, rotationVersion: ROTATION_VERSION });
+          await store.put(namespace, "session", sessionKey, { upstreamSessionId, requests: upstreamCalls + 1, rotationVersion: ROTATION_VERSION });
         }
         diagnostic?.({ event: "inference_completed", status: reply.status, output: describeItems(reply.output) });
         committed = true;

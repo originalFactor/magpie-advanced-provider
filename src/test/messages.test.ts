@@ -384,7 +384,7 @@ for (const protocol of ["chat", "anthropic"] as const) {
   });
 
 
-  test(`${protocol}: compression and prefix replay never reset the request rotation counter`, async (t) => {
+  test(`${protocol}: compression and prefix replay count same-provider summaries without resetting the rotation counter`, async (t) => {
     const f = await fixture(t, protocol, { maxRequests: 2 });
     const messages = history();
     for (let i = 0; i < 4; i++) {
@@ -392,8 +392,11 @@ for (const protocol of ["chat", "anthropic"] as const) {
       await f.restart();
     }
     const ids = f.calls.map((row) => row.headers["session-id"]);
-    assert.equal(ids[0], "client-session"); assert.equal(ids[1], ids[0]);
-    assert.notEqual(ids[2], ids[0]); assert.equal(ids[3], ids[2]);
+    assert.equal(f.summaries[0].headers["session-id"], "client-session");
+    assert.equal(ids[0], "client-session");
+    assert.notEqual(ids[1], ids[0]);
+    assert.equal(ids[2], ids[1]);
+    assert.notEqual(ids[3], ids[1]);
     assert.equal(f.summaries.length, 1); assert.equal(f.forbidden.length, 0);
   });
 

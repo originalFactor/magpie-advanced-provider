@@ -170,6 +170,14 @@ npm run service -- --stop           # 停止当前用户服务
 - 绑定只保存密钥摘要，不保存密钥原文；地址或密钥池变更后旧绑定失效。
 - 不固定 URL，也不阻止失败回退。
 
+## 会话轮换
+
+`maxRequests` 大于 0 时按上游模型调用次数轮换上游 session ID。
+
+- 同一 `session-id` 下的不同 thread 与 `prompt_cache_key` 共用一份计数，并按模型隔离。
+- 同供应商的推理（成功终态）、Responses 原生压缩、`/responses/compact` 与摘要调用计入次数；外部摘要与 `alpha/search` 不计入。
+- 计数达到 `maxRequests` 后，下一次上游模型调用前生成新的 session ID 并重新计数；客户端会话标识保持不变。
+
 ## 接管路由
 
 `global.takeoverRouting.enabled` 为 `true` 时，只向 Magpie 注册固定 ID 为 `advanced-provider` 的一个供应商和一个合成账号。配置只允许位于 `global`，不会被模板或供应商继承；关闭后恢复每个供应商独立注册。`providers` 中不能使用 `advanced-provider` 作为 ID。

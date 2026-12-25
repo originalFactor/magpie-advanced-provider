@@ -10,11 +10,13 @@ export function clientSessionKey(headers: Headers, body: JsonObject) {
     ?? string(body.session_id) ?? string(body.metadata?.session_id);
   const thread = THREAD_HEADERS.map((name) => string(headers.get(name))).find(Boolean) ?? string(body.conversation_id);
   const cache = string(body.prompt_cache_key);
-  if (!session && !thread && !cache) return null;
   const identity = session ?? thread ?? cache;
-  // These are routing identifiers, never authentication. The caller scopes
-  // the record to the actual provider credentials, endpoint and project.
-  return hash(JSON.stringify([body.model, identity, thread ?? identity, cache ?? identity]));
+  if (!identity) return null;
+  // The upstream counts calls per session identity; threads and cache keys
+  // inside one session share that budget. These are routing identifiers,
+  // never authentication. The caller scopes the record to the actual provider
+  // credentials, endpoint and project.
+  return hash(JSON.stringify([body.model, identity]));
 }
 
 export function mappedRequest(headers: HeadersInit | undefined, payload?: JsonObject | null, sessionId?: string | null) {
