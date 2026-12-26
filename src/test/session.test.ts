@@ -216,6 +216,23 @@ test("notice cleanup preserves ordinary assistant text and later blocks", async 
   assert.deepEqual(f.calls[0].body.input, [plain, { role: "assistant", content: blocks }]);
 });
 
+test("Responses history endpoints remove local notices before forwarding even with both limits disabled", async (t) => {
+  const sent: JsonObject[] = [];
+  const f = await fixture(t, { enableAlphaSearch: true, maxMessages: 0 }, async (_, init) => {
+    sent.push(JSON.parse(String(init?.body)));
+    return Response.json({});
+  });
+  const input = [
+    { role: "user", content: "Start" },
+    { role: "assistant", content: " \n会话 ID 已轮换。\r\n\r\n上下文已摘要到 2 条消息。\n\nResult" },
+    { role: "assistant", content: [{ type: "output_text", text: "上下文已打包到 1 条消息。" }] },
+  ];
+  for (const path of ["/responses/input_tokens", "/responses/compact/", "/alpha/search"]) {
+    await f.turn({ input }, { path });
+    assert.deepEqual(sent.at(-1).input, [input[0], { role: "assistant", content: "Result" }]);
+  }
+});
+
 test("empty consecutive messages are removed before message counting and forwarding", async (t) => {
   const f = await fixture(t, { maxMessages: 3 });
   const response = await f.request({ input: [
@@ -1342,6 +1359,24 @@ test("diagnostic settings do not invalidate history cache keys", () => {
     historyPrefixKeys({ model: "test" }, input, { maxMessages: 8, diagnostics: true }));
 });
 
+test("Responses summary prefixes treat omitted and null reasoning content as equivalent", () => {
+  function keys(item: JsonObject) {
+    const body = { model: "test", input: [item, { role: "assistant", content: "Mock reply" }] };
+    const original = structuredClone(body);
+    const prefixes = historyPrefixKeys(body, body.input, { maxMessages: 8 });
+    assert.deepEqual(body, original);
+    return prefixes;
+  }
+
+  const reasoning = { type: "reasoning", summary: [], encrypted_content: "mock-a" };
+  const omitted = keys(reasoning);
+  const message = { type: "message", role: "assistant" };
+  assert.notDeepEqual(keys(message), keys({ ...message, content: null }));
+  assert.notDeepEqual(omitted, keys({ ...reasoning, encrypted_content: "mock-b" }));
+  assert.notDeepEqual(omitted, keys({ ...reasoning, content: [{ type: "reasoning_text", text: "Mock reasoning" }] }));
+  assert.deepEqual(omitted, keys({ ...reasoning, content: null }));
+});
+
 test("compaction notice continues tool calls through repeated native compaction", async (t) => {
   const f = await fixture(t, { maxMessages: 16, compactionNotice: true });
   let input: JsonObject[] = [{ role: "user", content: "Finish the coding task." }];
@@ -1498,6 +1533,33 @@ test("Responses still rotates with compaction off and an exceeded message limit"
   assert.equal(f.compactions.length + f.compactEndpoints.length + f.summaries.length, 0);
 });
 
+test("forced dialogue summary resumes the active tool turn on inference and prefix replay", async (t) => {
+  const f = await fixture(t, { compactionMode: "model", messageLimitFormat: "dialogue",
+    maxMessages: 9, maxRetainedRatio: 0.5, postCompactionInput: true });
+  const history = [
+    ...loopHistory(3), { type: "reasoning", encrypted_content: "prior-state" }, { role: "assistant", content: "Done." },
+  ];
+  const active = [
+    { role: "user", content: "Fix the failing test and run it again." },
+    { role: "assistant", phase: "commentary", content: "Checking the failure." },
+    { type: "custom_tool_call", call_id: "inspect", name: "inspect", input: "test" },
+    { type: "custom_tool_call_output", call_id: "inspect", output: "Assertion failed." },
+  ];
+  f.setSummaryText(JSON.stringify({ user: "Previous task.", assistant: "Completed." }));
+  const input: JsonObject[] = [...history, ...active];
+  const first = await f.turn({ input, store: false, metadata: { tool: true } });
+  assert.equal(first.output[0].type, "function_call");
+  assert.deepEqual(f.summaries[0].body.input.slice(1), history);
+  assert.deepEqual(f.calls[0].body.input.slice(2), [...active, { role: "user", content: "继续" }]);
+
+  await f.restart();
+  const followUp = [first.output[0], { type: "function_call_output", call_id: first.output[0].call_id, output: "Passed." }];
+  const reply = await f.turn({ input: [...input, ...followUp], store: false });
+  assert.equal(f.summaries.length, 1);
+  assert.deepEqual(f.calls[1].body.input.slice(2), [...active, ...followUp]);
+  assert.match(reply.output[0].content[0].text, /^reply resp_/);
+});
+
 test("SID rotation alone reuses the compressed dialogue until effective history exceeds the message limit", async (t) => {
   const f = await fixture(t, {
     compactionMode: "model", messageLimitFormat: "dialogue", sessionRotationFormat: "off",
@@ -1524,7 +1586,8 @@ test("SID rotation alone reuses the compressed dialogue until effective history 
 });
 
 test("rotation without a message cap skips single instructions and compacts a subsequent Responses chain", async (t) => {
-  const f = await fixture(t, { compactionMode: "model", maxMessages: 0, stateful: { maxRequests: 1 }, sessionRotationNotice: true });
+  const f = await fixture(t, { compactionMode: "off", maxMessages: 0, stateful: { maxRequests: 1 },
+    sessionRotationFormat: "newSession", sessionRotationNotice: true });
   const opts = { headers: { "session-id": "rotate-only" } };
   await f.turn({ input: "First" }, opts);
   const second = await f.turn({ input: "Keep this instruction" }, opts);
@@ -1536,6 +1599,76 @@ test("rotation without a message cap skips single instructions and compacts a su
   assert.doesNotMatch(JSON.stringify([f.calls, f.summaries]), /会话 ID 已轮换/);
   assert.equal(f.calls[2].body.previous_response_id, undefined);
   assert.equal(f.calls[2].body.input.at(-1).content, "Continue");
+});
+
+test("new session replaces the upstream conversation and keeps recent messages, tools and the original client ID", async (t) => {
+  const f = await fixture(t, {
+    maxMessages: 20, compactionMode: "pack", stateful: { maxRequests: 2 }, sessionRotationFormat: "newSession",
+    compactionTargetRatio: 0.8, compactionNotice: true, sessionRotationNotice: true,
+    postCompactionInput: true, postCompactionEvents: ["compaction", "sessionRotation"], contextWindowPrompt: "Window {n}",
+  });
+  const conversation = "conv_client";
+  const history = Array.from({ length: 9 }, (_, i) => ({ role: i % 2 ? "assistant" : "user", content: "turn " + i }));
+  await f.turn({ conversation, input: history });
+  const task = "Check the result and finish the work.";
+  const second = await f.turn({ conversation, input: task, metadata: { tool: true } });
+  const tool = { type: "function_call_output", call_id: second.output[0].call_id, output: "Passed." };
+  const handoff = "Original objective\nCompleted checks\nNext steps";
+  f.setSummaryText(handoff);
+  const reply = await f.turn({ conversation, input: [tool] });
+  assert.equal(reply.conversation.id, conversation);
+  assert.match(reply.output[0].content[0].text, /会话 ID 已轮换。\n\n上下文已摘要到/);
+  assert.equal(f.summaries.length, 1);
+  const inference = f.calls[2];
+  assert.notEqual(inference.body.conversation, conversation);
+  assert.notEqual(inference.sessionId, f.summaries[0].sessionId);
+  assert.equal(inference.history[0].content, handoff);
+  assert.ok(inference.history.some(item => item.content === "turn 8"));
+  assert.equal(inference.history.at(-4).content, task);
+  assert.equal(inference.history.at(-3).call_id, tool.call_id);
+  assert.deepEqual(inference.body.input, [tool, { role: "user", content: "继续" }]);
+  assert.equal(inference.body.instructions, "Window 20");
+  assert.doesNotMatch(JSON.stringify(f.summaries[0].body), /Window 20|Check the result|Passed\./);
+  await f.restart();
+  await f.turn({ conversation, input: "Next" });
+  assert.equal(f.calls[3].body.conversation, inference.body.conversation);
+  assert.equal(f.calls[3].sessionId, inference.sessionId);
+  assert.doesNotMatch(JSON.stringify([f.calls, f.summaries]), /会话 ID 已轮换。|上下文已摘要到/);
+});
+
+test("a rejected handoff retries on a fresh session using the saved summary", async (t) => {
+  const f = await fixture(t, { compactionMode: "off", sessionRotationFormat: "newSession", stateful: { maxRequests: 2 } });
+  const opts = { headers: { "session-id": "retry-handoff" } };
+  await f.turn({ input: "First" }, opts);
+  await f.turn({ input: "Second" }, opts);
+  const input = Array.from({ length: 7 }, (_, i) => ({ role: i % 2 ? "assistant" : "user", content: "message " + i }));
+  const rejected = await f.request({ input, metadata: { reject: true } }, opts);
+  assert.equal(rejected.status, 400);
+  await rejected.text();
+  await f.restart();
+  await f.turn({ input }, opts);
+  assert.equal(f.summaries.length, 1);
+  assert.deepEqual(f.calls[3].body.input, f.calls[2].body.input);
+  assert.notEqual(f.calls[3].sessionId, f.summaries[0].sessionId);
+  assert.notEqual(f.calls[3].sessionId, "retry-handoff");
+});
+
+test("simultaneous limits use the external handoff model once and keep encrypted history on the original provider", async (t) => {
+  const f = await fixture(t, { maxMessages: 5, stateful: { maxRequests: 2 }, compactionMode: "responses",
+    sessionRotationFormat: "newSession", summary: { provider: "summary-fixture" } });
+  const opts = { headers: { "session-id": "handoff" } };
+  const input = Array.from({ length: 13 }, (_, i) => ({ role: i % 2 ? "assistant" : "user", content: "turn " + i }));
+  await f.turn({ input: input.slice(0, 7), store: false }, opts);
+  assert.equal(f.compactions.length, 1);
+  assert.ok(f.calls[0].body.input.some(item => item.type === "compaction"));
+  await f.turn({ input, store: false }, opts);
+  assert.notEqual(f.calls[1].sessionId, f.calls[0].sessionId);
+  assert.equal(f.compactions.length, 1);
+  assert.equal(f.summaries.length, 1);
+  assert.equal(f.summaries[0].body.model, "small");
+  assert.match(f.summaries[0].body.messages[0].content, /new session/);
+  assert.doesNotMatch(JSON.stringify(f.summaries), /sealed-prefix|turn 12/);
+  assert.deepEqual(f.calls[1].body.input, [{ role: "user", content: "Historical task summary." }, input.at(-1)]);
 });
 
 for (const format of ["line", "dialogue"] as const) {

@@ -1,4 +1,5 @@
-import { plan, applyText, applyPack, within, history, textOnly, hasPendingTools, rotationCompactionFormat } from "./core.ts";
+import { plan, applyText, applyPack, within, history, textOnly, hasPendingTools, rotationCompactionFormat,
+  isInstruction, packedText, responseSummaryRanges, userTurn } from "./core.ts";
 import { DEFAULT_POST_COMPACTION_INPUT, summaryPrompt } from "./compaction-prompts.ts";
 import { restorations } from "./native.ts";
 import { summaryContent } from "./summary-input.ts";
@@ -63,15 +64,32 @@ function failure(code: string, message: string) {
   return Object.assign(new Error(message), { code });
 }
 
-function compressedMessages(summary: string, format: CompactionFormat) {
-  if (format === "line") return [{ role: "user", content: summary.trim().replace(/[\r\n]+\s*/g, " ") }];
+function compressedMessages(summary: string, format: CompactionFormat, protocol: Protocol, task?: JsonObject) {
+  if (format !== "dialogue") {
+    const context = format === "line" ? summary.trim().replace(/[\r\n]+\s*/g, " ") : summary.trim();
+    if (!task) return [{ role: "user", content: context }];
+    const type = protocol === "responses" ? "input_text" : "text";
+    const parts = Array.isArray(task.content) ? task.content : [{ type, text: task.content }];
+    const prefix = "Use this quoted history as background. ";
+    const suffix = " Resume the following user request. ";
+    const background = { type, text: prefix + JSON.stringify(context) + suffix };
+    // Repeated compaction replaces the background block while keeping the request and its media.
+    const first = parts[0]?.text;
+    const replace = parts.length > 1 && parts[0].type === type && typeof first === "string"
+      && first.startsWith(prefix) && first.endsWith(suffix);
+    return [{ ...task, content: [background, ...parts.slice(replace ? 1 : 0)] }];
+  }
   let dialogue: JsonObject;
   try { dialogue = JSON.parse(summary); }
   catch { throw failure("invalid_summary", "Expected a compressed dialogue in JSON"); }
   if (typeof dialogue?.user !== "string" || !dialogue.user.trim() || typeof dialogue.assistant !== "string" || !dialogue.assistant.trim()) {
     throw failure("invalid_summary", "Compressed dialogue requires user and assistant text");
   }
-  return [{ role: "user", content: dialogue.user }, { role: "assistant", content: dialogue.assistant }];
+  // When the tool turn itself was summarized, only the original request speaks for the user.
+  const content = task
+    ? "Historical summary of user requests (quoted). " + JSON.stringify(dialogue.user) + "\n" + dialogue.assistant
+    : dialogue.assistant;
+  return [task ?? { role: "user", content: dialogue.user }, { role: "assistant", content }];
 }
 
 function checkUpstreamError(data: JsonObject) {
@@ -87,8 +105,8 @@ export function hasCurrentUserInput(items: JsonObject[]) {
     part?.type !== "tool_result" && (part?.type !== "text" || typeof part.text !== "string" || part.text.trim())));
 }
 
-export function postCompactionItem(config: Policy["postCompactionInput"], items: JsonObject[], protocol: Protocol) {
-  if (!config || hasPendingTools(items, protocol)) return;
+export function postCompactionItem(config: Policy["postCompactionInput"]) {
+  if (!config) return;
   return { role: "user", content: config === true ? DEFAULT_POST_COMPACTION_INPUT : config };
 }
 
@@ -108,23 +126,37 @@ export async function compactHistory(body: JsonObject, protocol: Protocol, polic
   { protectedItems = 0, nativePost, compactPost, summaryPost, fallbackBody, signal, onFailure, willRotate,
     summarySameProvider = policy.summary?.useCurrentModel || policy.summary?.provider === undefined }: CompactionCallbacks = {}): Promise<CompactedBody | null> {
   const key = protocol === "responses" ? "input" : "messages";
-  const mode = policy.compactionMode;
   const rotationFormat = rotationCompactionFormat(policy);
-  const rotationOnly = within(body[key], protocol, policy);
-  if (mode === "off" || (rotationOnly && (!rotationFormat || !willRotate?.(0)))) return null;
-  const limit = policy.maxMessages;
+  const limit = policy.compactionMode === "off" ? undefined : policy.maxMessages;
+  const rotationOnly = limit === undefined || body[key].length <= limit;
+  const rotationDue = rotationFormat !== undefined && willRotate?.(0) === true;
+  if (rotationOnly && !rotationDue) return null;
+  const mode = policy.compactionMode;
   const planningPolicy = rotationOnly ? { ...policy, maxMessages: body[key].length } : policy;
-  const threshold = limit === undefined || policy.maxRetainedRatio === undefined ? undefined : Math.max(1, Math.floor(limit * policy.maxRetainedRatio));
-  const currentUser = hasCurrentUserInput(body[key]);
-  const candidate = currentUser ? undefined : postCompactionItem(policy.postCompactionInput, body[key], protocol);
+  const window = planningPolicy.maxMessages!;
+  const threshold = policy.maxRetainedRatio;
+  const keepTail = hasCurrentUserInput(body[key]) || hasPendingTools(body[key], protocol);
+  const candidate = keepTail ? undefined : postCompactionItem(policy.postCompactionInput);
   let postInput: JsonObject | undefined;
   let format: CompactionFormat | undefined;
-  // At capacity appendUserInput merges or skips the text, so it consumes no slot.
-  const exceedsThreshold = (length: number) => threshold !== undefined && length + (postInput && length < limit! ? 1 : 0) > threshold;
+  const outputFormat = (rotates?: boolean) => rotates && rotationFormat ? rotationFormat
+    : policy.messageLimitFormat ?? (mode === "model" ? "line" : undefined);
+  const configureOutput = (calls: number) => {
+    const rotates = rotationDue || willRotate?.(calls);
+    format = outputFormat(rotates);
+    const events = policy.postCompactionEvents;
+    const triggered = !events || events.includes("compaction") || (events.includes("sessionRotation") && rotates);
+    postInput = triggered ? candidate : undefined;
+  };
+  const exceedsThreshold = (length: number) => {
+    // At capacity appendUserInput merges or skips the text, so it consumes no slot.
+    const retained = postInput && (limit === undefined || length < limit) ? length + 1 : length;
+    return threshold !== undefined && retained > 1 && retained / window > threshold;
+  };
   const finish = (result: JsonObject, kind: CompactionKind, forced: boolean): CompactedBody => {
     const items = result[key];
     const output: CompactedBody = { ...result, [COMPACTION_KIND]: kind };
-    if (forced && !currentUser) output[COMPACTED_CURRENT_INPUT] = true;
+    if (forced && !keepTail) output[COMPACTED_CURRENT_INPUT] = true;
     if (postInput) {
       output[key] = appendUserInput(items, postInput, protocol, limit);
       if (output[key] !== items) output[REUSABLE_INPUT] = items;
@@ -132,17 +164,18 @@ export async function compactHistory(body: JsonObject, protocol: Protocol, polic
     return output;
   };
   type Strategy = "native" | "summary" | "text" | "pack";
-  const selectPlan = (source: JsonObject, strategy: Strategy, reserve = 0, fullHistory = false) => {
+  const selectPlan = (source: JsonObject, strategy: Strategy, reserve = 0, fullHistory = false, minTail = protectedItems) => {
     const native = strategy === "native";
-    const select = (extra: number, output?: CompactionFormat) => plan(source, protocol, planningPolicy, native, reserve + extra, rotationOnly, protectedItems,
+    const select = (extra: number, output?: CompactionFormat) => plan(source, protocol, planningPolicy, native, reserve + extra, rotationOnly, minTail,
       !native, fullHistory || (native && output === "line"), native ? "text" : strategy, output);
     // Prefer a separate user message, even when the original history fills the window.
-    return (postInput && select(1, format)) ?? select(0, format) ?? (!native && strategy !== "pack" && format === "line" ? select(0) : null);
+    return (postInput && select(1, format)) ?? select(0, format)
+      ?? (!rotationOnly && !native && strategy !== "pack" && format && format !== "dialogue" ? select(0) : null);
   };
   const fullPlan = (source: JsonObject, strategy: Strategy, reserve = 0): CompactionPlan => {
-    if (currentUser) {
+    if (keepTail) {
       const safe = selectPlan(source, strategy, reserve, true);
-      if (!safe) throw failure("no_safe_cut", "No safe prefix fits while keeping the current user instruction");
+      if (!safe) throw failure("no_safe_cut", "No safe prefix fits while keeping the current input and pending tool calls");
       return safe;
     }
     const h = history(source, protocol);
@@ -151,7 +184,6 @@ export async function compactHistory(body: JsonObject, protocol: Protocol, polic
   };
   const pack = (): CompactedBody | null => {
     const p = selectPlan(body, "pack");
-    if (!p && rotationOnly) return null;
     let result = p && applyPack(body, protocol, p);
     const forced = result ? exceedsThreshold(result[key].length) : threshold !== undefined;
     if (forced) result = applyPack(body, protocol, fullPlan(body, "pack"));
@@ -159,45 +191,111 @@ export async function compactHistory(body: JsonObject, protocol: Protocol, polic
     if (!result || !within(result[key], protocol, policy)) throw failure("pack_over_limit", "Packed input still exceeds configured limits");
     return finish(result, forced ? "forced_pack" : "pack", forced);
   };
-  const summarize = async (): Promise<CompactedBody | null> => {
-    const source = summarySameProvider ? body : fallbackBody ?? body;
-    const strategy = summarySameProvider ? "summary" : "text";
-    let p: CompactionPlan | null = selectPlan(source, strategy);
-    if (!p && rotationOnly) return null;
-    const size = format === "dialogue" ? 2 : format || p?.partialTurn ? 1 : 0;
-    const forced = p ? exceedsThreshold(p.start + p.tail.length + size) : threshold !== undefined;
-    if (forced) {
-      // Validate the entire forced prefix before sending it to a foreign provider.
-      p = fullPlan(source, "summary");
-      if (!summarySameProvider && !p.prefix.every((item) => textOnly(item, protocol, true))) throw failure("opaque_summary_input", "Encrypted or opaque history cannot be sent to another summary provider");
-    }
-    if (!p) throw failure("no_safe_cut", "No safe prefix is available for summary; opaque history and the current input cannot be discarded");
-    const text = JSON.stringify(p.prefix);
-    const maxInputChars = policy.summary?.maxInputChars ?? 200000, maxTokens = policy.summary?.maxTokens ?? 2048;
-    if (maxInputChars !== 0 && text.length > maxInputChars) throw failure("summary_input_too_large", "Historical prefix exceeds summary.maxInputChars");
+  const source = summarySameProvider ? body : fallbackBody ?? body;
+  const items: JsonObject[] = source[key];
+  const lastUser = keepTail ? -1 : items.findLastIndex(item => userTurn(item, protocol));
+  const maxInputChars = policy.summary?.maxInputChars ?? 200000;
+  const summarizePart = async (prefix: JsonObject[]) => {
+    signal?.throwIfAborted();
+    const length = JSON.stringify(prefix).length;
+    const maxTokens = policy.summary?.maxTokens ?? 2048;
+    if (maxInputChars !== 0 && length > maxInputChars) throw failure("summary_input_too_large", "Historical prefix exceeds summary.maxInputChars");
     if (!summaryPost) throw failure("summary_unavailable", "Summary transport is unavailable");
-    const native = summarySameProvider && !p.prefix.every((item) => textOnly(item, protocol, true));
+    const native = !prefix.every((item) => textOnly(item, protocol, true));
+    if (native && !summarySameProvider) throw failure("opaque_summary_input", "Encrypted or opaque history cannot be sent to another summary provider");
     const prompt = summaryPrompt(format, policy.summary?.prompt);
     const model = policy.summary?.useCurrentModel ? body.model : policy.summary?.model ?? body.model;
+    const messages: JsonObject[] = [{ role: "system", content: prompt },
+      ...(native ? prefix : [{ role: "user", content: summaryContent(prefix) }])];
+    // Anthropic treats a trailing assistant message as a response prefill.
+    if (native && protocol === "anthropic" && messages.at(-1)?.role === "assistant") {
+      messages.push({ role: "user", content: "<end_of_history/>" });
+    }
     const data = await summaryPost({
       model, stream: false, ...(maxTokens === 0 ? {} : { max_tokens: maxTokens }),
       ...(native ? { native: true, tools: source.tools } : {}),
-      messages: [{ role: "system", content: prompt }, ...(native ? [...p.prefix, { role: "user", content: prompt }]
-        : [{ role: "user", content: summaryContent(p.prefix) }])],
+      messages,
     });
     checkUpstreamError(data);
     const choice = data?.choices?.[0], summary = choice?.message?.content;
-    if (choice?.finish_reason !== "stop" || typeof summary !== "string" || !summary.trim() || summary.length >= text.length) {
+    if (choice?.finish_reason !== "stop" || typeof summary !== "string" || !summary.trim() || summary.length >= length) {
       throw failure("invalid_summary", "Summary is incomplete, empty, invalid, or no shorter than the historical prefix");
     }
-    const messages = format && compressedMessages(summary, format);
-    const mergeLine = format === "line" && p.start + p.tail.length === limit;
-    const result = messages && !mergeLine
+    const task = lastUser >= 0 && prefix.includes(items[lastUser]) ? items[lastUser] : undefined;
+    const messagesForHistory = format && compressedMessages(summary, format, protocol, task);
+    return { summary, native, messagesForHistory };
+  };
+  const summarizeSegments = async (span: CompactionPlan) => {
+    const ranges = responseSummaryRanges(span.prefix, maxInputChars, summarySameProvider);
+    // Minimize model calls, then replace the selected ranges in conversation order.
+    ranges.sort((a, b) => (b.end - b.start) - (a.end - a.start));
+    const target = Math.floor(window * (policy.compactionTargetRatio ?? 0.5));
+    let removed = 0, retained = span.items.length, count = 0;
+    for (const [index, range] of ranges.entries()) {
+      const calls = index + 1;
+      // Crossing the SID limit changes the output width of every selected range.
+      const output = summarySameProvider ? outputFormat(rotationDue || willRotate?.(calls)) : format;
+      const width = output === "dialogue" ? 2 : 1;
+      const size = range.end - range.start;
+      if (size <= width) break;
+      removed += size;
+      const length = span.items.length - removed + calls * width;
+      if (length < retained) {
+        retained = length;
+        count = calls;
+      }
+      if (retained <= target && !exceedsThreshold(retained)) break;
+    }
+    if (!count || retained > window) return null;
+    if (summarySameProvider) configureOutput(count);
+    const selected = ranges.slice(0, count).sort((a, b) => a.start - b.start);
+    const items = span.items.slice(0, span.start);
+    let offset = 0;
+    for (const { start, end } of selected) {
+      const part = span.prefix.slice(start, end);
+      const { summary, messagesForHistory } = await summarizePart(part);
+      const messages = messagesForHistory ?? [{ role: "user", content: packedText(part, summary) }];
+      items.push(...span.prefix.slice(offset, start), ...messages);
+      offset = end;
+    }
+    items.push(...span.prefix.slice(offset), ...span.tail);
+    return finish({ ...source, [key]: items }, exceedsThreshold(retained) ? "forced_summary" : "summary", false);
+  };
+  const trySummary = async (activeTurn = 0): Promise<CompactedBody | null> => {
+    const strategy = summarySameProvider ? "summary" : "text";
+    const minTail = Math.max(protectedItems, activeTurn);
+    let p: CompactionPlan | null = selectPlan(source, strategy, 0, false, minTail);
+    const size = format === "dialogue" ? 2 : format || p?.partialTurn ? 1 : 0;
+    const forced = p ? exceedsThreshold(p.start + p.tail.length + size) : threshold !== undefined;
+    if (protocol === "responses" && (!p || p.tail.some(isInstruction))) {
+      if (!p || forced || (maxInputChars && JSON.stringify(p.prefix).length > maxInputChars)) {
+        // Native planning finds tool boundaries across instructions without sending a request.
+        const span = forced && !keepTail && !minTail ? fullPlan(source, "summary") : selectPlan(source, "native", 0, true, minTail);
+        if (span?.prefix.some(isInstruction)) return summarizeSegments(span);
+      }
+    }
+    if (!p && rotationOnly) return null;
+    if (forced) p = activeTurn ? selectPlan(source, strategy, 0, true, minTail) : fullPlan(source, "summary");
+    if (!p || p.prefix.some(isInstruction)) return null;
+    const { summary, native, messagesForHistory: messages } = await summarizePart(p.prefix);
+    const mergeSummary = format !== "dialogue" && p.start + p.tail.length === window;
+    const result = messages && !mergeSummary
       ? { ...source, [key]: [...p.items.slice(0, p.start), ...messages, ...p.tail] }
       : applyText(source, protocol, p, messages?.[0].content ?? summary);
     if (result && native && protocol === "responses") result[key].splice(p.start, 0, ...restorations(p.prefix));
-    if (!result || !within(result[key], protocol, policy)) throw failure("summary_over_limit", "Summarized input still exceeds configured limits");
-    return finish(result, forced ? "forced_summary" : "summary", forced);
+    if (!result || (limit !== undefined && result[key].length > limit)) throw failure("summary_over_limit", "Summarized input still exceeds configured limits");
+    return finish(result, forced ? "forced_summary" : "summary", forced && !activeTurn);
+  };
+  const summarize = async () => {
+    // Prefer the entire active turn after tool results. Relax only if planning cannot fit it.
+    const tail = items.length - lastUser;
+    if (lastUser > 0 && tail < window) {
+      const result = await trySummary(tail);
+      if (result) return result;
+    }
+    const result = await trySummary();
+    if (!result && !rotationOnly) throw failure("no_safe_cut", "No safe prefix is available for summary while preserving instructions and the current input");
+    return result;
   };
   const attempts: CompactionAttempt[] = [];
   let forceNative = false;
@@ -206,7 +304,6 @@ export async function compactHistory(body: JsonObject, protocol: Protocol, polic
     for (let i = 0; !forceNative && i < 8; i++) {
       p = selectPlan(body, "native", reserve);
       if (!p) {
-        if (rotationOnly) return null;
         if (threshold !== undefined) { forceNative = true; break; }
         throw failure("no_safe_cut", "No safe historical prefix fits the configured limits without changing the current input");
       }
@@ -222,23 +319,25 @@ export async function compactHistory(body: JsonObject, protocol: Protocol, polic
     return p;
   };
   const methods: CompactionMethod[] = [];
-  if (protocol === "responses" && (mode === "responses" || (!mode && policy.responses?.enabled !== false))) methods.push("compaction_trigger", "/responses/compact");
-  if (mode === "model" || (!mode && policy.summary?.enabled !== false)) methods.push("summary");
-  if (!mode && policy.enablePack !== false) methods.push("pack");
+  const nativeEnabled = protocol === "responses" && (mode === "responses" || (!mode && policy.responses?.enabled !== false));
+  const summaryEnabled = mode === "model" || (!mode && policy.summary?.enabled !== false);
+  // Use one summary when a counted compression would exhaust the session before inference.
+  if (rotationDue || (rotationFormat && summarySameProvider && (nativeEnabled || summaryEnabled) && willRotate?.(1))) {
+    methods.push("summary");
+  } else {
+    if (nativeEnabled) methods.push("compaction_trigger", "/responses/compact");
+    if (summaryEnabled) methods.push("summary");
+    if (mode === "pack" || (!mode && policy.enablePack !== false)) methods.push("pack");
+  }
   for (let index = 0; index < methods.length; index++) {
     signal?.throwIfAborted();
     const method = methods[index], started = performance.now();
     try {
       const counted = method !== "pack" && (method !== "summary" || summarySameProvider);
-      const events = policy.postCompactionEvents;
-      const rotates = willRotate?.(counted ? 1 : 0);
-      format = rotates && rotationFormat ? rotationFormat : policy.messageLimitFormat ?? (mode ? "line" : undefined);
-      const triggered = !events || events.includes("compaction") || (events.includes("sessionRotation") && rotates);
-      postInput = triggered ? candidate : undefined;
+      configureOutput(counted ? 1 : 0);
       if (method === "summary") return await summarize();
       if (method === "pack") return pack();
       const p = nativePlan();
-      if (!p) return null;
       let data;
       if (method === "compaction_trigger") {
         if (!nativePost) throw failure("trigger_unavailable", "Native trigger transport is unavailable");

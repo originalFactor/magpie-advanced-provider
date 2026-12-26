@@ -121,6 +121,30 @@ test("跨协议请求改写模型 ID 并把响应转换回公开协议", async (
   await retireRuntime(runtimeOptions);
 });
 
+test("Responses 转 Chat 前清理相邻助手消息中的轮换和压缩提示，保留正文", async (t) => {
+  const messages: unknown[] = [];
+  await withMock(t, async (_, init) => {
+    messages.push(...JSON.parse(String(init?.body)).messages);
+    return Response.json({ choices: [{ message: { role: "assistant", content: "完成" }, finish_reason: "stop" }] });
+  });
+  const runtimeOptions = options({ providers: {
+    a: { protocol: "chat", baseURL: "https://a.example/v1", key: "ka", models: ["coder"] },
+  } });
+  const { loader } = await host(runtimeOptions);
+  const input = [
+    { role: "user", content: "开始" },
+    { role: "assistant", content: "前文" },
+    { role: "assistant", content: "会话 ID 已轮换。\n\n上下文已摘要到 2 条消息。\n\n后文" },
+    { role: "user", content: "继续" },
+  ];
+  const response = await loader.fetch(loader.baseURL + "/responses", { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "coder", input }) });
+  await response.text();
+  await retireRuntime(runtimeOptions);
+  assert.equal(response.status, 200);
+  assert.deepEqual(messages, [input[0], { role: "assistant", content: "前文后文" }, input[3]]);
+});
+
 test("流式响应在终态成功后提交会话和 key 绑定", async (t) => {
   let calls = 0;
   await withMock(t, async () => {
@@ -238,6 +262,36 @@ test("流式 mid-response 失败后携带已生成的 assistant 输入重试并�
   assert.deepEqual(secondInput.map((item) => item.role ?? item.type), ["user", "assistant"]);
   assert.equal((secondInput[1].content as Record<string, unknown>[])[0].text, "partial");
   await retireRuntime(runtimeOptions);
+});
+
+test("Anthropic 流式请求连续失败后重试保留两段正文并清理轮换提示", async (t) => {
+  const attempts: string[] = [];
+  await withMock(t, async (_, init) => {
+    const body = JSON.parse(String(init?.body));
+    if (!body.stream) return Response.json({ type: "message", role: "assistant", content: [{ type: "text", text: "开始" }], stop_reason: "end_turn" });
+    const messages: { role: string; content: { text: string }[] }[] = body.messages;
+    const parts = messages.filter(message => message.role === "assistant").flatMap(message => message.content);
+    attempts.push(parts.map(part => part.text).join(""));
+    const events = [
+      { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "片段" + attempts.length } },
+      ...(attempts.length < 3 ? [{ type: "error", error: { message: "中断" } }]
+        : [{ type: "message_delta", delta: { stop_reason: "end_turn" } }, { type: "message_stop" }]),
+    ];
+    return new Response(events.map(event => "data: " + JSON.stringify(event) + "\n\n").join(""), { headers: { "content-type": "text/event-stream" } });
+  });
+  const runtimeOptions = options({ providers: {
+    a: { protocol: "anthropic", baseURL: "https://a.example/v1", key: "ka", models: ["coder"],
+      maxRequests: 1, sessionRotationNotice: true, retry: { maxRetries: 2, initialDelayMs: 0 } },
+  } });
+  const { loader } = await host(runtimeOptions);
+  const send = (stream: boolean) => loader.fetch(loader.baseURL + "/responses", { method: "POST",
+    headers: { "content-type": "application/json", "session-id": "retry-notice" }, body: JSON.stringify({ model: "coder", input: "继续", stream }) });
+  await (await send(false)).text();
+  const text = await (await send(true)).text();
+  await retireRuntime(runtimeOptions);
+  assert.match(text, /会话 ID 已轮换。/);
+  assert.match(text, /片段3/);
+  assert.deepEqual(attempts, ["", "片段1", "片段1片段2"]);
 });
 
 test("mid-response 后已发出的工具调用转为输入并重试", async (t) => {

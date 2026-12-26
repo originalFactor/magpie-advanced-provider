@@ -1434,9 +1434,14 @@ async function testBalances() {
   assert.equal(response.status, 200, text);
   const quotas: QuotaCard[] = JSON.parse(text).data;
   const expected = new Map([["balance_a", 50.16], ["balance_b", 0], ["balance_root", 7.75], ["balance_sub2api", 18.75]]);
-  const allowed = new Set([...expected.keys(), "balance_partial", "balance_error"]);
   assert.ok(Array.isArray(quotas));
-  assert.ok(quotas.every((card) => allowed.has(card.provider)), "Quota cards must belong only to the isolated mock providers");
+  for (const card of quotas) {
+    assert.ok(expectedProviders.includes(card.provider), "Quota cards must belong only to the isolated mock providers");
+    if (card.provider === "balance_none" || card.provider === "balance_off") {
+      assert.deepEqual(card.windows, []);
+      assert.equal(card.error, undefined);
+    }
+  }
   for (const [provider, balance] of expected) {
     const card = quotas.find((entry) => entry.provider === provider);
     assert.ok(card, `Magpie must expose the native usage card for ${provider}`);

@@ -9,7 +9,7 @@ import type { StreamOutput } from "./session-http.ts";
 import type { IdleTimeout, Progress, TransportFetch } from "./session-request.ts";
 import type { ProgressPrefix, StreamPrefix } from "./session-stream-prefix.ts";
 import { createWafState, withWaf } from "wafer-ts";
-import { policies, rotationCompactionFormat, within } from "./core.ts";
+import { hasPendingTools, policies, rotationCompactionFormat, within } from "./core.ts";
 import { appendUserInput, hasCurrentUserInput, postCompactionItem, compactSession, CompactionError, COMPACTED_CURRENT_INPUT, COMPACTION_KIND, REUSABLE_INPUT } from "./session-compaction.ts";
 import { compactMessages } from "./message-compaction.ts";
 import { summaryMessages } from "./summary-input.ts";
@@ -148,7 +148,7 @@ export async function createSessionTransport(options: PolicyOptions,
   const configured = new Map<string, Route>();
   for (const [id, policy] of policies(options)) {
     if (policy.stateful?.enabled !== true) continue;
-    const target = resolveSummaryProvider(policy.summary, id, summaryProviders, policy.compactionMode);
+    const target = resolveSummaryProvider(policy.summary, id, summaryProviders, policy.compactionMode, policy.stateful.maxRequests ? policy.sessionRotationFormat : undefined);
     const local = Object.hasOwn(summaryProviders, id) ? providerSettings(summaryProviders[id], id) : null;
     const identity = target && upstreams.get(target.id)?.identityScope;
     // Keep credentials only in memory; cache scope contains a digest alone.
@@ -260,12 +260,13 @@ export async function createSessionTransport(options: PolicyOptions,
       || (compressOnRotation && willRotate(0) && !replayed);
     const onRotation = policy.postCompactionInput && policy.postCompactionEvents?.includes("sessionRotation");
     const rotationInput = (history: JsonObject[], replayed: boolean) => {
-      if (!rotated || !onRotation || (replayed && hasCurrentUserInput(history))) return;
-      return postCompactionItem(policy.postCompactionInput, history, protocol);
+      if (!rotated || !onRotation || (replayed && hasCurrentUserInput(history)) || hasPendingTools(history, protocol)) return;
+      return postCompactionItem(policy.postCompactionInput);
     };
     const countUpstreamCall = async () => {
       upstreamCalls++;
-      await persistUpstreamRotation?.();
+      // A temporary summary session must not replace the conversation if rebuilding fails.
+      if (!rotated || !compressOnRotation) await persistUpstreamRotation?.();
     };
     let affinity: Affinity | undefined, affinityId: string | undefined, affinityPersistent = false;
     let resetGenerationCounters: (() => void) | undefined;
@@ -549,7 +550,12 @@ export async function createSessionTransport(options: PolicyOptions,
         onFailure: diagnostic ? (method, durationMs, error) => diagnostic({ event: "compaction_attempt_failed",
           method, durationMs, ...failureDetails(error, signal) }) : undefined };
       try {
-        return await withKeepalive(controller, signal, pulse, (onProgress) => run(onProgress, options));
+        const result = await withKeepalive(controller, signal, pulse, (onProgress) => run(onProgress, options));
+        // Start inference on a clean session after the handoff model read the old history.
+        if (result && policy.sessionRotationFormat === "newSession" && !context.target && willRotate(0)) {
+          rotateUpstreamSession();
+        }
+        return result;
       } catch (error) {
         diagnostic?.({ event: "compaction_failed", ...failureDetails(error, signal) });
         throw error;
@@ -597,11 +603,15 @@ export async function createSessionTransport(options: PolicyOptions,
       const raw = await readText(req.body);
       // Search has its own request/response envelope (including encrypted
       // output). Never interpret it as Responses inference or compact it.
-      let body: JsonObject | undefined, sessionKey: string | null | undefined;
-      if (requestLimit !== undefined || affinityEnabled) {
-        try { body = JSON.parse(raw); } catch { throw new HTTPError(400, "invalid_json", "Invalid alpha search JSON request"); }
-        if (!body || typeof body !== "object" || Array.isArray(body)) throw new HTTPError(400, "invalid_request", "Expected an alpha search request object");
-        sessionKey = clientSessionKey(headers, body);
+      let body: JsonObject;
+      try { body = JSON.parse(raw); } catch { throw new HTTPError(400, "invalid_json", "Invalid alpha search JSON request"); }
+      if (!body || typeof body !== "object" || Array.isArray(body)) throw new HTTPError(400, "invalid_request", "Expected an alpha search request object");
+      const sessionKey = requestLimit !== undefined || affinityEnabled ? clientSessionKey(headers, body) : null;
+      let cleaned = false;
+      if (Array.isArray(body.input) && body.input.some((item: JsonObject) => item?.role === "assistant")) {
+        const input = nonEmptyMessages(inputItems(body.input));
+        cleaned = input.length !== body.input.length || input.some((item, index) => item !== body.input[index]);
+        body.input = input;
       }
       const forward = async () => {
         if (sessionKey) await loadAffinity("session:" + sessionKey);
@@ -609,7 +619,7 @@ export async function createSessionTransport(options: PolicyOptions,
         const sessionId = rotationState(record, requestLimit).upstreamSessionId;
         const mapped = mappedRequest(headers, body, sessionId);
         const response = await trackedFetch(req.url, { method: "POST", headers: mapped.headers,
-          body: sessionId ? JSON.stringify(mapped.payload) : raw, redirect: "error", signal: requestSignal });
+          body: sessionId || cleaned ? JSON.stringify(mapped.payload) : raw, redirect: "error", signal: requestSignal });
         await copyBody(response, stream(response));
       };
       // Follow an already committed routing ID, but do not rotate or spend an
@@ -636,7 +646,7 @@ export async function createSessionTransport(options: PolicyOptions,
         const responseId = /^responses\/([^/]+)/.exec(route)?.[1];
         if (affinityEnabled && responseId) affinityRoute ||= !!(await store.get(namespace, "response", decodeURIComponent(responseId)))?.affinityId;
       }
-      const historyWrite = req.method === "POST" && (route === "responses/compact" || route.startsWith("conversations"));
+      const historyWrite = req.method === "POST" && req.body && (route.startsWith("responses/") || route.startsWith("conversations"));
       if (!existingAlias && !affinityRoute && !historyWrite) {
         const response = await trackedFetch(req.url, { method: req.method, headers,
           body: req.body ? await readText(req.body) : undefined, signal: requestSignal, redirect: "error" });
@@ -835,8 +845,8 @@ export async function createSessionTransport(options: PolicyOptions,
         if (record?.upstreamResponseId) target = new URL("responses/" + encodeURIComponent(record.upstreamResponseId) + (segments.length > 2 ? "/" + segments.slice(2).join("/") : ""), upstreamURL);
         if (record) upstreamSessionId = rotationState(record, requestLimit).upstreamSessionId;
         target.search = path.search;
-        const payload = ["POST", "PATCH"].includes(req.method) ? await readJSON(req.body) : undefined;
-        if (payload && route === "responses/compact" && Array.isArray(payload.input))
+        const payload = req.body && ["POST", "PATCH"].includes(req.method) ? await readJSON(req.body) : undefined;
+        if (payload && kind === "responses" && Array.isArray(payload.input))
           payload.input = nonEmptyMessages(inputItems(payload.input));
         if (payload && kind === "conversations" && Array.isArray(payload.items)) payload.items = nonEmptyMessages(payload.items);
         const response = await upstream(req.method, target, payload);
@@ -1035,13 +1045,15 @@ export async function createSessionTransport(options: PolicyOptions,
             return readJSON(response.body);
           },
           summaryPost: (payload) => summaryPost(payload, upstreamSessionId, full.prompt_cache_key, onProgress, countUpstreamCall),
-          // Only the legacy fallback chain can pass a cached native compaction to a foreign summarizer.
-          ...(matchedPrefix && context.target && !policy.compactionMode ? { fallbackBody: { ...full, input: incoming } } : {}),
+          // A foreign summarizer needs the original history in place of a cached native item.
+          ...(matchedPrefix && context.target && (!policy.compactionMode || full.input.some((item: JsonObject) => item.type === "compaction"))
+            ? { fallbackBody: { ...full, input: incoming } } : {}),
         }));
         if (compacted) diagnostic?.({ event: "compaction_completed", method: compacted[COMPACTION_KIND], noticeEnabled: policy.compactionNotice === true, output: describeItems(compacted.input) });
       }
       // The server also counts earlier automatic messages omitted from reusable history.
-      const rebuild = !!compacted || (referencedLength > 0 && policy.maxMessages !== undefined && referencedLength + incoming.length > policy.maxMessages);
+      const rebuild = !!compacted || (compressOnRotation && rotated && !!(previous || conversationId))
+        || (referencedLength > 0 && policy.maxMessages !== undefined && referencedLength + incoming.length > policy.maxMessages);
       if (rebuild) {
         full = compacted ?? full;
         if (conversationId) {

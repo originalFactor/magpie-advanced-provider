@@ -6,7 +6,7 @@ import type { StreamPrefix } from "./session-stream-prefix.ts";
 
 // Clients can replay a standalone notice or prepend it to the assistant's text.
 const rotationNotice = "会话 ID 已轮换。";
-const noticePrefix = /^(?:(?:上下文已(?:强制)?(?:压缩|摘要|打包)到 \d+ 条消息。|会话 ID 已轮换。)(?:\r?\n(?:\r?\n)?|\s*$))+/;
+const noticePrefix = /^(?:\s*(?:上下文已(?:强制)?(?:压缩|摘要|打包)到 \d+ 条消息。|会话 ID 已轮换。)(?:\r?\n(?:\r?\n)?|\s*$))+/;
 
 export function stripCompactionNotice(item: JsonObject): JsonObject {
   if (item.role !== "assistant" || (item.type !== undefined && item.type !== "message")) return item;
@@ -15,16 +15,21 @@ export function stripCompactionNotice(item: JsonObject): JsonObject {
     return content === item.content ? item : { ...item, content };
   }
   if (!Array.isArray(item.content)) return item;
+  const content = stripNoticeParts(item.content);
+  return content === item.content ? item : { ...item, content };
+}
+
+export function stripNoticeParts<T extends { type: string; text?: string }>(parts: T[]): T[] {
   let start = 0;
-  for (const [index, part] of item.content.entries()) {
+  for (const [index, part] of parts.entries()) {
     if (!["text", "input_text", "output_text"].includes(part?.type) || typeof part.text !== "string") break;
     if (!part.text.trim()) continue;
     const text = part.text.replace(noticePrefix, "");
     if (text === part.text) break;
     start = index + 1;
-    if (text.trim()) return { ...item, content: [{ ...part, text }, ...item.content.slice(start)] };
+    if (text.trim()) return [{ ...part, text }, ...parts.slice(start)];
   }
-  return start ? { ...item, content: item.content.slice(start) } : item;
+  return start ? parts.slice(start) : parts;
 }
 
 // A notice belongs to the same assistant turn as the upstream inference.

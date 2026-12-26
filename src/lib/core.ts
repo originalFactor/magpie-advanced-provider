@@ -1,15 +1,15 @@
 import { packContent } from "./summary-input.ts";
 import type { JsonObject, Protocol } from "./types.ts";
 
-export type CompactionFormat = "line" | "dialogue";
+export type CompactionFormat = "line" | "dialogue" | "newSession";
 
 export interface Policy {
   [setting: string]: unknown;
   id?: string;
   enabled?: boolean;
   protocol?: Protocol;
-  compactionMode?: "off" | "responses" | "model";
-  messageLimitFormat?: CompactionFormat;
+  compactionMode?: "off" | "responses" | "model" | "pack";
+  messageLimitFormat?: "line" | "dialogue";
   sessionRotationFormat?: CompactionFormat | "off";
   sessionRotationNotice?: boolean;
   maxMessages?: number;
@@ -78,9 +78,8 @@ export function policies(options: PolicyOptions) {
   });
 }
 
-export function rotationCompactionFormat(policy: Policy): CompactionFormat | undefined {
-  if (policy.compactionMode === "off" || policy.sessionRotationFormat === "off") return;
-  return policy.sessionRotationFormat ?? (policy.compactionMode ? "line" : undefined);
+export function rotationCompactionFormat(policy: Pick<Policy, "sessionRotationFormat">): CompactionFormat | undefined {
+  return policy.sessionRotationFormat === "off" ? undefined : policy.sessionRotationFormat;
 }
 
 export function history(body: JsonObject, protocol: HistoryProtocol): History | null {
@@ -91,9 +90,13 @@ export function history(body: JsonObject, protocol: HistoryProtocol): History | 
   let start = 0;
   while (start < items.length && ["system", "developer"].includes(items[start]?.role)) start++;
   // Moving instructions across conversation boundaries can change their meaning.
-  if (protocol !== "responses" && items.slice(start).some((x) => ["system", "developer"].includes(x?.role) && [undefined, "message"].includes(x.type))) return null;
+  if (protocol !== "responses" && items.slice(start).some(isInstruction)) return null;
   if (items.some((x) => !x || typeof x !== "object" || Array.isArray(x))) return null;
   return { key, items, start };
+}
+
+export function isInstruction(item: JsonObject) {
+  return ["system", "developer"].includes(item?.role) && [undefined, "message"].includes(item.type);
 }
 
 function blocks(item: JsonObject, protocol: HistoryProtocol): unknown {
@@ -158,11 +161,14 @@ export function textOnly(item: JsonObject, protocol: HistoryProtocol, multimodal
 }
 
 function updatePending(pending: Map<string | undefined, number>, events: ToolEvent[]) {
+  let valid = true;
   for (const [direction, id] of events) {
     const count = (pending.get(id) ?? 0) + direction;
+    if (!id || count < 0) valid = false;
     if (count > 0) pending.set(id, count);
     else pending.delete(id);
   }
+  return valid;
 }
 
 export function hasPendingTools(items: JsonObject[], protocol: HistoryProtocol) {
@@ -171,9 +177,34 @@ export function hasPendingTools(items: JsonObject[], protocol: HistoryProtocol) 
   return pending.size > 0;
 }
 
+export function responseSummaryRanges(prefix: JsonObject[], maxInputChars: number, sameProvider: boolean) {
+  const ranges: { start: number; end: number }[] = [];
+  const pending = new Map<string | undefined, number>();
+  const limit = maxInputChars || Infinity;
+  let start = 0, batchStart = 0, chars = 1;
+  for (let i = 0; i < prefix.length; i++) {
+    const item = prefix[i];
+    if (!updatePending(pending, toolEvents(item, "responses"))) return [];
+    if (pending.size || item.type === "reasoning") continue;
+    const batch = prefix.slice(batchStart, i + 1);
+    const pinned = batch.some(x => isInstruction(x) || x.type === "configuration_update" || x.type === "additional_tools"
+      || (!sameProvider && !textOnly(x, "responses", true)));
+    // Each batch contributes its JSON contents and one array delimiter.
+    const length = maxInputChars && !pinned ? JSON.stringify(batch).length - 1 : 0;
+    if (pinned || chars + length > limit) {
+      if (batchStart > start) ranges.push({ start, end: batchStart });
+      start = pinned || 1 + length > limit ? i + 1 : batchStart;
+      chars = 1;
+    }
+    if (start <= i) chars += length;
+    batchStart = i + 1;
+  }
+  if (start < batchStart) ranges.push({ start, end: batchStart });
+  return ranges;
+}
+
 function packableItems(items: JsonObject[], protocol: HistoryProtocol) {
-  const packable = items.map((item) => textOnly(item, protocol, true)
-    && !(["system", "developer"].includes(item.role) && [undefined, "message"].includes(item.type)));
+  const packable = items.map((item) => textOnly(item, protocol, true) && !isInstruction(item));
   const pending = new Map<string | undefined, number>();
   let start = 0, opaque = false;
   for (let i = 0; i < items.length; i++) {
@@ -208,6 +239,7 @@ export function plan(body: JsonObject, protocol: HistoryProtocol, policy: Policy
     const merge = user && packable?.[cut - 1] && packable[cut];
     const separateSummary = !native && !packable && (format || !user);
     const summarySize = separateSummary ? (format === "dialogue" ? 2 : 1) : 0;
+    if (cut - h.start <= summarySize) return false;
     return h.start + reserve + (sizes[cut] ?? 0) + h.items.length - cut + summarySize - (merge ? 1 : 0) <= limit;
   };
   for (let cut = h.start; cut < h.items.length; cut++) {
@@ -222,14 +254,8 @@ export function plan(body: JsonObject, protocol: HistoryProtocol, policy: Policy
         partialCuts.push(cut);
       }
     }
-    safeText = safeText && (strategy === "summary" || textOnly(item, protocol, multimodal))
-      && !(["system", "developer"].includes(item.role) && [undefined, "message"].includes(item.type));
-    for (const [direction, id] of toolEvents(item, protocol)) {
-      if (!id) { valid = false; continue; }
-      const n = (pending.get(id) ?? 0) + direction;
-      if (n < 0) valid = false;
-      if (n <= 0) pending.delete(id); else pending.set(id, n);
-    }
+    safeText = safeText && (strategy === "summary" || textOnly(item, protocol, multimodal)) && !isInstruction(item);
+    valid = valid && updatePending(pending, toolEvents(item, protocol));
   }
   // Prefer a whole turn when it leaves enough headroom.
   const target = Math.max(1, Math.floor(policy.maxMessages * (policy.compactionTargetRatio ?? 0.5)));

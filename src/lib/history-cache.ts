@@ -19,6 +19,7 @@ function normalizedHistoryItem(item: JsonObject) {
     delete result.id; delete result.status;
     result.type = type;
   }
+  if (type === "reasoning" && result.content === null) delete result.content;
   if (type === "message" && typeof result.content === "string") {
     result.content = [{ type: result.role === "assistant" ? "output_text" : "input_text", text: result.content }];
   }
@@ -39,12 +40,12 @@ export function inputDigest(item: JsonObject) {
 export function historyPrefixKeys(body: JsonObject, items: JsonObject[], policy: Policy, sessionKey: string | null = null, summaryScope: string | null = null) {
   // A cached native item is valid only under the same model/configuration.
   // Account, endpoint and project isolation is provided by the store namespace.
-  const { diagnostics: _diagnostics, sessionRotationNotice: _rotationNotice, ...cachePolicy } = policy;
+  const { diagnostics: _diagnostics, sessionRotationNotice: _rotationNotice, compactionNotice: _compactionNotice, ...cachePolicy } = policy;
   let key = hash(JSON.stringify(canonical({ model: body.model, instructions: body.instructions,
     tools: body.tools, reasoning: body.reasoning, text: body.text, system: body.system, thinking: body.thinking,
     tool_choice: body.tool_choice, response_format: body.response_format, output_config: body.output_config, policy: cachePolicy, sessionKey,
     ...(summaryScope ? { summaryProvider: summaryScope } : {}),
-    compactionStrategy: "trigger-compact-summary-pack-v7" })));
+    compactionStrategy: "trigger-compact-summary-pack-v9" })));
   return items.map((item) => {
     key = hash(key + ":" + JSON.stringify(canonical(normalizedHistoryItem(item))));
     return key;

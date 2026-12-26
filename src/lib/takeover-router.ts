@@ -3,7 +3,8 @@ import { PROTOCOLS, retrySettings } from "./provider-config.ts";
 import type { ModelConfig, ModelMap, ProviderConfig } from "./provider-config.ts";
 import type { ProviderDescriptor } from "./service-contract.ts";
 import { clientSessionKey } from "./session-identity.ts";
-import { BODY_LIMIT, readText } from "./session-http.ts";
+import { BODY_LIMIT, nonEmptyMessages, readText } from "./session-http.ts";
+import { stripNoticeParts } from "./compaction-notice.ts";
 import { FAILURE_BODY_LIMIT } from "./request-history.ts";
 import { SessionStore, hash } from "./session-store.ts";
 import { TAKEOVER_PROVIDER_ID, TAKEOVER_SYNTHETIC_KEY_ID, type TakeoverModelMetadata, type TakeoverRoutingConfig } from "./takeover-config.ts";
@@ -231,11 +232,16 @@ function isObject(value: unknown): value is JsonObject {
 }
 
 function asMessages(value: unknown): CanonicalMessage[] {
-  return Array.isArray(value) ? value as CanonicalMessage[] : [];
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((message: CanonicalMessage) => {
+    if (message.role !== "assistant") return [message];
+    const parts = stripNoticeParts(message.parts);
+    return parts.length ? [{ ...message, parts }] : [];
+  });
 }
 
 function responseMessage(response: CanonicalResponse): CanonicalMessage | null {
-  const parts = response.parts.flatMap((part): CanonicalPart[] => {
+  const parts = stripNoticeParts(response.parts).flatMap((part): CanonicalPart[] => {
     if (part.type === "text") return part.text ? [part] : [];
     if (part.type === "reasoning") return part.text ? [part] : [];
     if (part.type === "tool_call") return [part];
@@ -504,6 +510,10 @@ export class TakeoverRouter {
     const entry = catalog.get(model);
     if (!entry) return jsonError(routeProtocol, 404, "公开模型不存在或当前没有可用上游", "model_not_found");
     if (entry.protocol !== routeProtocol) return jsonError(routeProtocol, 400, `公开模型 ${model} 使用 ${entry.protocol} 协议，请通过对应接口调用`, "protocol_mismatch");
+    // Protocol conversion can merge adjacent assistant messages, obscuring notice prefixes.
+    const historyKey = routeProtocol === "responses" ? "input" : "messages";
+    const history = body[historyKey];
+    if (Array.isArray(history) && history.every(isObject)) body[historyKey] = nonEmptyMessages(history);
     let canonical: CanonicalRequest;
     try { canonical = parseInferenceRequest(entry.protocol, body); }
     catch (error) {

@@ -103,7 +103,7 @@ test("页面校验与服务端接受/拒绝结果一致", async () => {
 
 test("压缩策略按继承的协议校验模式，并拒绝无效的压缩格式和 SID 轮换提示", async () => {
   for (const protocol of ["responses", "chat", "anthropic"]) {
-    for (const compactionMode of ["off", "responses", "model"]) {
+    for (const compactionMode of ["off", "responses", "model", "pack"]) {
       const options = wrap({ ...base, compactionMode, sessionRotationFormat: "off" }, { global: { protocol } });
       const accepted = compactionMode !== "responses" || protocol === "responses";
       assert.deepEqual(L.validateAll(options).map(e => e.field), accepted ? [] : ["compactionMode"], JSON.stringify(options));
@@ -527,30 +527,59 @@ test("三级签到调度错误定位到原字段，未使用模板和 JSON 保�
   assert.equal(await serverAccepts(disabled), true);
 });
 
-test("压缩策略按层保存模式、两种触发条件的格式和 SID 轮换提示", async () => {
+test("压缩策略按层保存两种超限操作、压缩目标比例、强制压缩阈值和客户端提示", async () => {
   const page = await loadPage(wrap({ ...base, templates: ["t"] }, { templates: { t: {} } }));
   page.nav("全局设置").fire("click");
-  page.byLabel("压缩模式").fire("change", "model");
-  page.byLabel("消息超限后").fire("change", "line");
-  page.byLabel("SID 轮换后").fire("change", "dialogue");
-  page.byLabel("SID 轮换提示").fire("change", "true");
+  page.byLabel("消息超限后").fire("change", "pack");
+  page.byLabel("调用次数超限后").fire("change", "dialogue");
+  page.field("调用次数上限").children.find(el => el.tag === "input").fire("input", "40");
+  page.field("压缩目标比例").children.find(el => el.tag === "input").fire("input", "0.7");
+  page.field("强制压缩阈值").children.find(el => el.tag === "input").fire("input", "0.85");
+  page.byLabel("会话 ID 轮换提示").fire("change", "true");
+  page.byLabel("压缩提示").fire("change", "true");
   page.nav("t").fire("click");
-  page.byLabel("消息超限后").fire("change", "dialogue");
+  assert.ok(page.byLabel("压缩模型"));
+  page.byLabel("消息超限后").fire("change", "off");
+  page.byLabel("调用次数超限后").fire("change", "newSession");
+  assert.ok(page.field("强制压缩阈值"));
+  assert.ok(page.field("压缩目标比例"));
   page.nav("main").fire("click");
-  page.byLabel("SID 轮换后").fire("change", "off");
-  page.byLabel("SID 轮换提示").fire("change", "false");
+  assert.equal(page.byLabel("调用次数超限后").children[0].textContent, "继承（总结后开启新会话）");
+  page.byLabel("调用次数超限后").fire("change", "off");
+  page.byLabel("会话 ID 轮换提示").fire("change", "false");
   await page.roots.save.fire("click");
   const saved = page.saved();
   assert.deepEqual(saved.global, {
-    compactionMode: "model", messageLimitFormat: "line", sessionRotationFormat: "dialogue", sessionRotationNotice: true,
+    compactionMode: "pack", maxRequests: 40, sessionRotationFormat: "dialogue", sessionRotationNotice: true,
+    compactionNotice: true, compactionTargetRatio: 0.7, maxRetainedRatio: 0.85,
   });
-  assert.deepEqual(saved.templates.t, { messageLimitFormat: "dialogue" });
+  assert.deepEqual(saved.templates.t, { compactionMode: "off", sessionRotationFormat: "newSession" });
   assert.deepEqual(saved.providers.main, { ...base, templates: ["t"], sessionRotationFormat: "off", sessionRotationNotice: false });
   const effective = L.mergedFor(saved, saved.providers.main);
-  assert.equal(effective.messageLimitFormat, "dialogue");
+  assert.equal(effective.compactionMode, "off");
   assert.equal(effective.sessionRotationFormat, "off");
   assert.equal(effective.sessionRotationNotice, false);
   assert.equal(await serverAccepts(saved), true);
+});
+
+test("消息打包与轮换摘要独立，只有启用轮换时才需要摘要供应商", async () => {
+  const options = wrap({ ...base, protocol: "chat", sessionRotationFormat: "dialogue", maxRequests: 0 },
+    { global: { maxRequests: 40, enablePack: false, summary: { provider: "missing" } } });
+  const page = await loadPage(options);
+  page.nav("main").fire("click");
+  page.byLabel("消息超限后").fire("change", "pack");
+  assert.equal(page.byLabel("消息超限后").value, "pack");
+  assert.ok(page.byLabel("压缩模型"));
+  assert.equal(page.byLabel("启用 pack"), undefined);
+  assert.equal(page.byLabel("调用次数超限后").value, "dialogue");
+  await page.roots.save.fire("click");
+  const saved = page.saved();
+  assert.equal(saved.providers.main.compactionMode, "pack");
+  assert.equal(saved.providers.main.sessionRotationFormat, "dialogue");
+  assert.equal(await serverAccepts(saved), true);
+  delete saved.providers.main.maxRequests;
+  assert.deepEqual(L.validateAll(saved).map(error => error.field), ["summary.provider"]);
+  assert.equal(await serverAccepts(saved), false);
 });
 
 test("压缩模型可从目标供应商选择别名，供应商也能覆盖模板切回本模型", async () => {

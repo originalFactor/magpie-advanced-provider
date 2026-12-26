@@ -37,7 +37,7 @@ function tools(protocol: MessageProtocol, n = 100): JsonObject[] {
 async function fixture(t: test.TestContext, protocol: MessageProtocol, settings: ProviderConfig = {}, fetchImpl?: FetchImpl) {
   const root = await mkdtemp(join(tmpdir(), "magpie-message-test-"));
   const calls: MessageCall[] = [], summaries: MessageCall[] = [], forbidden: MessageCall[] = [];
-  const controls = { summary: "ok", reject: false, truncate: false };
+  const controls = { summary: "ok", summaryText: "Keep the task goal and pending changes.", reject: false, truncate: false };
   const server = createServer(async (req, res) => {
     try {
       let raw = ""; for await (const chunk of req) raw += chunk;
@@ -51,7 +51,7 @@ async function fixture(t: test.TestContext, protocol: MessageProtocol, settings:
       if (isSummaryRequest(protocol, body)) {
         summaries.push(row);
         if (controls.summary === "error") { res.writeHead(503).end(JSON.stringify({ error: { message: "Summary unavailable" } })); return; }
-        const text = controls.summary === "empty" ? "" : controls.summary === "long" ? "x".repeat(20000) : "Keep the task goal and pending changes.";
+        const text = controls.summary === "empty" ? "" : controls.summary === "long" ? "x".repeat(20000) : controls.summaryText;
         res.end(JSON.stringify(protocol === "chat" ? { choices: [{ finish_reason: controls.summary === "truncated" ? "length" : "stop", message: { role: "assistant", content: text } }] }
           : { type: "message", content: [{ type: "text", text }], stop_reason: controls.summary === "truncated" ? "max_tokens" : "end_turn" })); return;
       }
@@ -403,8 +403,61 @@ for (const protocol of ["chat", "anthropic"] as const) {
     assert.deepEqual(f.calls[1].body.messages, [...f.calls[0].body.messages, ...messages.slice(7, 9)]);
   });
 
+  for (const compactionMode of ["pack", "off"] as const) {
+    for (const sessionRotationFormat of ["dialogue", "newSession"] as const) {
+      test(`${protocol}: request limit triggers ${sessionRotationFormat} with message compaction ${compactionMode}`, async (t) => {
+        const maxRequests = sessionRotationFormat === "dialogue" ? 1 : 2;
+        const f = await fixture(t, protocol, { compactionMode, sessionRotationFormat, maxRequests, maxMessages: 16,
+          compactionNotice: true, sessionRotationNotice: true });
+        const messages = history();
+        const dialogue = { user: "Review changes.", assistant: "Tests passed." };
+        f.controls.summaryText = sessionRotationFormat === "dialogue" ? JSON.stringify(dialogue) : "Review changes.\nTests passed.";
+        for (let i = maxRequests; i > 0; i--) {
+          const prior = messages.slice(0, -2 * i);
+          const response = await f.request({ messages: prior });
+          assert.equal(response.status, 200);
+          assert.doesNotMatch(await response.text(), /会话 ID 已轮换。|上下文已摘要到/);
+          assert.equal(f.calls.at(-1).headers["session-id"], "client-session");
+          assert.deepEqual(f.calls.at(-1).body.messages, prior);
+        }
+        assert.equal(f.summaries.length, 0);
+
+        const response = await f.request({ messages });
+        assert.equal(response.status, 200);
+        const reply = await response.json();
+        assert.equal(f.summaries.length, 1);
+        const summary = f.summaries[0], call = f.calls.at(-1);
+        const prompt = protocol === "chat" ? summary.body.messages[0].content : summary.body.system;
+        assert.match(prompt, sessionRotationFormat === "dialogue" ? /dialogue.*JSON/i : /new session/i);
+        assert.ok(call.headers["session-id"]);
+        assert.notEqual(call.headers["session-id"], "client-session");
+        assert.match(JSON.stringify(summary.body.messages), /question 0/);
+        assert.doesNotMatch(JSON.stringify(summary.body.messages), /question 5/);
+        if (sessionRotationFormat === "dialogue") {
+          assert.deepEqual(call.body.messages, [
+            { role: "user", content: dialogue.user }, { role: "assistant", content: dialogue.assistant }, ...messages.slice(-3),
+          ]);
+        } else {
+          assert.notEqual(call.headers["session-id"], summary.headers["session-id"]);
+          assert.doesNotMatch(JSON.stringify(summary.body.messages), /answer 4/);
+          assert.deepEqual(call.body.messages, [{ role: "user", content: f.controls.summaryText }, ...messages.slice(-3)]);
+        }
+
+        const content = protocol === "chat" ? reply.choices[0].message.content : reply.content;
+        const text = protocol === "chat" ? content : content.map((part) => part.text).join("");
+        assert.equal(text, `会话 ID 已轮换。\n\n上下文已摘要到 ${call.body.messages.length} 条消息。\n\nACK`);
+        const replay = await f.request({ messages: [...messages, { role: "assistant", content }, { role: "user", content: "Continue" }] });
+        assert.equal(replay.status, 200); await replay.json();
+        const upstream = JSON.stringify([f.summaries, f.calls]);
+        assert.match(upstream, /ACK/);
+        assert.doesNotMatch(upstream, /会话 ID 已轮换。|上下文已摘要到/);
+      });
+    }
+  }
+
   test(`${protocol}: a model summary exhausting the session budget shows both notices only to the client`, async (t) => {
     const f = await fixture(t, protocol, { compactionMode: "model", maxRequests: 1, compactionNotice: true, sessionRotationNotice: true });
+    f.controls.summaryText = "Keep the task goal\nand pending changes.";
     const response = await f.request({ messages: history() });
     assert.equal(response.status, 200);
     const reply = await response.json();
@@ -456,7 +509,7 @@ for (const protocol of ["chat", "anthropic"] as const) {
   });
 
   test(`${protocol}: stable-session request limits rotate IDs without triggering compression`, async (t) => {
-    const f = await fixture(t, protocol, { maxMessages: 100, maxRequests: 2 });
+    const f = await fixture(t, protocol, { compactionMode: "model", maxMessages: 100, maxRequests: 2 });
     const messages = history().slice(0, 5);
     for (let i = 0; i < 3; i++) { const response = await f.request({ messages }); assert.equal(response.status, 200); await response.json(); }
     assert.equal(f.summaries.length, 0); assert.equal(f.forbidden.length, 0);

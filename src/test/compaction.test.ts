@@ -83,6 +83,88 @@ test("dialogue format rejects missing speakers without silently packing the hist
   }), (error: CompactionError) => error.attempts.length === 1 && error.attempts[0].code === "invalid_summary");
 });
 
+for (const sessionRotationFormat of ["dialogue", "newSession"] as const) {
+  test(`${sessionRotationFormat} honors retention ratios on rotation alone and keeps the instruction verbatim`, async () => {
+    const input = chat(9).messages;
+    const summary = sessionRotationFormat === "dialogue" ? '{"user":"Review","assistant":"Done"}' : "Review\nDone";
+    const size = sessionRotationFormat === "dialogue" ? 2 : 1;
+    const rotate = (compactionTargetRatio: number, maxRetainedRatio?: number) => compactSession({ input }, {
+      compactionMode: "off", sessionRotationFormat, compactionTargetRatio, maxRetainedRatio,
+    }, {
+      willRotate: () => true,
+      summaryPost: async ({ messages }) => {
+        const prefix = JSON.parse(messages[1].content);
+        assert.deepEqual(prefix, input.slice(1, 1 + prefix.length));
+        assert.ok(prefix.length < input.length - 1);
+        return { choices: [{ finish_reason: "stop", message: { content: summary } }] };
+      },
+    });
+    const recent = await rotate(0.8);
+    const shorter = await rotate(0.5);
+    const forced = await rotate(0.8, 0.5);
+    assert.ok(recent.input.length > shorter.input.length);
+    assert.ok(shorter.input.length > forced.input.length);
+    for (const result of [recent, shorter, forced]) {
+      assert.deepEqual(result.input[0], input[0]);
+      assert.deepEqual(result.input.slice(1 + size), input.slice(1 + size - result.input.length));
+    }
+    assert.equal(recent[COMPACTION_KIND], "summary");
+    assert.equal(forced[COMPACTION_KIND], "forced_summary");
+    assert.equal(forced.input.length, 2 + size);
+  });
+}
+
+test("a tool turn larger than the window keeps the original request when the dialogue misstates it", async () => {
+  const input = toolLoop(8).input;
+  const request = "Return the compressed context in JSON.";
+  const dialogue = { user: request, assistant: "The first check passed." };
+  const result = await compactSession({ input }, {
+    compactionMode: "model", messageLimitFormat: "dialogue", maxMessages: 5, maxRetainedRatio: 0.5,
+  }, { summaryPost: async () => ({
+    choices: [{ finish_reason: "stop", message: { content: JSON.stringify(dialogue) } }],
+  }) });
+  assert.equal(result.input.length, 2);
+  assert.deepEqual(result.input[0], input[0]);
+  assert.equal(result.input[1].role, "assistant");
+  assert.ok(result.input[1].content.includes(JSON.stringify(request)));
+  assert.ok(result.input[1].content.endsWith(dialogue.assistant));
+});
+
+for (const rotationOnly of [false, true]) {
+  test(`pack mode ${rotationOnly ? "leaves history intact on rotation alone" : "stays local on message overflow"}`, async (t) => {
+    const input = chat(4).messages;
+    const post = t.mock.fn(async () => ({}));
+    const result = await compactSession({ input }, {
+      compactionMode: "pack", enablePack: false, maxMessages: rotationOnly ? undefined : 4,
+    }, {
+      nativePost: post, compactPost: post, summaryPost: post, willRotate: calls => rotationOnly && calls === 0,
+    });
+    assert.equal(post.mock.callCount(), 0);
+    if (rotationOnly) {
+      assert.equal(result, null);
+      return;
+    }
+    assert.equal(result[COMPACTION_KIND], "pack");
+    assert.ok(result.input.length <= 4);
+    assert.match(result.input[1].content, /original_messages_json/);
+    assert.ok(result.input.at(-1).content.endsWith(input.at(-1).content));
+  });
+}
+
+test("pack mode reports only the local failure when encrypted history cannot fit", async (t) => {
+  const input = ["first", "second"].map(encrypted_content => ({ type: "compaction", encrypted_content }));
+  const body = { input: [...input, { role: "user", content: "Continue." }] };
+  const post = t.mock.fn(async () => ({}));
+  await assert.rejects(compactSession(body, { compactionMode: "pack", maxMessages: 2 }, {
+    nativePost: post, compactPost: post, summaryPost: post,
+  }), (error) => {
+    assert.ok(error instanceof CompactionError);
+    assert.deepEqual(error.attempts.map(({ method, code }) => ({ method, code })), [{ method: "pack", code: "no_safe_cut" }]);
+    return true;
+  });
+  assert.equal(post.mock.callCount(), 0);
+});
+
 test("packs old text, pins instructions, preserves current input and request controls", () => {
   const body = chat(), original = structuredClone(body), result = route(body, context());
   assert.equal(result.messages.length, 2);
@@ -303,6 +385,17 @@ test("compaction skips the extra user message while a tool call is outstanding",
   assert.deepEqual(result.input.at(-1), body.input.at(-1));
 });
 
+for (const compactionMode of ["pack", "model"] as const) {
+  test(`forced ${compactionMode} keeps an outstanding tool call and skips the extra user message`, async () => {
+    const body = toolLoop(10);
+    body.input.pop();
+    const result = await compactSession(body, {
+      compactionMode, maxMessages: 8, maxRetainedRatio: 0.1, postCompactionInput: "继续",
+    }, { summaryPost: async () => ({ choices: [{ finish_reason: "stop", message: { content: "done" } }] }) });
+    assert.deepEqual(result.input.at(-1), body.input.at(-1));
+  });
+}
+
 test("a fresh instruction keeps the last slot at the retention threshold", async () => {
   const prefix = [{ role: "user", content: "one" }, { role: "assistant", content: "ack" }];
   const latest = { role: "user", content: "latest request" };
@@ -485,14 +578,16 @@ test("forced native compaction sends the final instruction only to inference", a
   assert.deepEqual(result.input.slice(2), body.input.slice(-1));
 });
 
-test("retained count at the threshold keeps the native result", async () => {
-  const body = { model: "test", input: chat().messages };
+test("native compaction is forced only above the retention threshold", async () => {
+  const body = { model: "test", input: chat(60).messages };
   const nativePost = async () => ({ status: "completed", output: [{ type: "compaction", encrypted_content: "sealed" }] });
-  const baseline = await compactSession(body, { maxMessages: 6 }, { nativePost });
-  const result = await compactSession(body, { maxMessages: 6, maxRetainedRatio: baseline.input.length / 6 }, {
-    nativePost, summaryPost: async () => { assert.fail("The threshold is strict"); },
-  });
-  assert.deepEqual(result, baseline);
+  const compact = (maxRetainedRatio?: number) => compactSession(body, {
+    maxMessages: 100, compactionTargetRatio: 0.3, maxRetainedRatio,
+  }, { nativePost });
+  const normal = await compact();
+  assert.equal(normal.input.length, 29);
+  assert.deepEqual(await compact(0.29), normal);
+  assert.equal((await compact(0.28))[COMPACTION_KIND], "forced_compaction");
 });
 
 test("forced summary leaves the current instruction after the historical summary", async () => {
@@ -510,13 +605,140 @@ test("forced summary leaves the current instruction after the historical summary
   assert.doesNotMatch(result.input.at(-1).content, /继续/);
 });
 
+test("Responses summaries keep intervening instructions in place and split only between completed tool batches", async () => {
+  const lead = { role: "developer", content: "Initial rules" };
+  const update = { type: "message", role: "developer", content: "New rules" };
+  const active = [{ role: "system", content: "Current rules" }, { role: "user", content: "Next task" }];
+  const batches = [1, 2, 3].map(id => [
+    { type: "reasoning", encrypted_content: "state-" + id },
+    { type: "function_call", call_id: "call-" + id, name: "read", arguments: "{}" },
+    { type: "function_call_output", call_id: "call-" + id, output: "result" },
+  ]);
+  const input = [lead, ...batches[0], update, ...batches[1], ...batches[2], ...active];
+  const calls: JsonObject[][] = [];
+  const result = await compactSession({ input }, {
+    compactionMode: "model", maxMessages: 7, maxRetainedRatio: 0.8, postCompactionInput: true,
+    summary: { maxInputChars: JSON.stringify(batches[0]).length },
+  }, { summaryPost: async payload => {
+    assert.equal(payload.native, true);
+    calls.push(payload.messages.slice(1));
+    return { choices: [{ finish_reason: "stop", message: { content: "part " + calls.length } }] };
+  } });
+  assert.deepEqual(calls, batches);
+  const summary = (id: number) => ({ role: "user", content: "part " + id });
+  assert.deepEqual(result.input, [lead, summary(1), update, summary(2), summary(3), ...active]);
+});
+
+test("Responses preserves updated rules when a completed tool batch triggers a forced summary", async () => {
+  const rules = { role: "developer", content: "Keep the updated rules" };
+  const batch = toolLoop(1).input.slice(1);
+  const history = Array.from({ length: 8 }, (_, i) => ({ role: "assistant", content: "Result " + i }));
+  const input = [{ role: "user", content: "Begin" }, ...history, rules, ...batch];
+  const result = await compactSession({ input }, {
+    compactionMode: "model", maxMessages: 6, maxRetainedRatio: 0.8, compactionTargetRatio: 1,
+  }, { summaryPost: async ({ messages }) => {
+    assert.deepEqual(JSON.parse(messages[1].content), input.slice(0, 9));
+    return { choices: [{ finish_reason: "stop", message: { content: "Finished" } }] };
+  } });
+  assert.equal(result.input[0].role, "user");
+  assert.match(result.input[0].content[0].text, /"Finished"/);
+  assert.deepEqual(result.input[0].content.slice(1), [{ type: "input_text", text: input[0].content }]);
+  assert.deepEqual(result.input.slice(1), [rules, ...batch]);
+});
+
+test("repeated line summaries preserve the original request and replace the previous background", async () => {
+  const request = [{ type: "text", text: "Review this image." }, { type: "image_url", image_url: { url: "https://example.test/img" } }];
+  let messages: JsonObject[] = [{ role: "user", content: request }];
+  const tools = [
+    { role: "assistant", tool_calls: [{ id: "view", type: "function", function: { name: "view", arguments: "{}" } }] },
+    { role: "tool", tool_call_id: "view", content: "Result" },
+  ];
+  for (const summary of ["First check.", "Second check."]) {
+    const result = await compactHistory({ messages: [...messages, ...tools] }, "chat", {
+      compactionMode: "model", maxMessages: 2, maxRetainedRatio: 0.5,
+    }, { summaryPost: async () => ({ choices: [{ finish_reason: "stop", message: { content: summary } }] }) });
+    assert.ok(result);
+    messages = result.messages;
+    assert.equal(messages.length, 1);
+    assert.equal(messages[0].content[0].type, "text");
+    assert.ok(messages[0].content[0].text.includes(JSON.stringify(summary)));
+    assert.deepEqual(messages[0].content.slice(1), request);
+  }
+});
+
+test("segmented summaries keep the active tool turn when earlier ranges suffice", async () => {
+  const rule = { role: "developer", content: "Updated rules" };
+  const history = chat(3).messages.slice(1, -1);
+  const active = toolLoop(3).input;
+  const input = [...history, rule, ...history, ...active];
+  const calls: JsonObject[][] = [];
+  const result = await compactSession({ input }, {
+    compactionMode: "model", maxMessages: 10, maxRetainedRatio: 0.5,
+  }, { summaryPost: async ({ messages }) => {
+    calls.push(JSON.parse(messages[1].content));
+    return { choices: [{ finish_reason: "stop", message: { content: "Done." } }] };
+  } });
+  assert.deepEqual(calls, [history, history]);
+  assert.deepEqual(result.input.slice(-active.length), active);
+});
+
+test("Responses selects the rotation format only when the planned summaries actually trigger rotation", async () => {
+  const history = chat(3).messages.slice(1, -1);
+  const rule = { role: "developer", content: "Updated rules" };
+  const current = { role: "user", content: "Next task" };
+  const input = [...history.slice(0, 2), rule, ...history, rule, ...history, current];
+  const prompts: string[] = [];
+  const result = await compactSession({ input }, {
+    compactionMode: "model", maxMessages: 10, compactionTargetRatio: 1,
+    messageLimitFormat: "dialogue", sessionRotationFormat: "line",
+  }, {
+    willRotate: calls => calls >= 2,
+    summaryPost: async ({ messages }) => {
+      prompts.push(messages[0].content);
+      return { choices: [{ finish_reason: "stop", message: { content: "part " + prompts.length } }] };
+    },
+  });
+  assert.equal(prompts.length, 2);
+  for (const prompt of prompts) assert.match(prompt, /one line/);
+  assert.deepEqual(result.input, [...history.slice(0, 2), rule, { role: "user", content: "part 1" },
+    rule, { role: "user", content: "part 2" }, current]);
+});
+
+test("Responses can summarize one later range without sending earlier instructions or encrypted calls to another provider", async () => {
+  const pinned = [
+    { role: "user", content: "Earlier task" }, { role: "assistant", content: "Done" },
+    { role: "system", content: "Updated rules" }, { type: "reasoning", encrypted_content: "opaque" },
+    ...toolLoop(1).input.slice(1),
+  ];
+  const history = chat(5).messages.slice(1, -1);
+  const current = { role: "user", content: "Next task" };
+  const result = await compactSession({ input: [...pinned, ...history, current] }, {
+    compactionMode: "model", maxMessages: 9, compactionTargetRatio: 1, summary: { provider: "helper" },
+  }, { summaryPost: async payload => {
+    assert.deepEqual(JSON.parse(payload.messages[1].content), history);
+    return { choices: [{ finish_reason: "stop", message: { content: "Finished" } }] };
+  } });
+  assert.deepEqual(result.input, [...pinned, { role: "user", content: "Finished" }, current]);
+});
+
+test("Responses checks segmented summary capacity before sending protected items or splitting tool batches", async () => {
+  const batch = toolLoop(2).input;
+  batch.splice(2, 0, { role: "developer", content: "Keep this in the tool batch" });
+  const input = [...batch, { role: "user", content: "Protected" }, { role: "user", content: "Current" }];
+  let calls = 0;
+  await assert.rejects(compactSession({ input }, { compactionMode: "model", maxMessages: 4, maxRetainedRatio: 0.5 }, {
+    protectedItems: 2, summaryPost: async () => { calls++; throw new Error("unexpected summary"); },
+  }), (error: CompactionError) => error.attempts[0].code === "no_safe_cut");
+  assert.equal(calls, 0);
+});
+
 test("forced same-provider summary consumes encrypted history as native input", async () => {
   const body = { model: "test", input: chat().messages };
   body.input.splice(2, 0, { type: "compaction", encrypted_content: "sealed-history" });
   const result = await compactSession(body, { maxMessages: 6, maxRetainedRatio: 0.2, enablePack: false }, {
     summaryPost: async (payload) => {
       assert.equal(payload.native, true);
-      assert.deepEqual(payload.messages.slice(1, -1), body.input.slice(1, -1));
+      assert.deepEqual(payload.messages.slice(1), body.input.slice(1, -1));
       return { choices: [{ finish_reason: "stop", message: { content: "Keep the requirements." } }] };
     },
   });

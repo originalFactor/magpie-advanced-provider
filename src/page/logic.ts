@@ -394,9 +394,9 @@ declare var AutocompactLogic: PageLogic;
     if (cfg.protocol !== undefined && !PROTOCOLS.includes(cfg.protocol)) add("protocol", "必须是 responses、chat 或 anthropic");
     int("maxMessages", cfg.maxMessages, { min: 0, max: 100000 });
     int("maxRequests", cfg.maxRequests, { min: 0, max: 100000 });
-    if (cfg.compactionMode !== undefined && !["off", "responses", "model"].includes(cfg.compactionMode)) add("compactionMode", "必须是 off、responses 或 model");
+    if (cfg.compactionMode !== undefined && !["off", "responses", "model", "pack"].includes(cfg.compactionMode)) add("compactionMode", "必须是 off、responses、model 或 pack");
     if (cfg.messageLimitFormat !== undefined && !["line", "dialogue"].includes(cfg.messageLimitFormat)) add("messageLimitFormat", "必须是 line 或 dialogue");
-    if (cfg.sessionRotationFormat !== undefined && !["off", "line", "dialogue"].includes(cfg.sessionRotationFormat)) add("sessionRotationFormat", "必须是 off、line 或 dialogue");
+    if (cfg.sessionRotationFormat !== undefined && !["off", "line", "dialogue", "newSession"].includes(cfg.sessionRotationFormat)) add("sessionRotationFormat", "必须是 off、dialogue、newSession 或 line");
     int("timeoutMs", cfg.timeoutMs, { min: 100 });
     if (cfg.retry !== undefined) {
       if (!isObj(cfg.retry)) add("retry", "必须是对象");
@@ -732,7 +732,8 @@ declare var AutocompactLogic: PageLogic;
         if (cfg.enableSearch === true && !["responses", "anthropic"].includes(protocol)) add(scope, "enableSearch", "仅支持 responses 和 anthropic 上游");
       }
       const summary = cfg.summary;
-      if (cfg.compactionMode !== "off" && cfg.compactionMode !== "responses" && isObj(summary) && !summary.useCurrentModel && !hasLayerError(scope, "summary")) {
+      const summarizeOnRotation = cfg.maxRequests && cfg.sessionRotationFormat && cfg.sessionRotationFormat !== "off";
+      if ((!cfg.compactionMode || cfg.compactionMode === "model" || summarizeOnRotation) && isObj(summary) && !summary.useCurrentModel && !hasLayerError(scope, "summary")) {
         if (summary.provider === undefined || summary.provider === id) {
           if (summary.useCurrentModel === false && !summary.model) add(scope, "summary.model", "请选择或填写压缩模型");
         } else if (typeof summary.provider === "string" && ID_RE.test(summary.provider)) {

@@ -32,12 +32,13 @@ export interface Section {
 }
 
 /** 生成当前选中图层的表单分区。 */
-export function buildSections(provider: boolean, protocol: PageProtocol | undefined, mode: string | undefined, summary: PageObject): Section[] {
+export function buildSections(provider: boolean, protocol: PageProtocol | undefined, mode: string | undefined, summary: PageObject,
+  rotation?: string, messageFormat?: string): Section[] {
   const notResponses = protocol !== undefined && protocol !== "responses";
   const bool = (path: string[], label: string, hint: string, extra: Partial<SectionField> = {}): SectionField =>
     ({ type: "bool", path, label, hint, ...extra });
-  const formats = { line: "一行", dialogue: "对话" };
-  const rotationFormats = { off: "仅轮换，不压缩", ...formats };
+  const summarizeOnRotation = rotation && rotation !== "off";
+  const useModel = mode === "model" || summarizeOnRotation;
   const defaultCurrent = !(summary.model || summary.provider);
   const useCurrent = summary.useCurrentModel ?? defaultCurrent;
   const modelFields: SectionField[] = [
@@ -84,23 +85,25 @@ export function buildSections(provider: boolean, protocol: PageProtocol | undefi
       { title: "模型", desc: "自动获取、ID 列表或手动声明。", fields: [{ type: "models", path: ["models"], label: "模型列表", wide: true }] },
     ] : []),
     { title: "压缩策略", fields: [
-      { type: "select", path: ["compactionMode"], label: "压缩模式", rerender: true, def: "按阶段设置",
-        options: provider && notResponses && mode !== "responses" ? ["off", "model"] : ["off", "responses", "model"],
-        labels: { off: "关", responses: "Responses 压缩", model: "使用模型压缩" } },
-      ...(mode === "model" ? modelFields : []),
-      ...(mode !== "off" ? [
-        { type: "int", path: ["maxMessages"], label: "消息数上限", min: 0, max: 100000, def: 0, hint: "0 关闭消息数限制。" },
-        { type: "select", path: ["messageLimitFormat"], label: "消息超限后", options: Object.keys(formats), labels: formats, def: mode ? "line" : "按阶段设置" },
+      { type: "int", path: ["maxMessages"], label: "消息数上限", min: 0, max: 100000, def: 0, hint: "0 关闭消息数限制。" },
+      { type: "select", path: ["compactionMode"], label: "消息超限后", rerender: true, def: "按顺序尝试",
+        options: provider && notResponses && mode !== "responses" ? ["off", "model", "pack"] : ["off", "responses", "model", "pack"],
+        labels: { off: "关闭", responses: "Responses 原生压缩", model: "使用模型压缩", pack: "本地打包（pack）" } },
+      ...(messageFormat !== undefined ? [
+        { type: "select", path: ["messageLimitFormat"], label: "消息压缩格式", options: ["line", "dialogue"], labels: { line: "单行摘要", dialogue: "对话" } },
       ] : []),
-      { type: "int", path: ["maxRequests"], label: "session ID 轮换（调用数）", min: 0, max: 100000, def: 0, hint: "同供应商的压缩调用计入次数，0 关闭轮换。" },
-      ...(mode !== "off" ? [
-        { type: "select", path: ["sessionRotationFormat"], label: "SID 轮换后", options: Object.keys(rotationFormats), labels: rotationFormats, def: mode ? "line" : "off" },
+      { type: "int", path: ["maxRequests"], label: "调用次数上限", min: 0, max: 100000, def: 0, hint: "同供应商的压缩调用计入次数，0 关闭轮换。" },
+      { type: "select", path: ["sessionRotationFormat"], label: "调用次数超限后", rerender: true, def: "off",
+        options: ["off", "dialogue", "newSession", ...(rotation === "line" ? ["line"] : [])],
+        labels: { off: "仅轮换会话 ID", dialogue: "压缩并重建短对话", newSession: "总结后开启新会话", line: "单行摘要" } },
+      ...(useModel ? modelFields : []),
+      ...(mode !== "off" || summarizeOnRotation ? [
         { type: "ratio", path: ["compactionTargetRatio"], label: "压缩目标比例", min: 0, max: 1, def: 0.5 },
         { type: "ratio", path: ["maxRetainedRatio"], label: "强制压缩阈值", min: 0, max: 1, hint: "保留比例超过此值时强制压缩历史，保留当前用户指令。" },
         ...(!mode ? [bool(["enablePack"], "启用 pack", "所有压缩方式失败时返回 422。", { def: true })] : []),
-        bool(["compactionNotice"], "压缩后输出提示", "", { def: false }),
+        bool(["compactionNotice"], "压缩提示", "", { def: false }),
       ] : []),
-      bool(["sessionRotationNotice"], "SID 轮换提示", "仅在客户端显示。", { def: false }),
+      bool(["sessionRotationNotice"], "会话 ID 轮换提示", "", { def: false }),
       { type: "prompt", path: ["postCompactionInput"], label: "追加用户输入", wide: true, customPrefill: DEFAULT_POST_COMPACTION_INPUT,
         hint: `内置内容为“${DEFAULT_POST_COMPACTION_INPUT}”。自定义内容按原文发送。` },
       { type: "events", path: ["postCompactionEvents"], label: "追加时机", wide: true,
@@ -108,12 +111,13 @@ export function buildSections(provider: boolean, protocol: PageProtocol | undefi
       ...(mode !== "off" ? [{ type: "prompt", path: ["contextWindowPrompt"], label: "节约上下文提示词", wide: true, customPrefill: CONTEXT_WINDOW_PROMPT,
         hint: "仅在消息数上限大于 0 时生效。自定义提示词中的 {n} 会替换为该上限。" }] : []),
     ] },
-    ...(!mode || mode === "model" ? [{ title: "摘要", fields: [
-      ...(!mode ? [bool(["summary", "enabled"], "启用摘要", "", { def: true }), ...modelFields] : []),
+    ...(!mode || useModel ? [{ title: "摘要", fields: [
+      ...(!mode ? [bool(["summary", "enabled"], "消息超限时启用摘要", "", { def: true })] : []),
+      ...(!useModel ? modelFields : []),
       { type: "int", path: ["summary", "timeoutMs"], label: "摘要超时（ms）", min: 0, def: 25000 },
       { type: "int", path: ["summary", "maxTokens"], label: "摘要输出 token 上限", min: 0, def: 2048, hint: "0 表示不限制，由上游决定。" },
       { type: "int", path: ["summary", "maxInputChars"], label: "摘要输入字符上限", min: 0, def: 200000, hint: "0 为不限。" },
-      { type: "textarea", path: ["summary", "prompt"], label: "摘要提示词", wide: true, rows: 4, hint: "留空使用内置提示词。插件按所选格式补充输出要求。" },
+      { type: "textarea", path: ["summary", "prompt"], label: "摘要提示词", wide: true, rows: 4, hint: "留空使用内置提示词。" },
     ] }] : []),
     ...(!mode || mode === "responses" ? [{ title: "Responses 原生压缩", note: notResponses ? "仅 responses 协议生效。" : "", fields: [
       ...(!mode ? [bool(["responses", "enabled"], "启用原生压缩", "关闭后直接进入摘要。", { def: true })] : []),

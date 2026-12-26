@@ -331,8 +331,9 @@ export function providerBalanceCredentials(config: JsonObject, id: string) {
   }));
 }
 
-export function resolveSummaryProvider(summary: JsonObject | undefined, currentId: string, providers: Record<string, ProviderConfig> = {}, mode?: Policy["compactionMode"]): SummaryTarget | null {
-  if (mode === "off" || mode === "responses") return null;
+export function resolveSummaryProvider(summary: JsonObject | undefined, currentId: string, providers: Record<string, ProviderConfig> = {},
+  mode?: Policy["compactionMode"], rotation?: Policy["sessionRotationFormat"]): SummaryTarget | null {
+  if (mode && mode !== "model" && (!rotation || rotation === "off")) return null;
   validateSummary(summary);
   const id = summary?.provider;
   if (summary?.useCurrentModel) return null;
@@ -421,9 +422,9 @@ export function providerSettings(raw: JsonObject, id: string) {
     || config.compactionTargetRatio <= 0 || config.compactionTargetRatio > 1)) throw new Error("compactionTargetRatio 必须大于 0 且不大于 1");
   if (config.compactionNotice !== undefined && typeof config.compactionNotice !== "boolean") throw new Error("compactionNotice must be a boolean");
   if (config.sessionRotationNotice !== undefined && typeof config.sessionRotationNotice !== "boolean") throw new Error("sessionRotationNotice 必须是布尔值");
-  if (config.compactionMode !== undefined && !["off", "responses", "model"].includes(config.compactionMode)) throw new Error("compactionMode 必须是 off、responses 或 model");
+  if (config.compactionMode !== undefined && !["off", "responses", "model", "pack"].includes(config.compactionMode)) throw new Error("compactionMode 必须是 off、responses、model 或 pack");
   if (config.messageLimitFormat !== undefined && !["line", "dialogue"].includes(config.messageLimitFormat)) throw new Error("messageLimitFormat 必须是 line 或 dialogue");
-  if (config.sessionRotationFormat !== undefined && !["off", "line", "dialogue"].includes(config.sessionRotationFormat)) throw new Error("sessionRotationFormat 必须是 off、line 或 dialogue");
+  if (config.sessionRotationFormat !== undefined && !["off", "line", "dialogue", "newSession"].includes(config.sessionRotationFormat)) throw new Error("sessionRotationFormat 必须是 off、dialogue、newSession 或 line");
   const events = config.postCompactionEvents;
   if (events !== undefined && (!Array.isArray(events) || !events.length || new Set(events).size !== events.length
     || events.some((event) => event !== "compaction" && event !== "sessionRotation")))
