@@ -7,6 +7,7 @@ import { BODY_LIMIT, nonEmptyMessages, readText } from "./session-http.ts";
 import { stripNoticeParts } from "./compaction-notice.ts";
 import { FAILURE_BODY_LIMIT } from "./request-history.ts";
 import { SessionStore, hash } from "./session-store.ts";
+import { failureMessage } from "./diagnostics.ts";
 import { TAKEOVER_PROVIDER_ID, TAKEOVER_SYNTHETIC_KEY_ID, type TakeoverModelMetadata, type TakeoverRoutingConfig } from "./takeover-config.ts";
 import {
   TranslationError, collectStreamResponse, encodeInferenceRequest, encodeInferenceResponse, encodeStream, opaqueSource, parseInferenceRequest,
@@ -146,11 +147,10 @@ function connectionDetail(error: unknown, candidate: Candidate): ErrorDetail {
   const source = (error ?? {}) as { code?: unknown; name?: unknown; message?: unknown; cause?: { code?: unknown; name?: unknown; message?: unknown } };
   const codeValue = source.cause?.code ?? source.code;
   const code = typeof codeValue === "string" && codeValue ? codeValue : undefined;
-  if (code) return { code, message: code };
   const nameValue = source.name ?? source.cause?.name;
-  if (typeof nameValue === "string" && nameValue && nameValue !== "Error") return { code: nameValue, message: nameValue };
-  if (typeof source.message === "string" && source.message) return { message: withoutSecrets(source.message, candidate.key) };
-  return { message: "Upstream connection failed" };
+  const name = typeof nameValue === "string" && nameValue && nameValue !== "Error" ? nameValue : undefined;
+  const message = failureMessage(error) || code || name || "Upstream connection failed";
+  return { ...(code || name ? { code: code ?? name } : {}), message: withoutSecrets(message, candidate.key) };
 }
 
 function transportFailure(text: string, status: number): (ErrorDetail & { error: string }) | null {
@@ -164,7 +164,8 @@ function transportFailure(text: string, status: number): (ErrorDetail & { error:
   if (/cancelled|aborted|abort/i.test(reason) || /\babort/i.test(message)) return { error: "cancelled", status: 499, message: "请求已取消" };
   const code = reason && reason !== "UPSTREAM_CONNECTION_ERROR" && reason !== "other" ? reason
     : /\b(ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|ENOTFOUND|EAI_AGAIN|UND_ERR_SOCKET|UND_ERR_CONNECT_TIMEOUT|ERR_HTTP2_STREAM_ERROR|ERR_HTTP2_SESSION_ERROR|ConnectionClosed|ConnectionReset|TIMEOUT)\b/.exec(message)?.[1];
-  if (code || status === 502 || reason === "UPSTREAM_CONNECTION_ERROR") return { error: "network_error", status: 502, ...(code ? { code } : {}), message: code ?? "Upstream connection failed" };
+  const detail = message.replace(/^Session request could not be completed safely(?:\s*\([^)]*\))?(?::\s*)?/, "").trim();
+  if (code || status === 502 || reason === "UPSTREAM_CONNECTION_ERROR") return { error: "network_error", status: 502, ...(code ? { code } : {}), message: detail && detail !== code ? detail : code ?? "Upstream connection failed" };
   return null;
 }
 
@@ -771,7 +772,7 @@ export class TakeoverRouter {
           const source = (error ?? {}) as { code?: unknown; name?: unknown; message?: unknown; cause?: { code?: unknown; name?: unknown } };
           const codeValue = source.cause?.code ?? source.code ?? source.name;
           const code = typeof codeValue === "string" && codeValue && codeValue !== "Error" ? codeValue : undefined;
-          const message = code ?? (typeof source.message === "string" && source.message ? source.message : "上游流读取失败");
+          const message = failureMessage(error) || code || "上游流读取失败";
           failure = { error: "incomplete", message, ...(code ? { code } : {}), parts };
         }
       }

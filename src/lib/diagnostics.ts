@@ -29,7 +29,14 @@ interface Failure {
   name?: string;
   status?: number;
   code?: string;
-  cause?: { code?: string };
+  cause?: { name?: string; code?: string };
+}
+
+interface ErrorLike {
+  name?: unknown;
+  code?: unknown;
+  message?: unknown;
+  cause?: unknown;
 }
 
 export function failureDetails(caught: unknown, signal: AbortSignal) {
@@ -37,7 +44,7 @@ export function failureDetails(caught: unknown, signal: AbortSignal) {
   if (signal.aborted) return { reason: signal.reason?.name === "TimeoutError" ? "request_timeout" : "cancelled" };
   if (error?.name === "TimeoutError") return { reason: "attempt_timeout" };
   if (error && Number.isInteger(error.status)) return { reason: "http_error", status: error.status };
-  const code = error?.cause?.code ?? error?.code;
+  const code = error?.cause?.code ?? error?.code ?? (error?.cause?.name ?? error?.name);
   return { reason: code && NETWORK_CODES.has(code) ? code : "other" };
 }
 
@@ -47,8 +54,31 @@ export function failureCode(caught: unknown) {
   const error = caught as Failure | null;
   if (error?.name === "TimeoutError") return "TIMEOUT";
   if (error?.name === "AbortError") return "CANCELLED";
-  const code = error?.cause?.code ?? error?.code;
+  const code = error?.cause?.code ?? error?.code ?? (error?.cause?.name ?? error?.name);
   return code && NETWORK_CODES.has(code) ? code : "UPSTREAM_CONNECTION_ERROR";
+}
+
+export function failureMessage(caught: unknown) {
+  if (typeof caught === "string") return caught.trim().slice(0, 4096);
+  if (!caught || typeof caught !== "object") return "";
+  const seen = new Set<unknown>();
+  let code = "", name = "", text = "", current: unknown = caught;
+  for (let depth = 0; depth < 5 && current && typeof current === "object" && !seen.has(current); depth++) {
+    seen.add(current);
+    const error = current as ErrorLike;
+    if (!code) {
+      const candidate = typeof error.code === "string" && error.code.trim() ? error.code.trim()
+        : typeof error.name === "string" && NETWORK_CODES.has(error.name.trim()) ? error.name.trim() : "";
+      if (candidate) code = candidate;
+    }
+    if (!name && typeof error.name === "string" && error.name.trim() && error.name !== "Error") name = error.name.trim();
+    const message = typeof error.message === "string" ? error.message.trim() : "";
+    if (message.length > text.length) text = message;
+    current = error.cause;
+  }
+  if (code && text && !text.includes(code)) return `${code}: ${text}`.slice(0, 4096);
+  if (text) return text.slice(0, 4096);
+  return (code || name).slice(0, 4096);
 }
 
 export function createDiagnosticLog(provider: string, protocol: Protocol) {

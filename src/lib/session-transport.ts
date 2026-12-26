@@ -19,7 +19,7 @@ import { readNativeResponse } from "./native.ts";
 import { historyPrefixKeys, inputDigest } from "./history-cache.ts";
 import { clientSessionKey, mappedRequest } from "./session-identity.ts";
 import { SessionStore, SessionLocks, hash } from "./session-store.ts";
-import { createDiagnosticLog, describeItems, failureCode, failureDetails } from "./diagnostics.ts";
+import { createDiagnosticLog, describeItems, failureCode, failureDetails, failureMessage } from "./diagnostics.ts";
 import { createUpstreamFallback } from "./upstream-fallback.ts";
 import { HTTPError, idleTimeout, fetchProgress } from "./session-request.ts";
 import { FAILURE_BODY_LIMIT } from "./request-history.ts";
@@ -162,7 +162,8 @@ export async function createSessionTransport(options: PolicyOptions,
     try {
       const resolvedAccountId = accountId ?? attempt.accountId ?? "unknown";
       await failureSink.recordFailure(provider, resolvedAccountId, { at: Date.now(), method: attempt.method, url: attempt.url,
-        status: attempt.status ?? null, contentType: attempt.contentType ?? null, error, errorMessage,
+        status: attempt.status ?? null, contentType: attempt.contentType ?? null, error,
+        errorMessage: errorMessage === null ? null : redactText(provider, errorMessage, 4096),
         requestHeaders: attempt.requestHeaders === undefined ? null : redactHeaders(provider, attempt.requestHeaders),
         requestBody: attempt.requestBody === null ? null : redactText(provider, attempt.requestBody),
         responseHeaders: attempt.responseHeaders === undefined ? null : redactHeaders(provider, attempt.responseHeaders),
@@ -309,6 +310,12 @@ export async function createSessionTransport(options: PolicyOptions,
     const trackResponse = (provider: string, attempt: FailureAttempt, response: Response, accountId?: string) => {
       if (!response.body) return response;
       const reader = response.body.getReader(), decoder = new TextDecoder();
+      const eventErrorText = (value: unknown): string => {
+        if (typeof value === "string") return value.trim();
+        if (!value || typeof value !== "object" || Array.isArray(value)) return "";
+        const record = value as JsonObject;
+        return eventErrorText(record.message) || eventErrorText(record.code) || eventErrorText(record.type);
+      };
       const recentChunks: string[] = [];
       let recentLength = 0, recorded = false, successful = false, pendingCR = false, stopReason: string | undefined;
       let lineChunks: string[] = [], lineLength = 0, lineOverflow = false;
@@ -338,10 +345,10 @@ export async function createSessionTransport(options: PolicyOptions,
         }
       };
       const recentText = () => recentChunks.join("");
-      const record = async (body: string, status: "sse_error" | "incomplete") => {
+      const record = async (body: string, status: "sse_error" | "incomplete", detail?: string) => {
         if (recorded || successful) return; recorded = true;
         await reportFailure(provider, responseFailure(attempt, response, body), status,
-          status === "sse_error" ? "上游返回了 SSE 错误事件" : "流在上游返回终态前中断", accountId);
+          detail?.trim() || (status === "sse_error" ? "上游返回了 SSE 错误事件" : "流在上游返回终态前中断"), accountId);
       };
       const appendData = (value: string) => {
         if (value.startsWith(" ")) value = value.slice(1);
@@ -379,7 +386,7 @@ export async function createSessionTransport(options: PolicyOptions,
           if (eventType === "error" || eventType === "response.failed" || eventType === "response.cancelled"
             || reply.type === "error" || reply.type === "response.failed" || reply.type === "response.cancelled"
             || reply.error || reply.status === "failed" || reply.status === "cancelled") {
-            if (!successful) void record(recentText(), "sse_error");
+            if (!successful) void record(recentText(), "sse_error", eventErrorText(reply.error) || eventErrorText(event.error) || eventErrorText(event.message));
           } else if (terminal && !successful) successful = true;
           return;
         }
@@ -468,11 +475,14 @@ export async function createSessionTransport(options: PolicyOptions,
             inspectChunk(decoder.decode(part.value, { stream: true }));
             controller.enqueue(part.value);
           } catch (error) {
-            if (!recorded && !successful) void record(recentText() || (error instanceof Error ? error.message : ""), "incomplete");
+            if (!recorded && !successful) void record(recentText(), "incomplete", failureMessage(error));
             controller.error(error);
           }
         },
-        async cancel(reason) { if (!recorded && !successful) void record(recentText() || String(reason ?? ""), "incomplete"); await reader.cancel(reason); },
+        async cancel(reason) {
+          if (!recorded && !successful) void record(recentText(), "incomplete", reason === undefined || reason === null ? undefined : failureMessage(reason) || String(reason));
+          await reader.cancel(reason);
+        },
       });
       return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
     };
@@ -519,7 +529,7 @@ export async function createSessionTransport(options: PolicyOptions,
           if (error instanceof WebSocketUnavailableError) {
             if (!error.silent) await reportFailure(failureProvider, attemptInfo, "WEBSOCKET_UNAVAILABLE", error.message, incomingAccountId);
           } else await reportFailure(failureProvider, attemptInfo,
-            failureCode(error), error instanceof Error ? error.message : String(error), incomingAccountId);
+            failureCode(error), failureMessage(error) || (error instanceof Error ? error.message : String(error)), incomingAccountId);
           throw error;
         }
       };

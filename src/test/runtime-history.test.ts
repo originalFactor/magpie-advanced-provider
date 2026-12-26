@@ -82,6 +82,65 @@ test("failure records retain upstream request and response details for current-d
   assert.doesNotMatch(JSON.stringify(failures), /secret-key/);
 });
 
+test("streaming socket resets retain the detailed network error", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "provider-runtime-stream-reset-"));
+  const file = join(directory, "request-history", "requests.sqlite");
+  const previous = globalThis.fetch;
+  const detail = "The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch().";
+  globalThis.fetch = async () => {
+    const encoder = new TextEncoder();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: "response.created", response: { id: "resp_stream", status: "in_progress" } })}\n\n`));
+      },
+      pull(controller) {
+        controller.error(Object.assign(new Error(`${detail} secret-key`), { code: "ECONNRESET" }));
+      },
+    });
+    return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+  };
+  const runtime = prepareRuntime({ providers: { a: { baseURL: "https://example.test/v1", key: "secret-key", models: ["m"], balance: false } } }, { requestHistoryFile: file });
+  t.after(async () => { globalThis.fetch = previous; await runtime.retire(); await rm(directory, { recursive: true, force: true }); });
+  const response = await runtime.forward("a", "key-1", new Request("http://127.0.0.1/internal/providers/a/accounts/key-1/v1/responses", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "m", stream: true, input: [{ role: "user", content: "hello" }] }),
+  }));
+  assert.equal(response.status, 200);
+  await assert.rejects(() => response.text());
+  let failures = await runtime.failures!();
+  for (let i = 0; i < 200 && !failures.length; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    failures = await runtime.failures!();
+  }
+  assert.equal(failures.length, 1);
+  assert.equal(failures[0].error, "incomplete");
+  assert.equal(failures[0].errorMessage, `ECONNRESET: ${detail} [REDACTED]`);
+  assert.match(failures[0].responseBody ?? "", /response\.created/);
+  assert.doesNotMatch(JSON.stringify(failures), /secret-key/);
+});
+
+test("nested fetch failures retain their detailed cause in failure records", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "provider-runtime-nested-error-"));
+  const file = join(directory, "request-history", "requests.sqlite");
+  const previous = globalThis.fetch;
+  const detail = "The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch().";
+  globalThis.fetch = async () => {
+    throw Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error(detail), { code: "ECONNRESET" }) });
+  };
+  const runtime = prepareRuntime({ providers: { a: { baseURL: "https://example.test/v1", key: "fake", models: ["m"], balance: false } } }, { requestHistoryFile: file });
+  t.after(async () => { globalThis.fetch = previous; await runtime.retire(); await rm(directory, { recursive: true, force: true }); });
+  const response = await runtime.forward("a", "key-1", new Request("http://127.0.0.1/internal/providers/a/accounts/key-1/v1/responses", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "m", input: [{ role: "user", content: "hello" }] }),
+  }));
+  assert.equal(response.status, 502);
+  await response.text();
+  const failures = await runtime.failures!();
+  assert.equal(failures.length, 1);
+  assert.equal(failures[0].error, "ECONNRESET");
+  assert.equal(failures[0].errorMessage, `ECONNRESET: ${detail}`);
+});
+
 test("pool fallback records one final attribution under the selected virtual key without storing secrets", async t => {
   const directory = await mkdtemp(join(tmpdir(), "provider-pool-history-"));
   const previous = globalThis.fetch;

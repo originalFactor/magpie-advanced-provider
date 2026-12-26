@@ -385,9 +385,10 @@ test("无法恢复时返回最后错误的详细状态与 message", async (t) =>
 });
 
 test("接管路由失败记录覆盖 network/http/mid-response 并脱敏", async (t) => {
+  const detail = "The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch().";
   const directory = await withMock(t, async (input) => {
     const url = String(input);
-    if (url.startsWith("https://a.example/")) throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNRESET" } });
+    if (url.startsWith("https://a.example/")) throw Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error(detail), { code: "ECONNRESET" }) });
     if (url.startsWith("https://c.example/")) return Response.json({ error: { message: "quota exhausted secret-key-c" } }, { status: 503 });
     const encoder = new TextEncoder();
     const chunks = [
@@ -424,8 +425,9 @@ test("接管路由失败记录覆盖 network/http/mid-response 并脱敏", async
   assert.doesNotMatch(serialized, /secret-key-a|secret-key-b|secret-key-c|client-token/);
   assert.match(serialized, /mid broke \[REDACTED\]/);
   assert.ok(takeover.some((item) => item.error === "upstream_failed" && item.status === 503 && item.responseBody?.includes("quota exhausted")));
-  assert.ok(takeover.some((item) => item.error === "sse_error" && item.responseBody?.includes("response.failed")));
-  assert.ok(takeover.some((item) => item.error === "network_error" && item.errorMessage === "ECONNRESET"));
+  assert.ok(takeover.some((item) => item.error === "sse_error" && item.errorMessage === "mid broke [REDACTED]" && item.responseBody?.includes("response.failed")));
+  assert.ok(takeover.some((item) => item.error === "network_error" && item.errorMessage === `ECONNRESET: ${detail}`));
+  assert.ok(failures.some((item) => item.providerId === "a" && item.error === "ECONNRESET" && item.errorMessage === `ECONNRESET: ${detail}`));
   await runtime.retire();
 });
 

@@ -1,5 +1,5 @@
 import { HTTPError } from "./session-request.ts";
-import { failureCode } from "./diagnostics.ts";
+import { failureCode, failureMessage } from "./diagnostics.ts";
 import type { Policy } from "./core.ts";
 import { stripCompactionNotice } from "./compaction-notice.ts";
 import { CONTEXT_WINDOW_PROMPT } from "./compaction-prompts.ts";
@@ -109,7 +109,9 @@ export function errorBody(error: unknown, req: Request, policy: { stateful?: { a
   const failures = (error as CompactionError | null)?.attempts;
   if (!failures) {
     const code = failureCode(error);
-    return { type: "magpie_autocompact_error", code: "session_transport_error", message: `Session request could not be completed safely (${code})`, reason: code };
+    const detail = clean(failureMessage(error));
+    return { type: "magpie_autocompact_error", code: "session_transport_error",
+      message: detail ? `Session request could not be completed safely: ${detail}` : `Session request could not be completed safely (${code})`, reason: code };
   }
   const attempts = failures.map((attempt) => ({ ...attempt, code: clean(attempt.code), message: clean(attempt.message) }));
   return { type: "magpie_autocompact_error", code: "compaction_failed",
