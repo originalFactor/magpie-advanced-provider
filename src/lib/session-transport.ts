@@ -217,6 +217,8 @@ export async function createSessionTransport(options: PolicyOptions,
       && !(searchEnabled && route === "alpha/search")) throw new HTTPError(404, "not_found", "Unknown or disabled provider route");
     else if (protocol !== "responses" && route !== endpoint && !/^models(?:\/.*)?$/.test(route)) throw new HTTPError(400, "unsupported_protocol_route", "This upstream only supports its configured message endpoint; native Responses compaction is disabled");
     let headers = headersFrom(req.headers);
+    const codex = protocol === "responses" && (headers.has("x-codex-window-id")
+      || /^codex(?:\b|_)/i.test(headers.get("originator") ?? headers.get("user-agent") ?? ""));
     if (policy.stateful.apiKeyEnv) {
       const key = process.env[policy.stateful.apiKeyEnv];
       if (!key) throw new HTTPError(503, "missing_credential", "Configured upstream credential is unavailable");
@@ -490,6 +492,12 @@ export async function createSessionTransport(options: PolicyOptions,
       }
       const failureProvider = upstreamPolicy === policy ? provider : upstreamPolicy.id ?? provider;
       const attempt = async (target: string | URL, outgoing: RequestInit, send: TransportFetch = fetchImpl) => {
+        if (codex && globalThis.Bun && upstreamPolicy === policy && send === fetchImpl) {
+          // The host strips Accept-Encoding and Bun adds Connection: keep-alive by default.
+          const requestHeaders = new Headers(outgoing.headers);
+          requestHeaders.set("accept-encoding", req.headers.get("accept-encoding") ?? "zstd,gzip");
+          outgoing = { ...outgoing, headers: requestHeaders, keepalive: false };
+        }
         const attemptInfo = failureAttempt(failureProvider, outgoing.method ?? "GET", String(target), outgoing.headers, outgoing.body, incomingAccountId);
         try {
           const response = await fetchProgress(
@@ -546,9 +554,13 @@ export async function createSessionTransport(options: PolicyOptions,
         client.prefix = progress;
         await progress.progress();
       } : undefined;
-      const options: CompactionCallbacks = { signal, summarySameProvider: !context.target, willRotate,
-        onFailure: diagnostic ? (method, durationMs, error) => diagnostic({ event: "compaction_attempt_failed",
-          method, durationMs, ...failureDetails(error, signal) }) : undefined };
+      const options: CompactionCallbacks = {
+        signal, summarySameProvider: !context.target, willRotate,
+        onFailure(method, durationMs, error) {
+          if (method === "summary" && rotated && !context.target) rotateUpstreamSession();
+          diagnostic?.({ event: "compaction_attempt_failed", method, durationMs, ...failureDetails(error, signal) });
+        },
+      };
       try {
         const result = await withKeepalive(controller, signal, pulse, (onProgress) => run(onProgress, options));
         // Start inference on a clean session after the handoff model read the old history.

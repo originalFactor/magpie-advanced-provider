@@ -1074,7 +1074,7 @@ test("silent summary sends periodic empty deltas without renewing its deadline",
   assert.equal((await next()).delta, "");
   t.mock.timers.tick(5000);
   assert.equal(signal.aborted, true);
-  assert.equal((await next()).code, "compaction_failed");
+  assert.equal((await next()).response.error.code, "compaction_failed");
   assert.equal((await reader.read()).done, true);
 });
 
@@ -1106,11 +1106,15 @@ test("empty client progress cannot extend a stalled internal upstream deadline",
   });
   const response = await f.request({ input: loopHistory(), stream: true });
   const reader = response.body.getReader();
-  assert.equal(streamEvents(new TextDecoder().decode((await reader.read()).value)).find((event) => event.type === "response.output_text.delta").delta, "");
+  const progress = streamEvents(new TextDecoder().decode((await reader.read()).value));
+  assert.equal(progress.at(-1).delta, "");
   const failure = streamEvents(new TextDecoder().decode((await reader.read()).value)).at(-1);
-  assert.equal(failure.type, "error");
-  assert.equal(failure.code, "compaction_failed");
-  assert.equal(failure.attempts[0].code, "TimeoutError");
+  assert.equal(failure.type, "response.failed");
+  assert.equal(failure.sequence_number, progress.at(-1).sequence_number + 1);
+  assert.equal(failure.response.id, progress[0].response.id);
+  assert.equal(failure.response.status, "failed");
+  assert.equal(failure.response.error.code, "compaction_failed");
+  assert.equal(failure.response.error.attempts[0].code, "TimeoutError");
   assert.equal((await reader.read()).done, true);
   assert.equal(cancelled, true);
 });
@@ -1634,6 +1638,25 @@ test("new session replaces the upstream conversation and keeps recent messages, 
   assert.equal(f.calls[3].body.conversation, inference.body.conversation);
   assert.equal(f.calls[3].sessionId, inference.sessionId);
   assert.doesNotMatch(JSON.stringify([f.calls, f.summaries]), /会话 ID 已轮换。|上下文已摘要到/);
+});
+
+test("an empty rotation summary keeps the full history on a clean session across restart", async (t) => {
+  const f = await fixture(t, { maxMessages: 7, sessionRotationFormat: "newSession", stateful: { maxRequests: 2 } });
+  const opts = { headers: { "session-id": "empty-handoff" } };
+  await f.turn({ input: "First" }, opts);
+  await f.turn({ input: "Second" }, opts);
+  f.setSummaryText("  ");
+  const input = Array.from({ length: 7 }, (_, i) => ({ role: i % 2 ? "assistant" : "user", content: "message " + i }));
+  const response = await f.request({ input, stream: true }, opts);
+  assert.equal(streamEvents(await response.text()).at(-1).type, "response.completed");
+  assert.deepEqual(f.calls[2].body.input, input);
+  assert.notEqual(f.calls[2].sessionId, f.calls[1].sessionId);
+  assert.notEqual(f.calls[2].sessionId, f.summaries[0].sessionId);
+  await f.restart();
+  await f.turn({ input }, opts);
+  assert.equal(f.summaries.length, 1);
+  assert.equal(f.calls[3].sessionId, f.calls[2].sessionId);
+  assert.deepEqual(f.calls[3].body.input, input);
 });
 
 test("a rejected handoff retries on a fresh session using the saved summary", async (t) => {

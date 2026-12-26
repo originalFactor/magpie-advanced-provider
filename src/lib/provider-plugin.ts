@@ -25,6 +25,7 @@ export interface HostConfig {
     api: string;
     models: ModelMap;
     searches: boolean;
+    passthrough?: boolean;
   }>;
 }
 
@@ -180,7 +181,8 @@ export function createHooks(slot: number, input: HostInput, client: ServiceClien
       }
       cfg.provider ??= {};
       cfg.provider[id] = { name: descriptor.name, npm, api: baseURL,
-        models: registerModels(registration.models, npm), searches: descriptor.searches };
+        models: registerModels(registration.models, npm), searches: descriptor.searches,
+        ...(npm === "@ai-sdk/openai" ? { passthrough: true } : {}) };
       if (discoveryError) throw discoveryError;
     },
     auth: {

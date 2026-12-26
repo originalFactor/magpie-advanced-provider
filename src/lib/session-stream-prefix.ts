@@ -45,9 +45,14 @@ export async function withKeepalive<T>(controller: AbortController, signal: Abor
 }
 
 export async function writeStreamError(protocol: Protocol, prefix: StreamPrefix | null | undefined, output: StreamOutput, detail: JsonObject) {
-  const value = protocol === "responses" ? { ...detail, type: "error", param: null, sequence_number: prefix!.nextSequence!() }
-    : protocol === "anthropic" ? { type: "error", error: { ...detail, type: "api_error" } } : { error: detail };
-  const frame = (protocol === "chat" ? "" : "event: error\n") + `data: ${JSON.stringify(value)}\n\n`;
+  let value: JsonObject;
+  if (protocol === "responses") {
+    const sequence_number = prefix!.nextSequence!();
+    value = detail.code === "compaction_failed"
+      ? { type: "response.failed", sequence_number, response: { id: prefix!.id, object: "response", status: "failed", output: [], error: detail } }
+      : { ...detail, type: "error", param: null, sequence_number };
+  } else value = protocol === "anthropic" ? { type: "error", error: { ...detail, type: "api_error" } } : { error: detail };
+  const frame = (protocol === "chat" ? "" : `event: ${value.type}\n`) + `data: ${JSON.stringify(value)}\n\n`;
   await output.write(new TextEncoder().encode(frame));
   await output.close();
 }

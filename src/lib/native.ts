@@ -5,6 +5,7 @@ import type { JsonObject } from "./types.ts";
 // Native compression may return JSON or SSE, independently of Content-Type.
 function nativeParser() {
   const compactions: JsonObject[] = [];
+  const messages: JsonObject[] = [];
   let buffer = "", json: boolean | undefined;
   return (text: string, end: boolean): JsonObject | undefined => {
     buffer += text;
@@ -31,11 +32,15 @@ function nativeParser() {
         code: detail.code ?? detail.type ?? "native_stream_error",
       });
     }
-    if (event.type === "response.output_item.done" && event.item?.type === "compaction") compactions.push(event.item);
+    if (event.type === "response.output_item.done") {
+      if (event.item?.type === "compaction") compactions.push(event.item);
+      if (event.item?.type === "message" && (event.item.status ?? "completed") === "completed") messages.push(event.item);
+    }
     if (event.type !== "response.completed") return;
     const terminal = event.response;
     if (terminal?.status !== "completed" || !Array.isArray(terminal.output)) throw new Error("Invalid native compaction terminal response");
     // Some upstreams publish the item only in output_item.done.
+    if (messages.length && !terminal.output.some((item: JsonObject) => item.type === "message")) terminal.output.push(...messages);
     for (const item of compactions) {
       if (!terminal.output.some((other: JsonObject) => other.type === "compaction" && other.encrypted_content === item.encrypted_content)) terminal.output.push(item);
     }

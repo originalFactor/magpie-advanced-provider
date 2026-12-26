@@ -1,6 +1,6 @@
 import { DiscoveryError } from "./provider-runtime.ts";
 import type { ServiceState } from "./service-config.ts";
-import { serviceVersion, staleMessage } from "./service-contract.ts";
+import { cleanHeaders, serviceVersion, staleMessage } from "./service-contract.ts";
 import { BODY_LIMIT, readBodyPrefix } from "./session-http.ts";
 import { createSseParser } from "./sse.ts";
 
@@ -12,6 +12,7 @@ function error(status: number, code: string, message: string) {
 
 async function forwardWebSocketFrame(
   frameText: string, id: string, keyId: string, search: string, state: ServiceState,
+  requestHeaders: Headers,
   send: (text: string) => void | Promise<void>, signal: AbortSignal,
 ) {
   const current = state.current;
@@ -29,9 +30,13 @@ async function forwardWebSocketFrame(
     return;
   }
   const { type: _type, ...body } = frame;
+  const headers = cleanHeaders(requestHeaders);
+  for (const name of ["origin", "referer", "sec-websocket-key", "sec-websocket-version", "sec-websocket-protocol", "sec-websocket-extensions"]) headers.delete(name);
+  headers.set("content-type", "application/json");
+  headers.set("x-service-registration", current.registrationRevision);
   const outgoing = new Request(`http://127.0.0.1/internal/providers/${id}/accounts/${keyId}/v1/responses${search}`, {
     method: "POST",
-    headers: { "content-type": "application/json", "x-service-registration": current.registrationRevision },
+    headers,
     body: JSON.stringify({ ...body, stream: true }),
     signal,
   });
@@ -112,7 +117,7 @@ export async function handleServiceWebSocket(
     if (!line.trim()) return;
     // Frames are handled in arrival order; each response completes before
     // the next inbound frame is dispatched.
-    await forwardWebSocketFrame(line, id, keyId, url.search, state, send, signal);
+    await forwardWebSocketFrame(line, id, keyId, url.search, state, request.headers, send, signal);
   };
   try {
     for (;;) {

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { createServer, request as httpRequest, type Server } from "node:http";
+import { createServer, request as httpRequest, type IncomingHttpHeaders, type Server } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { connect as netConnect } from "node:net";
 import { tmpdir } from "node:os";
@@ -73,7 +73,7 @@ function upgradeClient(port: number, path: string, headers: Record<string, strin
   });
 }
 
-interface MockUpstream { port: number; server: Server; handshakes: { url?: string; authorization?: string }[]; frames: Record<string, unknown>[]; httpRequests: string[] }
+interface MockUpstream { port: number; server: Server; handshakes: { url?: string; authorization?: string; headers: IncomingHttpHeaders }[]; frames: Record<string, unknown>[]; httpRequests: string[] }
 
 interface MockOptions {
   respond?: (frame: Record<string, unknown>, socket: MockSocket, index: number, authorization?: string) => void;
@@ -107,7 +107,7 @@ async function mockUpstream(t: test.TestContext, options: MockOptions = {}): Pro
   server.on("upgrade", (req, socket, head) => {
     upgraded.add(socket);
     socket.once("close", () => upgraded.delete(socket));
-    handshakes.push({ url: req.url, authorization: req.headers.authorization });
+    handshakes.push({ url: req.url, authorization: req.headers.authorization, headers: req.headers });
     if (options.redirect && req.url === "/v1/responses") {
       socket.end(`HTTP/1.1 ${options.redirect} Redirect\r\nLocation: /v1/ws-responses\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`);
       return;
@@ -290,7 +290,15 @@ test("下游服务端升级：错误 token 拒绝，正确 token 101 并回发�
   await connectService(service.port);
   const denied = await upgradeClient(service.port, "/internal/providers/a/accounts/key-1/v1/responses", { "x-service-token": "wrong" });
   assert.equal(denied.status, 403);
-  const result = await upgradeClient(service.port, "/internal/providers/a/accounts/key-1/v1/responses", { "x-service-token": connection.token });
+  const codexHeaders = {
+    originator: "codex_cli_rs", "session-id": "session-1", "thread-id": "thread-1", "x-client-request-id": "request-1",
+    "x-codex-beta-features": "responses=experimental", "x-codex-exclude": "output", "x-codex-exclude-stream-fields": "usage",
+    "x-codex-turn-metadata": "codex-test-metadata", "x-codex-window-id": "window-1", "user-agent": "Codex Desktop/0.1",
+    "x-oai-attestation": "gateway-attestation", "x-openai-actor-authorization": "gateway-only",
+  };
+  const result = await upgradeClient(service.port, "/internal/providers/a/accounts/key-1/v1/responses", {
+    ...codexHeaders, "x-service-token": connection.token, origin: "https://client.invalid", "sec-websocket-protocol": "client-proto",
+  });
   assert.equal(result.status, 101);
   upgraded.push(result.socket!);
   t.after(() => result.socket && shutdown(result.socket));
@@ -298,6 +306,10 @@ test("下游服务端升级：错误 token 拒绝，正确 token 101 并回发�
   const completed = await result.waitFor((text) => JSON.parse(text).type === "response.completed");
   assert.equal(JSON.parse(completed).type, "response.completed");
   assert.ok(result.messages.some((text) => JSON.parse(text).type === "response.created"));
+  const handshake = upstream.handshakes[0];
+  for (const [name, value] of Object.entries(codexHeaders)) assert.equal(handshake.headers[name], value, name);
+  assert.equal(handshake.headers.origin, undefined);
+  assert.equal(handshake.headers["sec-websocket-protocol"], undefined);
   assert.equal(upstream.frames.length, 1);
   assert.equal(upstream.frames[0].type, "response.create");
   assert.deepEqual(upstream.frames[0].input, [{ role: "user", content: "hi" }]);

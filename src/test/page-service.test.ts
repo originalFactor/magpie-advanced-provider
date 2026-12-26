@@ -73,7 +73,9 @@ test("host-assigned page port relays the editor and APIs without exposing intern
   t.after(() => close(server));
   const relay = `http://127.0.0.1:${port}`;
   const token = await pageToken(relay);
-  assert.equal((await fetch(relay + "/editor/app.js")).status, 200);
+  const script = await fetch(relay + "/editor/app.js");
+  assert.equal(script.status, 200);
+  assert.ok((await script.arrayBuffer()).byteLength > 0);
   for (const origin of ["null", relay, "https://other.example"]) {
     const response = await fetch(relay + "/api/config/get", {
       method: "POST", headers: { Origin: origin, "X-Page-Token": token, "Content-Type": "application/json" }, body: "{}",

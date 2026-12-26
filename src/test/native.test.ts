@@ -17,6 +17,16 @@ test("native response recovers an item omitted from the completed output", () =>
   assert.deepEqual(parseNativeResponse(done + frame({ type: "response.completed", response: { ...completed, output: [] } })), completed);
 });
 
+test("summary text from a completed item is used once and only after the stream completes", () => {
+  const message = { type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text: "summary" }] };
+  const messageDone = frame({ type: "response.output_item.done", output_index: 0, item: message });
+  for (const output of [[], [message]]) {
+    const terminal = frame({ type: "response.completed", response: { ...completed, output } });
+    assert.deepEqual(parseNativeResponse(messageDone + terminal).output, [message]);
+  }
+  assert.throws(() => parseNativeResponse(messageDone));
+});
+
 test("native response rejects truncated, failed and incomplete streams", () => {
   for (const type of ["error", "response.failed", "response.incomplete", "response.cancelled"]) {
     assert.throws(() => parseNativeResponse(done + frame({ type, response: completed })));

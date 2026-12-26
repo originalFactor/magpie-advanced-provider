@@ -89,6 +89,21 @@ test("Agent headers pass through and configured headers override in global-templ
   assert.equal(forwarded.get("user-agent"), null);
   assert.equal(forwarded.get("x-magpie-caller-agent"), null);
   assert.equal(forwarded.get("x-magpie-session"), null);
+
+  const codexHeaders = {
+    accept: "text/event-stream", originator: "codex_cli_rs", "session-id": "session-1", "thread-id": "thread-1",
+    "x-client-request-id": "request-1", "x-codex-beta-features": "responses=experimental", "x-codex-exclude": "output",
+    "x-codex-exclude-stream-fields": "usage", "x-codex-turn-metadata": "codex-test-metadata", "x-codex-window-id": "window-1",
+    "user-agent": "Codex Desktop/0.1",
+  };
+  await loader.fetch(loader.baseURL + "/responses", { headers: {
+    ...codexHeaders, authorization: "Bearer stale", "x-oai-attestation": "gateway-attestation", "x-openai-actor-authorization": "gateway-only",
+  } });
+  const codex = requests[2].headers;
+  for (const [name, value] of Object.entries(codexHeaders)) assert.equal(codex.get(name), value, name);
+  assert.equal(codex.get("authorization"), "Bearer configured-key");
+  assert.equal(codex.get("x-oai-attestation"), "gateway-attestation");
+  assert.equal(codex.get("x-openai-actor-authorization"), "gateway-only");
 });
 
 test("model discovery sends the merged global-template-provider headers", async (t) => {
@@ -251,6 +266,8 @@ test("enableWebSocket and enableSearch register provider capabilities without pr
     const provider = cfg.provider[config.id];
     assert.equal(Object.hasOwn(provider, "icon"), false, "Magpie ignores provider icons");
     assert.equal(Object.hasOwn(provider, "webSocket"), false);
+    if (config.protocol === undefined || config.protocol === "responses") assert.equal(provider.passthrough, true);
+    else assert.equal(Object.hasOwn(provider, "passthrough"), false);
     if (config.enableSearch || config.enableAlphaSearch) assert.equal(provider.searches, true);
     else assert.equal(provider.searches, false);
   }
@@ -526,7 +543,7 @@ test("the registered provider loader relays native alpha search with configured 
   const loader = await hooks.auth.loader();
   const raw = '{ "id":"keep-id", "model":"test", "commands":{"open":[{"ref_id":"https://example.com"}]}, "extra":true }';
   const response = await loader.fetch(loader.baseURL + "/alpha/search", {
-    method: "POST", headers: { "content-type": "application/json", authorization: "Bearer stale-key", "x-openai-actor-authorization": "gateway-only" }, body: raw,
+    method: "POST", headers: { "content-type": "application/json", authorization: "Bearer stale-key", "x-openai-actor-authorization": "gateway-only", "x-oai-attestation": "gateway-attestation" }, body: raw,
   });
   assert.equal(response.status, 200); assert.equal(await response.text(), answer);
   assert.equal(seen.length, 1); assert.equal(seen[0].url, "https://a.example/v1/alpha/search");
@@ -536,4 +553,5 @@ test("the registered provider loader relays native alpha search with configured 
   assert.equal(seen[0].init.headers.get("user-agent"), "Codex TUI configured UA");
   assert.equal(seen[0].init.headers.get("openai-project"), "configured-project");
   assert.equal(seen[0].init.headers.get("x-openai-actor-authorization"), null);
+  assert.equal(seen[0].init.headers.get("x-oai-attestation"), "gateway-attestation");
 });

@@ -141,9 +141,9 @@ export async function compactHistory(body: JsonObject, protocol: Protocol, polic
   let format: CompactionFormat | undefined;
   const outputFormat = (rotates?: boolean) => rotates && rotationFormat ? rotationFormat
     : policy.messageLimitFormat ?? (mode === "model" ? "line" : undefined);
-  const configureOutput = (calls: number) => {
+  const configureOutput = (calls: number, method: CompactionMethod = "summary") => {
     const rotates = rotationDue || willRotate?.(calls);
-    format = outputFormat(rotates);
+    format = outputFormat(method === "summary" && rotates);
     const events = policy.postCompactionEvents;
     const triggered = !events || events.includes("compaction") || (events.includes("sessionRotation") && rotates);
     postInput = triggered ? candidate : undefined;
@@ -218,9 +218,9 @@ export async function compactHistory(body: JsonObject, protocol: Protocol, polic
     });
     checkUpstreamError(data);
     const choice = data?.choices?.[0], summary = choice?.message?.content;
-    if (choice?.finish_reason !== "stop" || typeof summary !== "string" || !summary.trim() || summary.length >= length) {
-      throw failure("invalid_summary", "Summary is incomplete, empty, invalid, or no shorter than the historical prefix");
-    }
+    if (choice?.finish_reason !== "stop") throw failure("invalid_summary", "Summary did not finish normally");
+    if (typeof summary !== "string" || !summary.trim()) throw failure("invalid_summary", "Summary returned no text");
+    if (summary.length >= length) throw failure("invalid_summary", `Summary length (${summary.length}) must be shorter than the historical prefix (${length})`);
     const task = lastUser >= 0 && prefix.includes(items[lastUser]) ? items[lastUser] : undefined;
     const messagesForHistory = format && compressedMessages(summary, format, protocol, task);
     return { summary, native, messagesForHistory };
@@ -321,12 +321,13 @@ export async function compactHistory(body: JsonObject, protocol: Protocol, polic
   const methods: CompactionMethod[] = [];
   const nativeEnabled = protocol === "responses" && (mode === "responses" || (!mode && policy.responses?.enabled !== false));
   const summaryEnabled = mode === "model" || (!mode && policy.summary?.enabled !== false);
-  // Use one summary when a counted compression would exhaust the session before inference.
+  // Prefer the handoff summary even when compression itself would trigger rotation.
   if (rotationDue || (rotationFormat && summarySameProvider && (nativeEnabled || summaryEnabled) && willRotate?.(1))) {
     methods.push("summary");
-  } else {
+  }
+  if (!rotationOnly) {
     if (nativeEnabled) methods.push("compaction_trigger", "/responses/compact");
-    if (summaryEnabled) methods.push("summary");
+    if (summaryEnabled && !methods.includes("summary")) methods.push("summary");
     if (mode === "pack" || (!mode && policy.enablePack !== false)) methods.push("pack");
   }
   for (let index = 0; index < methods.length; index++) {
@@ -334,7 +335,7 @@ export async function compactHistory(body: JsonObject, protocol: Protocol, polic
     const method = methods[index], started = performance.now();
     try {
       const counted = method !== "pack" && (method !== "summary" || summarySameProvider);
-      configureOutput(counted ? 1 : 0);
+      configureOutput(counted ? 1 : 0, method);
       if (method === "summary") return await summarize();
       if (method === "pack") return pack();
       const p = nativePlan();
@@ -375,6 +376,7 @@ export async function compactHistory(body: JsonObject, protocol: Protocol, polic
     } catch (cause) {
       onFailure?.(method, Math.round(performance.now() - started), cause);
       signal?.throwIfAborted();
+      if (rotationOnly) return null;
       const error = cause as { name?: string; code?: string; cause?: { code?: string }; status?: number; message?: string };
       attempts.push({ method, code: error?.name === "TimeoutError" ? "TimeoutError" : error?.code ?? error?.cause?.code ?? error?.name ?? "compaction_error",
         ...(Number.isInteger(error?.status) ? { status: error.status } : {}), message: String(error?.message ?? error) });

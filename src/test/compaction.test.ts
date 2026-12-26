@@ -151,6 +151,53 @@ for (const rotationOnly of [false, true]) {
   });
 }
 
+for (const compactionMode of ["pack", "responses", undefined, "model"] as const) {
+  test(`an invalid rotation summary with both limits exceeded in ${compactionMode ?? "auto"} mode`, async () => {
+    const input = chat(4).messages;
+    const calls: string[] = [];
+    const result = compactSession({ input }, {
+      maxMessages: 4, sessionRotationFormat: "newSession", compactionMode,
+      responses: { enabled: false }, enablePack: compactionMode !== "pack",
+    }, {
+      willRotate: () => true,
+      summaryPost: async () => {
+        calls.push("summary");
+        return { choices: [{ finish_reason: "stop", message: { content: "" } }] };
+      },
+      nativePost: async () => {
+        calls.push("trigger");
+        return { status: "completed", output: [{ type: "compaction", encrypted_content: "sealed" }] };
+      },
+      compactPost: async () => { calls.push("compact"); return {}; },
+    });
+    if (compactionMode === "model") {
+      await assert.rejects(result, error => error instanceof CompactionError &&
+        error.attempts.length === 1 && error.attempts[0].code === "invalid_summary");
+      assert.deepEqual(calls, ["summary"]);
+      return;
+    }
+    const compacted = await result;
+    const native = compactionMode === "responses";
+    assert.deepEqual(calls, native ? ["summary", "trigger"] : ["summary"]);
+    assert.equal(compacted[COMPACTION_KIND], native ? "compaction" : "pack");
+    assert.ok(compacted.input.length <= 4);
+    if (!native) assert.match(compacted.input[1].content, /original_messages_json/);
+    assert.equal(compacted.input.at(-1).role, "user");
+    assert.ok(compacted.input.at(-1).content.endsWith(input.at(-1).content));
+  });
+}
+
+test("cancelling a rotation summary also stops inference with the full history", async () => {
+  const controller = new AbortController();
+  await assert.rejects(compactSession({ input: chat(4).messages }, { sessionRotationFormat: "newSession" }, {
+    signal: controller.signal, willRotate: () => true,
+    summaryPost: async () => {
+      controller.abort();
+      throw controller.signal.reason;
+    },
+  }), { name: "AbortError" });
+});
+
 test("pack mode reports only the local failure when encrypted history cannot fit", async (t) => {
   const input = ["first", "second"].map(encrypted_content => ({ type: "compaction", encrypted_content }));
   const body = { input: [...input, { role: "user", content: "Continue." }] };
@@ -749,7 +796,7 @@ test("forced same-provider summary consumes encrypted history as native input", 
 
 test("Responses compaction reports all failed stages, including incomplete or invalid summaries", async () => {
   const body = { model: "test", input: chat().messages };
-  for (const summary of [undefined, "", "x".repeat(100000), "truncated"]) {
+  for (const [summary, reason] of [[undefined, /no text/], ["", /no text/], ["x".repeat(100000), /shorter/], ["truncated", /finish/]] as const) {
     await assert.rejects(compactSession(body, { maxMessages: 6, enablePack: false }, {
       nativePost: async () => { throw Object.assign(new Error("trigger rate limited"), { code: "rate_limit_error", status: 429 }); },
       compactPost: async () => { throw Object.assign(new Error("compact route missing"), { status: 404 }); },
@@ -758,7 +805,9 @@ test("Responses compaction reports all failed stages, including incomplete or in
       assert.ok(error instanceof CompactionError);
       assert.deepEqual(error.attempts.map((a) => a.method), ["compaction_trigger", "/responses/compact", "summary"]);
       assert.equal(error.attempts[0].status, 429); assert.equal(error.attempts[1].status, 404);
-      assert.equal(error.attempts[2].code, "invalid_summary"); return true;
+      assert.equal(error.attempts[2].code, "invalid_summary");
+      assert.match(error.attempts[2].message, reason);
+      return true;
     });
   }
 });
