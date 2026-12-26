@@ -7,7 +7,7 @@ import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createSessionTransport } from "../lib/session-transport.ts";
-import { clientSessionKey, mappedRequest } from "../lib/session-identity.ts";
+import { clientSessionKey, completeCodexRequest, mappedRequest } from "../lib/session-identity.ts";
 import { historyPrefixKeys } from "../lib/history-cache.ts";
 import type { JsonObject, Protocol } from "../lib/types.ts";
 import type { Policy } from "../lib/core.ts";
@@ -1525,6 +1525,91 @@ test("mapped request replaces session markers together while preserving payloads
     clientSessionKey(new Headers({ "session-id": "b" }), { model: "test" }));
 });
 
+test("Codex request metadata restores missing headers and stays consistent across session rotation", () => {
+  const session = "01a2b1b2-b596-7923-920f-56e149b88efc";
+  const turnMetadata = {
+    installation_id: "installation-1", session_id: session, thread_id: session, turn_id: "turn-1",
+    root_turn_id: "turn-1", window_id: `${session}:8`, window_number: 8, request_kind: "turn",
+  };
+  const body = {
+    model: "test", input: [{ role: "user", content: "hello" }], stream: true, prompt_cache_key: session,
+    client_metadata: {
+      originator: "codex_cli_rs", session_id: session, thread_id: session, turn_id: "turn-1", root_turn_id: "turn-1",
+      "x-codex-window-id": `${session}:8`, "x-codex-installation-id": "installation-1",
+      "x-codex-turn-metadata": JSON.stringify(turnMetadata),
+    },
+  };
+  const headers = new Headers({ accept: "text/event-stream", "content-type": "application/json",
+    "session-id": session, "user-agent": "codex_cli_rs/0.179.0 (Windows; x86_64) WindowsTerminal" });
+  const complete = completeCodexRequest(headers, body);
+  assert.equal(complete.get("originator"), "codex_cli_rs");
+  assert.equal(complete.get("session-id"), session);
+  assert.equal(complete.get("session_id"), null);
+  assert.equal(complete.get("thread-id"), session);
+  assert.equal(complete.get("x-client-request-id"), session);
+  assert.equal(complete.get("x-codex-window-id"), `${session}:8`);
+  assert.equal(complete.get("x-codex-turn-metadata"), JSON.stringify(turnMetadata));
+  assert.equal(complete.get("x-codex-beta-features"), "remote_compaction_v2");
+  assert.equal(complete.get("x-codex-exclude"), "tools,usage.attribution");
+  assert.equal(complete.get("x-codex-exclude-stream-fields"), "delta.sequence_number,reasoning.added.encrypted_content");
+  assert.equal(clientSessionKey(new Headers(), body), clientSessionKey(new Headers({ "session-id": session }), body));
+
+  const mapped = mappedRequest(complete, body, "new-generation");
+  assert.equal(mapped.headers.get("session-id"), "new-generation");
+  assert.equal(mapped.headers.get("session_id"), null);
+  assert.equal(mapped.headers.get("thread-id"), "new-generation");
+  assert.equal(mapped.headers.get("x-codex-window-id"), "new-generation:8");
+  const mappedHeaderTurn = JSON.parse(mapped.headers.get("x-codex-turn-metadata")!);
+  assert.equal(mappedHeaderTurn.session_id, "new-generation");
+  assert.equal(mappedHeaderTurn.thread_id, "new-generation");
+  assert.equal(mappedHeaderTurn.window_id, "new-generation:8");
+  assert.equal(mappedHeaderTurn.installation_id, "installation-1");
+  assert.equal(mappedHeaderTurn.turn_id, "turn-1");
+  assert.equal(mapped.payload.prompt_cache_key, "new-generation");
+  assert.equal(mapped.payload.client_metadata.session_id, "new-generation");
+  assert.equal(mapped.payload.client_metadata.thread_id, "new-generation");
+  assert.equal(mapped.payload.client_metadata["x-codex-window-id"], "new-generation:8");
+  const mappedBodyTurn = JSON.parse(mapped.payload.client_metadata["x-codex-turn-metadata"]);
+  assert.equal(mappedBodyTurn.session_id, "new-generation");
+  assert.equal(mappedBodyTurn.thread_id, "new-generation");
+  assert.equal(mappedBodyTurn.window_id, "new-generation:8");
+  assert.equal(mappedBodyTurn.root_turn_id, "turn-1");
+  assert.equal(body.client_metadata.session_id, session);
+  assert.equal(mappedRequest(new Headers({ "session-id": "old" }), undefined, "new").headers.get("session_id"), null);
+});
+
+test("Responses transport restores Codex headers from client metadata when the host omits them", async (t) => {
+  const f = await fixture(t, { maxMessages: 0 });
+  const session = "01a2b1b2-b596-7923-920f-56e149b88efc";
+  const turnMetadata = JSON.stringify({
+    installation_id: "installation-1", session_id: session, thread_id: session, turn_id: "turn-1",
+    root_turn_id: "turn-1", window_id: `${session}:3`, window_number: 3, request_kind: "turn",
+  });
+  const response = await f.request({
+    input: [{ role: "user", content: "hello" }], stream: true, prompt_cache_key: session,
+    client_metadata: {
+      originator: "codex_cli_rs", session_id: session, thread_id: session, turn_id: "turn-1", root_turn_id: "turn-1",
+      "x-codex-window-id": `${session}:3`, "x-codex-installation-id": "installation-1",
+      "x-codex-turn-metadata": turnMetadata,
+    },
+  }, { headers: { accept: "text/event-stream", "user-agent": "codex_cli_rs/0.179.0 (Windows; x86_64) WindowsTerminal" } });
+  assert.equal(response.status, 200);
+  await response.text();
+  const headers = f.calls.at(-1)!.headers;
+  assert.equal(headers.originator, "codex_cli_rs");
+  assert.equal(headers["session-id"], session);
+  assert.equal(headers.session_id, undefined);
+  assert.equal(headers["thread-id"], session);
+  assert.equal(headers["x-client-request-id"], session);
+  assert.equal(headers["x-codex-window-id"], `${session}:3`);
+  assert.equal(headers["x-codex-turn-metadata"], turnMetadata);
+  assert.equal(headers["x-codex-beta-features"], "remote_compaction_v2");
+  assert.equal(headers["x-codex-exclude"], "tools,usage.attribution");
+  assert.equal(headers["x-codex-exclude-stream-fields"], "delta.sequence_number,reasoning.added.encrypted_content");
+  assert.equal(headers["content-type"], "application/json");
+  assert.equal(headers.accept, "text/event-stream");
+});
+
 test("Responses still rotates with compaction off and an exceeded message limit", async (t) => {
   const f = await fixture(t, { compactionMode: "off", maxMessages: 1, stateful: { maxRequests: 1 } });
   const opts = { headers: { "session-id": "rotation-only" } };
@@ -1720,7 +1805,7 @@ test("request limits rotate persistent generations; compaction calls consume the
   const limit = 2;
   const f = await fixture(t, { maxMessages: 8, stateful: { maxRequests: limit } });
   const originalId = "codex-client-session";
-  const opts = { headers: { "session-id": originalId, session_id: originalId, "thread-id": originalId,
+  const opts = { headers: { "session-id": originalId, "thread-id": originalId,
     "x-codex-turn-state": "old-route", "x-client-request-id": "preserve-this-request-id" } };
   const input = loopHistory(), generations: string[] = [];
   for (let i = 0; i < 8; i++) {
@@ -1730,7 +1815,8 @@ test("request limits rotate persistent generations; compaction calls consume the
     else assert.match(call.sessionId, /^[0-9a-f-]{36}$/);
     assert.equal(call.headers["x-codex-turn-state"], call.sessionId === originalId ? "old-route" : undefined);
     assert.equal(call.body.prompt_cache_key, call.sessionId);
-    assert.equal(call.headers.session_id, call.sessionId);
+    assert.equal(call.headers["session-id"], call.sessionId);
+    assert.equal(call.headers.session_id, undefined);
     assert.equal(call.headers["thread-id"], call.sessionId);
     assert.equal(call.headers["x-client-request-id"], "preserve-this-request-id");
     generations.push(call.sessionId);

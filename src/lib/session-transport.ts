@@ -17,7 +17,7 @@ import { compactionNotice } from "./compaction-notice.ts";
 import { PROTOCOLS, protocolOf, accountHeaders, providerSettings, resolveSummaryProvider } from "./provider-config.ts";
 import { readNativeResponse } from "./native.ts";
 import { historyPrefixKeys, inputDigest } from "./history-cache.ts";
-import { clientSessionKey, mappedRequest } from "./session-identity.ts";
+import { clientSessionKey, completeCodexRequest, isCodexRequest, mappedRequest } from "./session-identity.ts";
 import { SessionStore, SessionLocks, hash } from "./session-store.ts";
 import { createDiagnosticLog, describeItems, failureCode, failureDetails, failureMessage } from "./diagnostics.ts";
 import { createUpstreamFallback } from "./upstream-fallback.ts";
@@ -218,8 +218,7 @@ export async function createSessionTransport(options: PolicyOptions,
       && !(searchEnabled && route === "alpha/search")) throw new HTTPError(404, "not_found", "Unknown or disabled provider route");
     else if (protocol !== "responses" && route !== endpoint && !/^models(?:\/.*)?$/.test(route)) throw new HTTPError(400, "unsupported_protocol_route", "This upstream only supports its configured message endpoint; native Responses compaction is disabled");
     let headers = headersFrom(req.headers);
-    const codex = protocol === "responses" && (headers.has("x-codex-window-id")
-      || /^codex(?:\b|_)/i.test(headers.get("originator") ?? headers.get("user-agent") ?? ""));
+    let codex = protocol === "responses" && isCodexRequest(headers);
     if (policy.stateful.apiKeyEnv) {
       const key = process.env[policy.stateful.apiKeyEnv];
       if (!key) throw new HTTPError(503, "missing_credential", "Configured upstream credential is unavailable");
@@ -871,6 +870,10 @@ export async function createSessionTransport(options: PolicyOptions,
         if (payload && kind === "responses" && Array.isArray(payload.input))
           payload.input = nonEmptyMessages(inputItems(payload.input));
         if (payload && kind === "conversations" && Array.isArray(payload.items)) payload.items = nonEmptyMessages(payload.items);
+        if (payload && kind === "responses") {
+          headers = completeCodexRequest(headers, payload);
+          codex = isCodexRequest(headers, payload);
+        }
         const response = await upstream(req.method, target, payload);
         if (!response.ok) { await copyBody(response, stream(response)); return; }
         if (kind === "responses" && id && req.method === "GET" && segments.length === 2) {
@@ -895,6 +898,8 @@ export async function createSessionTransport(options: PolicyOptions,
     if (original.previous_response_id && original.conversation) throw new HTTPError(400, "invalid_request", "previous_response_id and conversation cannot be combined");
     const conversationId = typeof original.conversation === "string" ? original.conversation : original.conversation?.id;
     if (original.conversation && (typeof conversationId !== "string" || !conversationId)) throw new HTTPError(400, "invalid_conversation", "conversation must name an existing conversation ID");
+    headers = completeCodexRequest(headers, original);
+    codex = isCodexRequest(headers, original);
     const previous = original.previous_response_id;
     const sessionKey = clientSessionKey(headers, original);
     const key = conversationId ? namespace + ":" + conversationId

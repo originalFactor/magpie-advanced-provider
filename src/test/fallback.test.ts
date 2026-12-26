@@ -762,7 +762,8 @@ for (const protocol of ["responses", "chat", "anthropic"] as const) {
     const id = f.calls[2].headers.get("session-id");
     assert.match(id, /^[0-9a-f-]{36}$/); assert.notEqual(id, "client");
     for (const c of f.calls.slice(2)) {
-      for (const name of ["session-id", "session_id", "thread-id"]) assert.equal(c.headers.get(name), id);
+      for (const name of ["session-id", "thread-id"]) assert.equal(c.headers.get(name), id);
+      assert.equal(c.headers.get("session_id"), null);
       assert.equal(c.headers.get("x-codex-turn-state"), null);
       for (const field of ["session_id", "conversation_id", "prompt_cache_key"]) assert.equal(c.body[field], id);
       assert.equal(c.body.metadata.session_id, id);

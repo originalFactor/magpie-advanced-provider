@@ -1606,7 +1606,7 @@ async function testFallback() {
       assert.equal(entry.metadataSessionId, entry.sessionId);
       if (entry.sessionId !== clientId) {
         assert.equal(entry.headerSessionId, entry.sessionId);
-        assert.equal(entry.headerSessionAlias, entry.sessionId);
+        assert.equal(entry.headerSessionAlias, undefined);
         assert.equal(entry.turnState, undefined, "A new upstream session must drop the old turn's sticky state");
       }
       if (index > 0) {

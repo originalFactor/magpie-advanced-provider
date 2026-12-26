@@ -82,6 +82,59 @@ test("failure records retain upstream request and response details for current-d
   assert.doesNotMatch(JSON.stringify(failures), /secret-key/);
 });
 
+test("failure records include restored Codex headers without a duplicate session_id", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "provider-runtime-codex-failure-"));
+  const file = join(directory, "request-history", "requests.sqlite");
+  const previous = globalThis.fetch;
+  const session = "01a2b1b2-b596-7923-920f-56e149b88efc";
+  const turnMetadata = JSON.stringify({
+    installation_id: "installation-1", session_id: session, thread_id: session, turn_id: "turn-1",
+    root_turn_id: "turn-1", window_id: `${session}:2`, window_number: 2, request_kind: "turn",
+  });
+  globalThis.fetch = async (_input, init) => {
+    const headers = new Headers(init?.headers);
+    assert.equal(headers.get("originator"), "codex_cli_rs");
+    assert.equal(headers.get("session-id"), session);
+    assert.equal(headers.get("session_id"), null);
+    assert.equal(headers.get("thread-id"), session);
+    assert.equal(headers.get("x-codex-turn-metadata"), turnMetadata);
+    return Response.json({ error: { message: "upstream failure" } }, { status: 503 });
+  };
+  const runtime = prepareRuntime({ providers: { a: { baseURL: "https://example.test/v1", key: "secret-key", models: ["m"], balance: false } } }, { requestHistoryFile: file });
+  t.after(async () => { globalThis.fetch = previous; await runtime.retire(); await rm(directory, { recursive: true, force: true }); });
+  const response = await runtime.forward("a", "key-1", new Request("http://127.0.0.1/internal/providers/a/accounts/key-1/v1/responses", {
+    method: "POST",
+    headers: {
+      accept: "text/event-stream", authorization: "Bearer secret-key", "content-type": "application/json",
+      "user-agent": "codex_cli_rs/0.179.0 (Windows; x86_64) WindowsTerminal",
+    },
+    body: JSON.stringify({
+      model: "m", stream: true, input: [{ role: "user", content: "hello" }], prompt_cache_key: session,
+      client_metadata: {
+        originator: "codex_cli_rs", session_id: session, thread_id: session, turn_id: "turn-1", root_turn_id: "turn-1",
+        "x-codex-window-id": `${session}:2`, "x-codex-installation-id": "installation-1",
+        "x-codex-turn-metadata": turnMetadata,
+      },
+    }),
+  }));
+  assert.equal(response.status, 503);
+  await response.text();
+  const failures = await runtime.failures!();
+  assert.equal(failures.length, 1);
+  const headers = failures[0].requestHeaders!;
+  assert.equal(headers.originator, "codex_cli_rs");
+  assert.equal(headers["session-id"], session);
+  assert.equal(headers.session_id, undefined);
+  assert.equal(headers["thread-id"], session);
+  assert.equal(headers["x-client-request-id"], session);
+  assert.equal(headers["x-codex-window-id"], `${session}:2`);
+  assert.equal(headers["x-codex-turn-metadata"], turnMetadata);
+  assert.equal(headers["x-codex-beta-features"], "remote_compaction_v2");
+  assert.equal(headers["x-codex-exclude"], "tools,usage.attribution");
+  assert.equal(headers["x-codex-exclude-stream-fields"], "delta.sequence_number,reasoning.added.encrypted_content");
+  assert.equal(headers.authorization, "[REDACTED]");
+});
+
 test("streaming socket resets retain the detailed network error", async t => {
   const directory = await mkdtemp(join(tmpdir(), "provider-runtime-stream-reset-"));
   const file = join(directory, "request-history", "requests.sqlite");
