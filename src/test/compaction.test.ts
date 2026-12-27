@@ -609,6 +609,53 @@ test("Responses compaction falls back to a validated summary after both native m
   assert.doesNotMatch(JSON.stringify(result.input), /original_messages_json/);
 });
 
+test("Responses falls back to the current model and keeps only the latest command_sessions state", async () => {
+  const message = (role: string, text: string) => ({ role, content: [{ type: role === "assistant" ? "output_text" : "input_text", text }] });
+  const rule = message("developer", "Keep answers brief.");
+  const latest = message("developer", "<command_sessions>none</command_sessions>");
+  const current = message("user", "Continue.");
+  const input = [
+    ...[12345, 67890].flatMap(id => [
+      message("user", `Run job ${id}.`), message("assistant", "Started."),
+      message("developer", `<command_sessions>running ${id}</command_sessions>`),
+    ]),
+    message("user", "Check both jobs."), message("assistant", "Both finished."),
+    rule, latest, current,
+  ];
+  const order: string[] = [];
+  const result = await compactSession({ model: "current", input }, {
+    maxMessages: 6, enablePack: false, summary: { useCurrentModel: true, model: "other" },
+  }, {
+    nativePost: async () => { order.push("trigger"); throw new Error("unavailable"); },
+    compactPost: async () => { order.push("compact"); throw new Error("unavailable"); },
+    summaryPost: async ({ model }) => {
+      order.push("summary");
+      assert.equal(model, "current");
+      return { choices: [{ finish_reason: "stop", message: { content: "Jobs completed." } }] };
+    },
+  });
+  assert.deepEqual(order, ["trigger", "compact", "summary"]);
+  assert.ok(result.input.length <= 6);
+  assert.match(JSON.stringify(result.input), /Jobs completed/);
+  assert.doesNotMatch(JSON.stringify(result.input), /<command_sessions>running/);
+  assert.deepEqual(result.input.slice(-3), [rule, latest, current]);
+});
+
+test("removing stale command status alone can fit the limit without changing other blocks or current input", async () => {
+  const text = "<command_sessions>running 123 (in use) | exited; poll to collect 456 | 2 omitted</command_sessions>";
+  const catalog = { type: "input_text", text: "<model_catalog_change>New model</model_catalog_change>" };
+  const mixed = { type: "message", role: "developer", content: [{ type: "input_text", text }, catalog] };
+  const current = [
+    { role: "developer", content: "<command_sessions>none</command_sessions>" },
+    { role: "user", content: "Continue." },
+  ];
+  const quoted = { role: "user", content: text };
+  const input = [mixed, quoted, { role: "developer", content: text }, ...current];
+  const result = await compactSession({ input }, { maxMessages: 4, enablePack: false }, { protectedItems: current.length });
+  assert.deepEqual(result.input, [{ ...mixed, content: [catalog] }, quoted, ...current]);
+  assert.equal(mixed.content.length, 2);
+});
+
 test("forced native compaction sends the final instruction only to inference", async () => {
   const body = { model: "test", input: chat().messages };
   const calls: string[] = [];

@@ -122,15 +122,43 @@ export function appendUserInput(items: JsonObject[], extra: JsonObject, protocol
   return [...items.slice(0, -1), { ...last, content }];
 }
 
+function isCommandSessionStatus(part: string | JsonObject) {
+  const text = typeof part === "string" ? part : part?.type === "input_text" && part.text;
+  if (typeof text !== "string") return false;
+  const status = /^<command_sessions>([^<>]+)<\/command_sessions>$/.exec(text.trim())?.[1];
+  return status === "none" || (status !== undefined && status.split(" | ").every(value =>
+    /^(?:(?:running|exited; poll to collect)(?: \d+(?: \(in use\))?)+|\d+ omitted)$/.test(value)));
+}
+
+// Codex sends the current command list on each update, sometimes alongside other instructions.
+function keepLatestCommandSessions(body: JsonObject, protectedItems: number) {
+  const input: JsonObject[] = body.input;
+  const hasStatus = (item: JsonObject) => isInstruction(item) && item.role === "developer"
+    && (Array.isArray(item.content) ? item.content.some(isCommandSessionStatus) : isCommandSessionStatus(item.content));
+  const end = Math.min(input.findLastIndex(hasStatus), input.length - protectedItems);
+  if (end <= 0) return body;
+  const items = input.flatMap((item, index) => {
+    if (index >= end || !hasStatus(item)) return item;
+    const content = Array.isArray(item.content) ? item.content.filter(part => !isCommandSessionStatus(part)) : [];
+    return content.length ? [{ ...item, content }] : [];
+  });
+  return { ...body, input: items };
+}
+
 export async function compactHistory(body: JsonObject, protocol: Protocol, policy: Policy,
   { protectedItems = 0, nativePost, compactPost, summaryPost, fallbackBody, signal, onFailure, willRotate,
     summarySameProvider = policy.summary?.useCurrentModel || policy.summary?.provider === undefined }: CompactionCallbacks = {}): Promise<CompactedBody | null> {
   const key = protocol === "responses" ? "input" : "messages";
   const rotationFormat = rotationCompactionFormat(policy);
   const limit = policy.compactionMode === "off" ? undefined : policy.maxMessages;
-  const rotationOnly = limit === undefined || body[key].length <= limit;
+  const overLimit = limit !== undefined && body[key].length > limit;
   const rotationDue = rotationFormat !== undefined && willRotate?.(0) === true;
-  if (rotationOnly && !rotationDue) return null;
+  if (!overLimit && !rotationDue) return null;
+  if (protocol === "responses" && overLimit) {
+    body = keepLatestCommandSessions(body, protectedItems);
+    if (fallbackBody) fallbackBody = keepLatestCommandSessions(fallbackBody, protectedItems);
+  }
+  const rotationOnly = !overLimit || within(body[key], protocol, policy);
   const mode = policy.compactionMode;
   const planningPolicy = rotationOnly ? { ...policy, maxMessages: body[key].length } : policy;
   const window = planningPolicy.maxMessages!;
@@ -163,6 +191,12 @@ export async function compactHistory(body: JsonObject, protocol: Protocol, polic
     }
     return output;
   };
+  let reduced: CompactedBody | null = null;
+  if (overLimit && rotationOnly) {
+    configureOutput(0);
+    reduced = finish(body, "compaction", false);
+    if (!rotationDue) return reduced;
+  }
   type Strategy = "native" | "summary" | "text" | "pack";
   const selectPlan = (source: JsonObject, strategy: Strategy, reserve = 0, fullHistory = false, minTail = protectedItems) => {
     const native = strategy === "native";
@@ -336,7 +370,7 @@ export async function compactHistory(body: JsonObject, protocol: Protocol, polic
     try {
       const counted = method !== "pack" && (method !== "summary" || summarySameProvider);
       configureOutput(counted ? 1 : 0, method);
-      if (method === "summary") return await summarize();
+      if (method === "summary") return await summarize() ?? reduced;
       if (method === "pack") return pack();
       const p = nativePlan();
       let data;
@@ -376,7 +410,7 @@ export async function compactHistory(body: JsonObject, protocol: Protocol, polic
     } catch (cause) {
       onFailure?.(method, Math.round(performance.now() - started), cause);
       signal?.throwIfAborted();
-      if (rotationOnly) return null;
+      if (rotationOnly) return reduced;
       const error = cause as { name?: string; code?: string; cause?: { code?: string }; status?: number; message?: string };
       attempts.push({ method, code: error?.name === "TimeoutError" ? "TimeoutError" : error?.code ?? error?.cause?.code ?? error?.name ?? "compaction_error",
         ...(Number.isInteger(error?.status) ? { status: error.status } : {}), message: String(error?.message ?? error) });
