@@ -59,12 +59,17 @@ test("failure records retain upstream request and response details for current-d
   const directory = await mkdtemp(join(tmpdir(), "provider-runtime-failure-details-"));
   const file = join(directory, "request-history", "requests.sqlite");
   const previous = globalThis.fetch;
-  globalThis.fetch = async () => Response.json({ error: { message: "upstream said secret-key failed" } }, { status: 503 });
-  const runtime = prepareRuntime({ providers: { a: { baseURL: "https://example.test/v1", key: "secret-key", models: ["m"], balance: false } } }, { requestHistoryFile: file });
+  const picture = { type: "input_image", image_url: "data:image/png;base64,AAAA" };
+  const input = [{ role: "user", content: [{ type: "input_text", text: "hello" }, picture] }];
+  globalThis.fetch = async (_, init) => {
+    assert.deepEqual(JSON.parse(String(init?.body)).input.at(-1).output, [picture]);
+    return Response.json({ error: { message: "upstream said secret-key failed" } }, { status: 503 });
+  };
+  const runtime = prepareRuntime({ providers: { a: { baseURL: "https://example.test/v1", key: "secret-key", models: ["m"], balance: false, enableImageReadTool: true } } }, { requestHistoryFile: file });
   t.after(async () => { globalThis.fetch = previous; await runtime.retire(); await rm(directory, { recursive: true, force: true }); });
   const request = new Request("http://127.0.0.1/internal/providers/a/accounts/key-1/v1/responses", {
     method: "POST", headers: { "content-type": "application/json", authorization: "Bearer secret-key" },
-    body: JSON.stringify({ model: "m", input: [{ role: "user", content: "hello" }] }),
+    body: JSON.stringify({ model: "m", input }),
   });
   const response = await runtime.forward("a", "key-1", request);
   assert.equal(response.status, 503);
@@ -77,7 +82,7 @@ test("failure records retain upstream request and response details for current-d
   assert.equal(failures[0].method, "POST");
   assert.equal(failures[0].url, "https://example.test/v1/responses");
   assert.deepEqual(failures[0].requestHeaders, { authorization: "[REDACTED]", "content-type": "application/json" });
-  assert.match(failures[0].requestBody ?? "", /hello/);
+  assert.deepEqual(JSON.parse(failures[0].requestBody!).input, input);
   assert.match(failures[0].responseBody ?? "", /upstream said/);
   assert.doesNotMatch(JSON.stringify(failures), /secret-key/);
 });

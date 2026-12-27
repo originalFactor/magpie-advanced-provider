@@ -217,6 +217,7 @@ test("configuration validates thresholds, URLs and protocol before registration"
     ...[null, 0, 1, "true", "false", {}, []].map((rejectUnauthorized) => ({ rejectUnauthorized })),
     ...[null, 0, 1, "true", "false", {}, []].map((enableWebSocket) => ({ enableWebSocket })),
     ...[null, 0, 1, "true", "false", {}, []].map((enableSearch) => ({ enableSearch })),
+    ...[null, 0, 1, "true", "false", {}, []].map((enableImageReadTool) => ({ enableImageReadTool })),
     { protocol: "chat", enableWebSocket: true },
     { protocol: "anthropic", enableWebSocket: true },
     { protocol: "chat", enableSearch: true },

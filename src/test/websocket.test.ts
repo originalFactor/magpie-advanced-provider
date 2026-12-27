@@ -331,6 +331,27 @@ async function wsRuntime(t: test.TestContext, port: number, config: Record<strin
     { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify({ model: "m", input: "hi", ...body }) }));
 }
 
+test("启用 enableImageReadTool 后，WebSocket 的 response.create 将用户图片放入配对的 view_image 结果", async (t) => {
+  const upstream = await mockUpstream(t);
+  const send = await wsRuntime(t, upstream.port, { enableImageReadTool: true });
+  const image = { type: "input_image", image_url: "data:image/png;base64,AAAA" };
+  const text = { type: "input_text", text: "hi" };
+  const response = await send({ stream: true, input: [{ role: "user", content: [text, image] }] });
+  assert.equal(response.status, 200);
+  await response.text();
+  const [frame] = upstream.frames;
+  assert.equal(frame.type, "response.create");
+  assert.ok(Array.isArray(frame.input));
+  const [user, call, result] = frame.input;
+  assert.deepEqual(user.content, [text]);
+  assert.equal(call.type, "function_call");
+  assert.equal(call.name, "view_image");
+  assert.ok(call.call_id);
+  assert.equal(result.type, "function_call_output");
+  assert.equal(result.call_id, call.call_id);
+  assert.deepEqual(result.output, [image]);
+});
+
 test("上游 ping 收到带掩码且回显负载的 pong，请求继续完成", async (t) => {
   const pongs: DecodedFrame[] = [];
   const upstream = await mockUpstream(t, {

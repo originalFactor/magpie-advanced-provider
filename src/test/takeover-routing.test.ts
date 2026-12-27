@@ -93,6 +93,7 @@ test("首选 key 精确到池中的单把密钥，失败后回退并在成功后
 });
 
 test("跨协议请求改写模型 ID 并把响应转换回公开协议", async (t) => {
+  const image = { type: "input_image", image_url: "data:image/png;base64,AAAA" };
   const seen: { url: string; body: any }[] = [];
   await withMock(t, async (input, init) => {
     const url = String(input);
@@ -101,23 +102,35 @@ test("跨协议请求改写模型 ID 并把响应转换回公开协议", async (
     if (url.startsWith("https://a.example/")) return Response.json({ error: { message: "down" } }, { status: 502 });
     assert.equal(url, "https://b.example/v1/messages");
     assert.equal(body.model, "b-real");
-    assert.equal(body.messages[0].content[0].text, "hello");
     return Response.json({ id: "m", type: "message", role: "assistant", model: "b-real",
       content: [{ type: "text", text: "from anthropic" }], stop_reason: "end_turn", usage: { input_tokens: 2, output_tokens: 3 } });
   });
   const runtimeOptions = options({ providers: {
     a: { protocol: "responses", baseURL: "https://a.example/v1", key: "ka", models: { coder: { id: "a-real" } } },
-    b: { protocol: "anthropic", baseURL: "https://b.example/v1", key: "kb", models: { coder: { id: "b-real" } } },
+    b: { protocol: "anthropic", baseURL: "https://b.example/v1", key: "kb", enableImageReadTool: true, models: { coder: { id: "b-real" } } },
   } });
   const { loader } = await host(runtimeOptions);
+  const input = [{ role: "user", content: [{ type: "input_text", text: "hello" }, image] }];
   const response = await loader.fetch(loader.baseURL + "/responses", { method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ model: "coder", input: "hello", stream: false }) });
+    body: JSON.stringify({ model: "coder", input, stream: false }) });
   assert.equal(response.status, 200);
   const body: any = await response.json();
   assert.equal(body.model, "coder");
   assert.equal(body.output[0].content[0].text, "from anthropic");
   assert.equal(body.usage.total_tokens, 5);
   assert.equal(seen.length, 2);
+  assert.deepEqual(seen[0].body.input[0].content, input[0].content);
+  const [user, assistant, result] = seen[1].body.messages;
+  assert.deepEqual(user.content, [{ type: "text", text: "hello" }]);
+  const [call] = assistant.content;
+  assert.equal(assistant.role, "assistant");
+  assert.equal(call.type, "tool_use");
+  assert.equal(call.name, "view_image");
+  assert.ok(call.id);
+  assert.equal(result.role, "user");
+  assert.deepEqual(result.content, [{ type: "tool_result", tool_use_id: call.id, content: [
+    { type: "image", source: { type: "base64", media_type: "image/png", data: "AAAA" } },
+  ] }]);
   await retireRuntime(runtimeOptions);
 });
 

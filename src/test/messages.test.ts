@@ -583,3 +583,35 @@ test("Anthropic text cache hints remain safe to summarize while the system promp
   const response = await f.request({ messages, system }); assert.equal(response.status, 200); await response.json();
   assert.equal(f.summaries.length, 1); assert.deepEqual(f.calls[0].body.system, system);
 });
+
+for (const protocol of ["chat", "anthropic"] as const) {
+  test(`${protocol}: enableImageReadTool 仅改写最终推理，摘要保持原样`, async (t) => {
+    const f = await fixture(t, protocol, { enableImageReadTool: true });
+    const picture = protocol === "chat"
+      ? { type: "image_url", image_url: { url: "data:image/png;base64,AAAA", detail: "high" } }
+      : { type: "image", source: { type: "base64", media_type: "image/png", data: "AAAA" } };
+    const messages = history();
+    messages[0].content = [picture];
+    messages.at(-1)!.content = [picture, { type: "text", text: "look" }];
+    const response = await f.request({ messages });
+    assert.equal(response.status, 200); await response.json();
+    const sent = f.calls[0].body.messages;
+    const call = protocol === "chat" ? sent.at(-2).tool_calls[0] : sent.at(-2).content[0];
+    const result = protocol === "chat" ? sent.at(-1) : sent.at(-1).content[0];
+    assert.equal((call.function ?? call).name, "view_image");
+    assert.equal(result.tool_call_id ?? result.tool_use_id, call.id);
+    assert.deepEqual(result.content, [picture]);
+    assert.match(JSON.stringify(f.summaries[0].body), /AAAA/);
+    assert.doesNotMatch(JSON.stringify(f.summaries[0].body), /view_image/);
+  });
+
+  test(`${protocol}: enableImageReadTool 关闭时保持原始图片`, async (t) => {
+    const f = await fixture(t, protocol);
+    const picture = protocol === "chat"
+      ? { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } }
+      : { type: "image", source: { type: "base64", media_type: "image/png", data: "AAAA" } };
+    const response = await f.request({ messages: [{ role: "user", content: [picture] }] });
+    assert.equal(response.status, 200); await response.json();
+    assert.deepEqual(f.calls[0].body.messages, [{ role: "user", content: [picture] }]);
+  });
+}

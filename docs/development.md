@@ -105,6 +105,7 @@ npm run service -- --stop           # 停止当前用户服务
 | `enablePack` | 省略 `compactionMode` 时启用最后的打包阶段，默认 `true` |
 | `enableSearch` | 联网搜索，默认 `false`；支持 Responses 与 Anthropic |
 | `enableAlphaSearch` | Codex 原生 `/alpha/search`，默认 `false`；仅 Responses |
+| `enableImageReadTool` | 将用户图片转为 `view_image` 工具结果，默认 `false`，支持三种协议 |
 | `http1Only` | 强制上游使用 HTTP/1.1，默认 `false` |
 | `rejectUnauthorized` | HTTPS 证书校验，默认 `true` |
 | `timeoutMs` | 请求级静默超时，默认 `120000` 毫秒；`0` 关闭 |
@@ -112,6 +113,7 @@ npm run service -- --stop           # 停止当前用户服务
 | `headers` | 固定上游请求头；全局 < 模板 < 供应商按名称覆盖 |
 | `diagnostics` | 默认关闭；输出请求结构与耗时，不记录正文或凭据 |
 
+- 在「搜索与传输」中开启「将用户图片转为工具结果」后，插件在发送推理请求前为用户消息中的每张图片生成一对 `view_image` 调用和结果。调用参数 `path` 取自宿主的 `<image path="…">` 标记，缺省时用 `image-1`、`image-2` 等编号。结果直接使用请求中的图片数据。接管路由按最终选中的供应商配置和协议转换。
 - `responses` 与 `chat` 供应商可提供生图模型：将 `modalities.output` 设为 `["image"]`，再在 Magpie「设置 → 模型 → 生图模型」选择。
 - `enableWebSocket` 仅用于 `responses` 上游，默认 `false`。开启后，该上游所有 `POST …/responses` 请求（推理、原生压缩 `compaction_trigger`、指向该供应商的摘要）都通过 Responses WebSocket 发送，每个请求对应一个 `response.create` 文本帧；`/responses/compact`、conversations、响应查询和模型发现继续走 HTTP。
   - 连接按目标 URL、凭据与 `session-id` 分组复用：请求收到终止事件后连接回到空闲池，同一会话的下一轮复用它以保留上游连接内的 `previous_response_id` 状态；并发请求各自建连。空闲 5 分钟或存在 55 分钟后关闭，中途取消的连接直接关闭。

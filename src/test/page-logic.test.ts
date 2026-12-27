@@ -41,6 +41,8 @@ test("页面校验与服务端接受/拒绝结果一致", async () => {
     wrap({ ...base }),
     wrap({ ...base, protocol: "chat", models: ["m"], maxMessages: 40, enablePack: false }),
     wrap({ ...base, protocol: "anthropic", enableSearch: true }),
+    ...["responses", "chat", "anthropic"].map((protocol) => wrap({ ...base, protocol, enableImageReadTool: true })),
+    wrap({ ...base, enableImageReadTool: "false" }),
     wrap({ ...base, baseURL: ["https://a.test/v1", "https://b.test/v1"], key: ["k1", "k2"] }),
     wrap({ ...base, key: ["k1", { key: "k2", cred: "cred2" }, { id: "pool1", name: "Pool 1", keys: ["k3", { key: "k4", cred: "cred4" }] }] }),
     wrap({ ...base, models: { coder: { id: "x", limit: { context: 1000, output: 100 } } } }),
@@ -670,6 +672,9 @@ test("全局和模板显示公共配置并正确呈现继承值，供应商保�
       responses: { enabled: false, timeoutMs: 9000 } },
     templates: { t: { maxMessages: 40 } },
   }));
+  const select = (label: string) => page.all(page.field(label)).find((el) => el.tag === "select")!;
+  const selected = (label: string) => select(label).children.find((option) => option.selected)!;
+  const imageTool = "将用户图片转为工具结果";
   const checkFields = (provider: boolean) => {
     for (const label of ["上游协议", "消息数上限", "诊断日志", "启用原生压缩", "单次尝试超时（ms）"]) {
       assert.ok(page.field(label), `${label} 字段应出现`);
@@ -681,20 +686,30 @@ test("全局和模板显示公共配置并正确呈现继承值，供应商保�
   };
   page.nav("全局设置").fire("click");
   checkFields(false);
+  assert.match(selected(imageTool).textContent, /关闭/);
+  select(imageTool).fire("change", "true");
   assert.equal(page.field("消息数上限").children.find((el) => el.tag === "input").value, 80);
   page.nav("t").fire("click");
   checkFields(false);
   assert.equal(page.field("消息数上限").children.find((el) => el.tag === "input").value, 40);
   assert.equal(page.field("压缩目标比例").children.find((el) => el.tag === "input").attrs.placeholder, "继承：0.7");
-  const selected = (label: string) => page.all(page.field(label)).find((el) => el.tag === "select").children.find((option) => option.selected);
   assert.ok(page.all().filter((el) => el.tag === "details" && el.className === "card collapsible").length >= 7, "全局设置每张卡片可折叠");
   assert.equal(selected("诊断日志").textContent, "继承（开启）");
+  assert.equal(selected(imageTool).textContent, "继承（开启）");
   assert.equal(selected("启用原生压缩").textContent, "继承（关闭）");
   assert.equal(page.field("单次尝试超时（ms）").children.find((el) => el.tag === "input").attrs.placeholder, "继承：9000");
   page.nav("main").fire("click");
   checkFields(true);
   assert.equal(page.field("消息数上限").children.find((el) => el.tag === "input").attrs.placeholder, "继承：40", "供应商解析到所引用模板的有效继承值");
   assert.equal(page.field("压缩目标比例").children.find((el) => el.tag === "input").attrs.placeholder, "继承：0.7", "供应商同时继承全局未被模板覆盖的字段");
+  select(imageTool).fire("change", "false");
+  await page.roots.save.fire("click");
+  assert.equal(page.saved().global.enableImageReadTool, true);
+  assert.equal(page.saved().providers.main.enableImageReadTool, false);
+  select(imageTool).fire("change", "");
+  await page.roots.save.fire("click");
+  assert.equal(Object.hasOwn(page.saved().providers.main, "enableImageReadTool"), false);
+  assert.equal(selected(imageTool).textContent, "继承（开启）");
 });
 
 

@@ -1206,7 +1206,7 @@ async function testMultiProvider() {
 }
 
 async function testImages() {
-  const mixed = { baseURL: `${upstreamURL}/v1`, key: "configured-key-a", balance: false, maxMessages: 6,
+  const mixed = { baseURL: `${upstreamURL}/v1`, key: "configured-key-a", balance: false, maxMessages: 6, enableImageReadTool: true,
     models: { normal: {}, private_text: { headers: { "x-private-model": "private-text-header" } }, test: {}, private_a: { id: "test", headers: { "x-private-model": "private-model-header-a" } },
       private_b: { id: "test", headers: { "x-private-model": "private-model-header-b" } },
       canvas: { modalities: { output: ["image"] }, headers: { "x-private-model": "private-image-header" } } } };
@@ -1222,7 +1222,16 @@ async function testImages() {
   const edited = JSON.parse(await request("images/edits", form));
   assert.equal(edited.data[0].b64_json, "ZWRpdA==");
   assert.equal(upstreamWire.findLast(({ path }) => path === "/v1/images/edits")!.headers["x-private-model"], "private-image-header", "multipart edits restore the service-private model headers");
-  assert.match(await request("responses", { model: "mixed/normal", input: "hello", stream: false }), /native reply/);
+  const picture = { type: "input_image", image_url: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", detail: "high" };
+  const text = { type: "input_text", text: "Describe this image" };
+  const input = [{ role: "user", content: [text, picture] }];
+  assert.match(await request("responses", { model: "mixed/normal", input, stream: false }), /native reply/);
+  const [user, call, result] = upstreamRequests.at(-1)!.input;
+  assert.deepEqual(user.content, [text]);
+  assert.equal(call.name, "view_image");
+  assert.equal(result.type, "function_call_output");
+  assert.equal(result.call_id, call.call_id);
+  assert.deepEqual(result.output, [picture]);
   let count = upstreamWire.length;
   await request("responses", { model: "mixed/test", input: "ambiguous upstream model id", stream: false }, {}, 400);
   assert.equal(upstreamWire.length, count, "ambiguous model ids are rejected before reaching the upstream");

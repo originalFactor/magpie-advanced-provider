@@ -23,8 +23,9 @@ import { createDiagnosticLog, describeItems, failureCode, failureDetails, failur
 import { createUpstreamFallback } from "./upstream-fallback.ts";
 import { HTTPError, idleTimeout, fetchProgress } from "./session-request.ts";
 import { FAILURE_BODY_LIMIT } from "./request-history.ts";
-import { BODY_LIMIT, headersFrom, jsonReply, readText, readBytes, readJSON, readBodyPrefix, requireUpstreamSuccess, upstreamError, errorBody, inputItems, nonEmptyMessages, withContextWindowPrompt, clientReply, outputStream, copyBody, relaySSE, relayMessageSSE, replyFailed } from "./session-http.ts";
+import { BODY_LIMIT, headersFrom, jsonReply, readText, readBytes, readJSON, readBodyPrefix, requireUpstreamSuccess, upstreamError, errorBody, inputItems, emptyMessage, nonEmptyMessages, withContextWindowPrompt, clientReply, outputStream, copyBody, relaySSE, relayMessageSSE, replyFailed } from "./session-http.ts";
 import { progressPrefix, prefixes, writeStreamError, withKeepalive } from "./session-stream-prefix.ts";
+import { rewriteImageReadTool } from "./image-read-tool.ts";
 
 const TERMINAL_STATUS = new Set(["completed", "incomplete", "failed", "cancelled"]);
 const CONVERSATION_ITEM_LIMIT = 10_000;
@@ -485,8 +486,9 @@ export async function createSessionTransport(options: PolicyOptions,
       });
       return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
     };
-    const trackedFetch = (url: string | URL, init: RequestInit, timeoutMs = 0, onProgress?: Progress,
-      upstreamPolicy: StatefulPolicy | NonNullable<Route["target"]> = policy) => {
+    const trackedFetch = (url: string | URL, init: RequestInit, {
+      timeoutMs = 0, onProgress, upstreamPolicy = policy, originalPayload,
+    }: { timeoutMs?: number; onProgress?: Progress; upstreamPolicy?: StatefulPolicy | NonNullable<Route["target"]>; originalPayload?: JsonObject } = {}) => {
       // URL/key fallback candidates share this stage's request-level deadline.
       requestSignal.throwIfAborted();
       requestTimeout.progress();
@@ -507,7 +509,11 @@ export async function createSessionTransport(options: PolicyOptions,
           requestHeaders.set("accept-encoding", req.headers.get("accept-encoding") ?? "zstd,gzip");
           outgoing = { ...outgoing, headers: requestHeaders, keepalive: false };
         }
-        const attemptInfo = failureAttempt(failureProvider, outgoing.method ?? "GET", String(target), outgoing.headers, outgoing.body, incomingAccountId);
+        const recorded = originalPayload && affinity
+          ? mappedRequest(outgoing.headers, originalPayload, new Headers(outgoing.headers).get("session-id")).payload
+          : originalPayload;
+        const attemptInfo = failureAttempt(failureProvider, outgoing.method ?? "GET", String(target), outgoing.headers,
+          recorded ?? outgoing.body, incomingAccountId);
         try {
           const response = await fetchProgress(
             (input, init) => withWaf(input, init, { fetchImpl: send, state: wafState }),
@@ -599,11 +605,22 @@ export async function createSessionTransport(options: PolicyOptions,
       if (noticeOutput && !response.headers.get("content-type")?.includes("text/event-stream")) await requireUpstreamSuccess(response);
       return copyBody(response, noticeOutput ?? stream(response));
     }
+    function prepareInference(body: JsonObject, url?: string) {
+      const outgoing = url ? { headers, payload: body } : mappedRequest(headers, body, upstreamSessionId);
+      if (!url) outgoing.headers.set("content-type", "application/json");
+      const payload = outgoing.payload!;
+      const wire = policy.enableImageReadTool ? rewriteImageReadTool(payload, protocol) : payload;
+      const originalPayload = failureSink && wire !== payload ? payload : undefined;
+      const send = () => trackedFetch(url ?? upstreamURL, {
+        method: "POST", headers: outgoing.headers, body: JSON.stringify(wire), redirect: "error", signal: requestSignal,
+      }, { originalPayload });
+      return { wire, send };
+    }
     async function upstream(method: string, url: URL, payload?: JsonObject, ownSignal = requestSignal,
       sessionId = upstreamSessionId, timeoutMs = 0, onProgress?: Progress) {
       const outgoing = mappedRequest(headers, payload, sessionId);
       if (outgoing.payload !== undefined) outgoing.headers.set("content-type", "application/json");
-      return trackedFetch(url, { method, headers: outgoing.headers, body: outgoing.payload === undefined ? undefined : JSON.stringify(outgoing.payload), redirect: "error", signal: ownSignal }, timeoutMs, onProgress);
+      return trackedFetch(url, { method, headers: outgoing.headers, body: outgoing.payload === undefined ? undefined : JSON.stringify(outgoing.payload), redirect: "error", signal: ownSignal }, { timeoutMs, onProgress });
     }
     async function json(method: string, url: URL, payload?: JsonObject, ownSignal?: AbortSignal, sessionId = upstreamSessionId) {
       const response = await upstream(method, url, payload, ownSignal, sessionId);
@@ -701,7 +718,7 @@ export async function createSessionTransport(options: PolicyOptions,
         const authenticatedHeaders = accountHeaders(summaryHeaders, target.key, summaryProtocol);
         authenticatedHeaders.set("content-type", "application/json");
         response = await requireUpstreamSuccess(await trackedFetch(target.url, { method: "POST", headers: authenticatedHeaders,
-          body: JSON.stringify(body), signal: requestSignal, redirect: "error" }, summaryTimeout, onProgress, target));
+          body: JSON.stringify(body), signal: requestSignal, redirect: "error" }, { timeoutMs: summaryTimeout, onProgress, upstreamPolicy: target }));
       } else {
         rotateIfExhausted();
         response = await requireUpstreamSuccess(await upstream("POST", upstreamURL, body, requestSignal, upstreamSessionId, summaryTimeout, onProgress));
@@ -776,7 +793,7 @@ export async function createSessionTransport(options: PolicyOptions,
         const notice = inferencePrefix(original, compacted, body.messages.length);
         const noticeOutput = await startNotice(original, notice);
         const outgoingPayload = withContextWindowPrompt(body, protocol, policy);
-        const response = await upstream("POST", upstreamURL, outgoingPayload);
+        const response = await prepareInference(outgoingPayload).send();
         if (!response.ok) return rejectInference(response, noticeOutput);
         let committed = false;
         const commit = async () => {
@@ -912,9 +929,7 @@ export async function createSessionTransport(options: PolicyOptions,
           : sessionKey ? await store.get(namespace, "session", sessionKey) : null;
       if (!knownAlias) {
         const outgoing = { ...original, input: nonEmptyMessages(inputItems(original.input)) };
-        const outgoingText = JSON.stringify(outgoing);
-        const response = await trackedFetch(req.url, { method: req.method, headers,
-          body: outgoingText, signal: requestSignal, redirect: "error" });
+        const response = await prepareInference(outgoing, req.url).send();
         if (!response.ok) { await copyBody(response, stream(response)); return; }
         if (response.headers.get("content-type")?.includes("text/event-stream")) {
           await relaySSE(response, stream(response), { input: [], stream: true }, () => {}, () => {},
@@ -924,7 +939,7 @@ export async function createSessionTransport(options: PolicyOptions,
         const text = await readText(response.body, BODY_LIMIT);
         if (replyFailed(protocol, response.headers.get("content-type"), text)) {
           onUpstreamAttribution?.("", "failed");
-          await reportFailure(provider, responseFailure(failureAttempt(provider, req.method, req.url, headers, outgoingText, incomingAccountId), response, text),
+          await reportFailure(provider, responseFailure(failureAttempt(provider, req.method, req.url, headers, outgoing, incomingAccountId), response, text),
             "http_error_envelope", "上游返回错误响应", incomingAccountId);
         }
         await copyBody(new Response(text, { status: response.status, statusText: response.statusText, headers: response.headers }), stream(response));
@@ -1115,10 +1130,20 @@ export async function createSessionTransport(options: PolicyOptions,
       const originalInput = compacted ? savedInput : body.input;
       if (extra) body.input = appendUserInput(body.input, extra, protocol, policy.maxMessages === undefined ? undefined : policy.maxMessages - referencedLength);
       const sentInput = compacted?.input ?? body.input;
-      const upstreamLength = referencedLength + body.input.length;
+      const outgoingPayload = withContextWindowPrompt(body, protocol, policy);
+      const inference = prepareInference(outgoingPayload);
+      const upstreamLength = referencedLength + inference.wire.input.length;
       let inputEdits = conversationId && !rebuild ? alias!.inputEdits : undefined;
       if (conversationId && historyComplete && sentInput !== originalInput) {
-        inputEdits = { ...inputEdits, [upstreamLength - 1]: { digest: inputDigest(sentInput.at(-1)), original: originalInput.at(sentInput.length - 1) } };
+        const index = inference.wire.input.findLastIndex((item: JsonObject) => item.role === "user");
+        const user = inference.wire.input[index];
+        let original = originalInput.at(sentInput.length - 1);
+        if (user !== sentInput.at(-1)) {
+          // The images now live in tool results. Remove only the automatic text from the edited user turn.
+          const restored = { ...user, content: user.content.slice(0, -1) };
+          original = emptyMessage(restored) ? undefined : restored;
+        }
+        inputEdits = { ...inputEdits, [referencedLength + index]: { digest: inputDigest(user), original } };
       }
       const pending = { history: savedInput, historyComplete, requests: upstreamCalls + 1, previousRequests: persistedRequests, affinityId,
         inputEdits, upstreamLength,
@@ -1132,8 +1157,7 @@ export async function createSessionTransport(options: PolicyOptions,
         alias = { ...alias!, pending };
         await store.put(namespace, "conversation", conversationId, alias);
       }
-      const outgoingPayload = withContextWindowPrompt(body, protocol, policy);
-      const response = await upstream("POST", upstreamURL, outgoingPayload);
+      const response = await inference.send();
       if (response.ok) {
         pending.upstreamSessionId = upstreamSessionId;
         pending.requests = upstreamCalls + 1;

@@ -23,6 +23,7 @@ export interface Policy {
   diagnostics?: boolean;
   enableAlphaSearch?: boolean;
   enableSearch?: boolean;
+  enableImageReadTool?: boolean;
   http1Only?: boolean;
   rejectUnauthorized?: boolean;
   stateful?: {

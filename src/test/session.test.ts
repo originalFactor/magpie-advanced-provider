@@ -447,6 +447,46 @@ test("Responses compaction notice continues inference after pack fallback", asyn
   assert.match(f.calls[1].body.input[0].content, /original_messages_json/);
 });
 
+test("Responses 续接时图片调用 ID 各自独立，重建历史时使用原始用户图片", async (t) => {
+  const f = await fixture(t, { maxMessages: 8, enableImageReadTool: true });
+  const picture = { type: "input_image", image_url: "data:image/png;base64,AAAA", detail: "high" };
+  const input = [{ role: "user", content: [{ type: "input_text", text: "describe" }, picture] }];
+  const first = await f.turn({ input });
+  const second = await f.turn({ input, previous_response_id: first.id });
+  const calls = f.calls[1].history.filter((item) => item.name === "view_image");
+  assert.equal(calls.length, 2);
+  assert.notEqual(calls[0].call_id, calls[1].call_id);
+  assert.equal(f.calls[1].body.previous_response_id, first.id);
+
+  // The two stored turns occupy eight upstream items. The next turn must replay local history.
+  const plain = await f.secondOwner({ enableImageReadTool: false });
+  t.after(() => plain.close());
+  const response = await plain.fetch("limited", f.upstreamURL, {
+    method: "POST", headers: { authorization: "Bearer tenant-a", "content-type": "application/json" },
+    body: JSON.stringify({ model: "test", previous_response_id: second.id, input: "continue" }),
+  });
+  assert.equal(response.status, 200);
+  await response.json();
+  assert.equal(f.calls[2].body.previous_response_id, undefined);
+  assert.deepEqual(f.calls[2].body.input, [...input, ...first.output, ...input, ...second.output, { role: "user", content: "continue" }]);
+});
+
+test("Responses 会话轮换后压缩保留用户文字和单份工具图片，移除自动追加文字", async (t) => {
+  const f = await fixture(t, { maxMessages: 3, enableImageReadTool: true, stateful: { maxRequests: 1 },
+    postCompactionInput: "auto-rotate", postCompactionEvents: ["sessionRotation"] });
+  const conversation = "conv_client";
+  const picture = { type: "input_image", image_url: "data:image/png;base64,AAAA" };
+  const text = { type: "input_text", text: "describe" };
+  await f.turn({ conversation, input: "first" });
+  await f.turn({ conversation, input: [{ role: "user", content: [text, picture] }] });
+  assert.equal(f.calls[1].body.input[0].content.at(-1).text, "auto-rotate");
+  await f.restart();
+  await f.turn({ conversation, input: "next" });
+  const input = f.compactions[0].input;
+  assert.deepEqual(input.find((item: JsonObject) => item.content?.[0]?.text === "describe").content, [text]);
+  assert.deepEqual(input.find((item: JsonObject) => item.type === "function_call_output").output, [picture]);
+});
+
 test("Responses media survives pack fallback, replay, and provider restart", async (t) => {
   const f = await fixture(t, { maxMessages: 8 });
   f.failCompaction(); f.failCompactEndpoint(); f.failSummary();

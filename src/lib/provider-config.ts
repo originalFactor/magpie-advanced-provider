@@ -92,6 +92,7 @@ export interface ProviderConfig extends JsonObject {
   enableWebSocket?: boolean;
   enableSearch?: boolean;
   enableAlphaSearch?: boolean;
+  enableImageReadTool?: boolean;
   enablePack?: boolean;
   compactionMode?: Policy["compactionMode"];
   messageLimitFormat?: Policy["messageLimitFormat"];
@@ -416,6 +417,7 @@ export function providerSettings(raw: JsonObject, id: string) {
   if (config.accountBalanceKey !== undefined) balanceCredential(config.accountBalanceKey, `${id}.key.balance_key`);
   if (config.rejectUnauthorized !== undefined && typeof config.rejectUnauthorized !== "boolean") throw new Error("rejectUnauthorized 必须是布尔值");
   if (config.enableWebSocket !== undefined && typeof config.enableWebSocket !== "boolean") throw new Error("enableWebSocket 必须是布尔值");
+  if (config.enableImageReadTool !== undefined && typeof config.enableImageReadTool !== "boolean") throw new Error("enableImageReadTool 必须是布尔值");
   if (config.maxRetainedMessages !== undefined) throw new Error("maxRetainedMessages 已移除，请使用 maxRetainedRatio");
   if (config.maxRetainedRatio !== undefined && (typeof config.maxRetainedRatio !== "number" || !Number.isFinite(config.maxRetainedRatio) || config.maxRetainedRatio <= 0 || config.maxRetainedRatio > 1)) throw new Error("maxRetainedRatio 必须大于 0 且不大于 1");
   if (config.compactionTargetRatio !== undefined && (typeof config.compactionTargetRatio !== "number" || !Number.isFinite(config.compactionTargetRatio)
