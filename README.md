@@ -127,6 +127,7 @@ Get-Content -Raw -Encoding utf8 examples/options.jsonc |
 | `postCompactionInput` | 设为 `true` 发送「继续」，或填写自定义文本。默认关闭 |
 | `postCompactionEvents` | 追加时机，可选压缩后 `compaction`、轮换后 `sessionRotation` 或两者，默认仅压缩后 |
 | `contextWindowPrompt` | 节约上下文提示词，`{n}` 替换为 `maxMessages` |
+| `handoff` | 自动接续，按调用次数或输入 token 轮换上游会话，支持独立摘要和 Responses 的 Agent 主动交接 |
 | `balance` | 余额查询方式，见[余额](#余额) |
 | `checkin` | 签到配置，见[签到文档](docs/checkin.md) |
 | `checkinCron` | 服务自动签到时间，默认每天 00:05 |
@@ -205,6 +206,7 @@ NewAPI / AnyRouter 必须填写 `balance_key`。填用户 ID 时写成 JSON：
 - **调用次数超限后**，默认只轮换上游会话 ID，保留全部有效历史。「压缩并重建短对话」把早期历史整理为一轮用户和助手对话。「总结后开启新会话」用多行摘要记录任务、进度、工具结果和未完成事项，再由新的上游会话继续。两种方式都优先保留近期原文、当前指令和相关工具结果。
 - **会话重建失败**时，如果消息数仍在上限内，插件保留完整有效历史，换用新的上游会话继续。
 - **同时超限**时，优先使用选定的会话重建方式。重建失败或选择「仅轮换会话 ID」时，插件按消息超限策略继续，跳过已失败的摘要。可选择「按顺序尝试」并开启「启用 pack」，让本地打包作为最后一步。
+- **自动接续**默认关闭。启用后需要填写调用次数或输入 token 阈值，先达到的条件生效。客户端继续使用同一会话，插件在上游轮换 session ID 并保存接续状态。
 
 压缩目标比例和强制压缩阈值均大于 0 且不超过 1。下面的配置在消息超过 80 条时，目标是保留 40 条。若预计保留超过 64 条，插件会强制压缩历史，保留当前用户指令。仅调用次数超限时，两项设置按当前有效历史条数计算。完整工具调用和必须保留的指令可能使结果高于目标。
 
@@ -221,6 +223,27 @@ NewAPI / AnyRouter 必须填写 `balance_key`。填用户 ID 时写成 JSON：
   "sessionRotationNotice": true
 }
 ```
+
+在供应商的「自动接续」里选「Agent 主动交接」（仅 Responses）。以下示例从第 78 次调用或预计输入达到 180,000 token 时开始准备。完成 80 次调用后，在下一次请求前接续。预计输入先达到 200,000 token 时，当次请求就会接续。调用次数按上游模型请求累计，工具往返会继续计数。Agent 在工具调用和结果配对齐全后准备交接和切换会话。
+
+```json
+{
+  "handoff": {
+    "enabled": true,
+    "mode": "agent",
+    "prepareRequests": 78,
+    "requestThreshold": 80,
+    "prepareTokens": 180000,
+    "tokenThreshold": 200000,
+    "fallback": "pack"
+  }
+}
+```
+
+- `agent` 在正常请求中请模型把 `<HANDOFF.md>…</HANDOFF.md>` 附在回复末尾。该段对客户端可见，插件将其保存在本地会话状态中。交接本身无需另发摘要请求或写入项目文件。接续时保留初始目标、系统与开发者指令、不透明项及交接后的新历史，工具结果齐全后再切换。
+- `summary` 是默认模式，使用独立摘要。`sessionRotationFormat` 省略或为 `off` 时使用 `newSession`。`waitForToolCompletion` 默认开启。
+- 缺少可复用的交接记录或摘要失败时，插件尝试本地 `pack`。打包主要合并消息，token 数可能仍然很高。`maxMessages` 独立控制消息超限压缩，非零 `maxRequests` 和调用次数阈值取较小值。要完全按自动接续阈值控制切换，可将 `maxMessages` 和 `maxRequests` 设为 `0`。
+- Responses 优先按上次成功请求报告的输入用量加新增历史估算。缺少匹配用量时，按历史 JSON 长度除以 4 估算。阈值应为工具结果和估算误差留出余量。
 
 两种会话重建方式和「使用模型压缩」共用「压缩模型」设置，可使用本次请求的模型，也可指定其他供应商和模型。只有同供应商的压缩调用会计入 `maxRequests`。
 

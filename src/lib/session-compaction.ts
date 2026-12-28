@@ -152,14 +152,15 @@ export async function compactHistory(body: JsonObject, protocol: Protocol, polic
   const rotationFormat = rotationCompactionFormat(policy);
   const limit = policy.compactionMode === "off" ? undefined : policy.maxMessages;
   const overLimit = limit !== undefined && body[key].length > limit;
-  const rotationDue = rotationFormat !== undefined && willRotate?.(0) === true;
+  const agentRotation = policy.handoff?.enabled && policy.handoff.mode === "agent" && willRotate?.(0) === true;
+  const rotationDue = agentRotation || (rotationFormat !== undefined && willRotate?.(0) === true);
   if (!overLimit && !rotationDue) return null;
   if (protocol === "responses" && overLimit) {
     body = keepLatestCommandSessions(body, protectedItems);
     if (fallbackBody) fallbackBody = keepLatestCommandSessions(fallbackBody, protectedItems);
   }
   const rotationOnly = !overLimit || within(body[key], protocol, policy);
-  const mode = policy.compactionMode;
+  const mode = agentRotation ? "pack" : policy.compactionMode;
   const planningPolicy = rotationOnly ? { ...policy, maxMessages: body[key].length } : policy;
   const window = planningPolicy.maxMessages!;
   const threshold = policy.maxRetainedRatio;
@@ -298,6 +299,8 @@ export async function compactHistory(body: JsonObject, protocol: Protocol, polic
     });
     checkUpstreamError(data);
     const choice = data?.choices?.[0], summary = choice?.message?.content;
+    if (choice?.message?.tool_calls?.length || choice?.message?.function_call || ["tool_calls", "function_call"].includes(choice?.finish_reason))
+      throw failure("summary_tool_call", "Summary returned a tool call");
     if (choice?.finish_reason !== "stop") throw failure("invalid_summary", "Summary did not finish normally");
     if (typeof summary !== "string" || !summary.trim()) throw failure("invalid_summary", "Summary returned no text");
     if (summary.length >= length) throw failure("invalid_summary", `Summary length (${summary.length}) must be shorter than the historical prefix (${length})`);
@@ -430,22 +433,27 @@ export async function compactHistory(body: JsonObject, protocol: Protocol, polic
   const methods: CompactionMethod[] = [];
   const nativeEnabled = protocol === "responses" && (mode === "responses" || (!mode && policy.responses?.enabled !== false));
   const summaryEnabled = mode === "model" || (!mode && policy.summary?.enabled !== false);
+  const handoffPackFallback = policy.handoff?.enabled === true;
   // Prefer the handoff summary even when compression itself would trigger rotation.
-  if (rotationDue || (rotationFormat && summarySameProvider && (nativeEnabled || summaryEnabled) && willRotate?.(1))) {
+  if (!agentRotation && (rotationDue || (rotationFormat && summarySameProvider && (nativeEnabled || summaryEnabled) && willRotate?.(1)))) {
     methods.push("summary");
   }
   if (!rotationOnly) {
     if (nativeEnabled) methods.push("compaction_trigger", "/responses/compact");
     if (summaryEnabled && !methods.includes("summary")) methods.push("summary");
-    if (mode === "pack" || (!mode && policy.enablePack !== false)) methods.push("pack");
-  }
+    if (mode === "pack" || (!mode && policy.enablePack !== false) || handoffPackFallback) methods.push("pack");
+  } else if (handoffPackFallback) methods.push("pack");
   for (let index = 0; index < methods.length; index++) {
     signal?.throwIfAborted();
     const method = methods[index], started = performance.now();
     try {
       const counted = method !== "pack" && (method !== "summary" || summarySameProvider);
       configureOutput(counted ? 1 : 0, method);
-      if (method === "summary") return await summarize() ?? reduced;
+      if (method === "summary") {
+        const result = await summarize();
+        if (result || !rotationOnly || !handoffPackFallback) return result ?? reduced;
+        continue;
+      }
       if (method === "pack") return pack();
       const p = nativePlan();
       const replacement = await compactPrefix(p.prefix, "native", policy.responses?.maxInputChars ?? 2000000,
@@ -461,7 +469,7 @@ export async function compactHistory(body: JsonObject, protocol: Protocol, polic
     } catch (cause) {
       onFailure?.(method, Math.round(performance.now() - started), cause);
       signal?.throwIfAborted();
-      if (rotationOnly) return reduced;
+      if (rotationOnly && !(handoffPackFallback && method === "summary")) return reduced;
       const error = cause as { name?: string; code?: string; cause?: { code?: string }; status?: number; message?: string };
       attempts.push({ method, code: error?.name === "TimeoutError" ? "TimeoutError" : error?.code ?? error?.cause?.code ?? error?.name ?? "compaction_error",
         ...(Number.isInteger(error?.status) ? { status: error.status } : {}), message: String(error?.message ?? error) });

@@ -172,7 +172,7 @@ export default defineComponent({
       const scopeErrors = errorsFor(scope);
       const sections = buildSections(provider, protocol, layer.compactionMode ?? ctx.inherited.compactionMode,
         { ...ctx.inherited.summary, ...layer.summary }, layer.sessionRotationFormat ?? ctx.inherited.sessionRotationFormat,
-        layer.messageLimitFormat ?? ctx.inherited.messageLimitFormat);
+        layer.messageLimitFormat ?? ctx.inherited.messageLimitFormat, { ...ctx.inherited.handoff, ...layer.handoff });
       const ids = sections.map((_, i) => `sec-${i}`);
       const sectionHasError = (section: Section) => scopeErrors.some((e) => section.fields.some((f) => {
         const key = f.path.join(".");

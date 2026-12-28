@@ -3,6 +3,21 @@ import type { JsonObject, Protocol } from "./types.ts";
 
 export type CompactionFormat = "line" | "dialogue" | "newSession";
 
+export interface HandoffPolicy {
+  enabled?: boolean;
+  mode?: "agent" | "summary";
+  prepareRequests?: number;
+  requestThreshold?: number;
+  prepareTokens?: number;
+  tokenThreshold?: number;
+  fallback?: "pack";
+  waitForToolCompletion?: boolean;
+  preserveClientSession?: true;
+  persistState?: true;
+  handoffRequests?: number;
+  handoffTokens?: number;
+}
+
 export interface Policy {
   [setting: string]: unknown;
   id?: string;
@@ -20,6 +35,7 @@ export interface Policy {
   enablePack?: boolean;
   compactionNotice?: boolean;
   contextWindowPrompt?: boolean | string;
+  handoff?: HandoffPolicy;
   diagnostics?: boolean;
   enableAlphaSearch?: boolean;
   enableSearch?: boolean;
@@ -67,6 +83,23 @@ export interface CompactionPlan extends History {
 
 type ToolEvent = [direction: 1 | -1, id: string | undefined];
 
+export function handoffSettings(value?: HandoffPolicy) {
+  if (!value?.enabled) return;
+  return {
+    ...value,
+    requestThreshold: value.requestThreshold ?? value.handoffRequests,
+    tokenThreshold: value.tokenThreshold ?? value.handoffTokens,
+  };
+}
+
+export function summaryRotation(config: Pick<Policy, "sessionRotationFormat" | "handoff">, maxRequests?: number) {
+  if (config.handoff?.enabled) {
+    if (config.handoff.mode === "agent") return;
+    return rotationCompactionFormat(config) ?? "newSession";
+  }
+  return maxRequests ? config.sessionRotationFormat : undefined;
+}
+
 // Pure counting and safe-cut planning, used by the Provider transport.
 export function policies(options: PolicyOptions) {
   return Object.entries(options.providers ?? {}).flatMap<[string, Policy]>(([id, value]) => {
@@ -74,9 +107,22 @@ export function policies(options: PolicyOptions) {
     if (p.enabled === false) return [];
     // Retired settings do not select strategies or trigger compaction anymore.
     const { mode: _mode, maxTurns: _maxTurns, keepTurns: _keepTurns, ...settings } = p;
-    return [[id, { ...settings, maxMessages: p.compactionMode === "off" ? undefined : p.maxMessages || undefined, enablePack: p.enablePack ?? true,
-      ...(p.stateful ? { stateful: { ...p.stateful, maxRequests: p.stateful.maxRequests === 0 ? undefined : p.stateful.maxRequests } } : {}) }]];
+    const handoff = handoffSettings(p.handoff);
+    const sessionRotationFormat = handoff ? summaryRotation(p) : p.sessionRotationFormat;
+    return [[id, {
+      ...settings,
+      handoff,
+      sessionRotationFormat,
+      maxMessages: p.compactionMode === "off" ? undefined : p.maxMessages || undefined,
+      enablePack: p.enablePack ?? true,
+      ...(p.stateful ? { stateful: { ...p.stateful, maxRequests: p.stateful.maxRequests === 0 ? undefined : p.stateful.maxRequests } } : {}),
+    }]];
   });
+}
+
+/** Estimate the input token count from serialized JSON for proactive handoff thresholds. */
+export function estimateTokenCount(items: JsonObject[]) {
+  return Math.ceil(JSON.stringify(items).length / 4);
 }
 
 export function rotationCompactionFormat(policy: Pick<Policy, "sessionRotationFormat">): CompactionFormat | undefined {
@@ -172,9 +218,12 @@ function updatePending(pending: Map<string | undefined, number>, events: ToolEve
   return valid;
 }
 
-export function hasPendingTools(items: JsonObject[], protocol: HistoryProtocol) {
+export function hasPendingTools(items: JsonObject[], protocol: HistoryProtocol, requirePairs = false) {
   const pending = new Map<string | undefined, number>();
-  for (const item of items) updatePending(pending, toolEvents(item, protocol));
+  for (const item of items) {
+    const valid = updatePending(pending, toolEvents(item, protocol));
+    if (requirePairs && !valid) return true;
+  }
   return pending.size > 0;
 }
 
@@ -204,8 +253,8 @@ export function responseSummaryRanges(prefix: JsonObject[], maxInputChars: numbe
   return ranges;
 }
 
-function packableItems(items: JsonObject[], protocol: HistoryProtocol) {
-  const packable = items.map((item) => textOnly(item, protocol, true) && !isInstruction(item));
+function packableItems(items: JsonObject[], protocol: HistoryProtocol, multimodal = true) {
+  const packable = items.map((item) => textOnly(item, protocol, multimodal) && !isInstruction(item));
   const pending = new Map<string | undefined, number>();
   let start = 0, opaque = false;
   for (let i = 0; i < items.length; i++) {
@@ -216,6 +265,31 @@ function packableItems(items: JsonObject[], protocol: HistoryProtocol) {
     if (opaque && (!pending.size || i === items.length - 1)) packable.fill(false, start, i + 1);
   }
   return packable;
+}
+
+export function agentHandoffText(item?: JsonObject) {
+  if (item?.role !== "assistant" || (item.status ?? "completed") !== "completed") return;
+  const text = Array.isArray(item.content) ? item.content
+    .filter((part: JsonObject) => part?.type === "output_text" && typeof part.text === "string")
+    .map((part: JsonObject) => part.text).join("") : item.content;
+  if (typeof text !== "string") return;
+  const note = /<HANDOFF\.md>([\s\S]*?)<\/HANDOFF\.md>\s*$/.exec(text)?.[1].trim();
+  if (note && note.length <= 16384 && !note.includes("<HANDOFF.md>")) return note;
+}
+
+export function applyAgentHandoff(items: JsonObject[], count: number, note: string) {
+  const prefix = items.slice(0, count);
+  const goal = prefix.findIndex(item => userTurn(item, "responses"));
+  const covered = packableItems(prefix, "responses", false);
+  const retained = prefix.filter((_, index) => index === goal || !covered[index]);
+  const tail = items.slice(count);
+  const reply = tail.findIndex(item => item.type !== "reasoning");
+  if (reply >= 0 && agentHandoffText(tail[reply]) === note) {
+    // Include the echoed note in the cached prefix so an edited reply invalidates it.
+    tail[reply] = { ...tail[reply] };
+    return [...retained, ...tail];
+  }
+  return [...retained, { role: "assistant", content: "HANDOFF.md\n" + note }, ...tail];
 }
 
 export function plan(body: JsonObject, protocol: HistoryProtocol, policy: Policy, native = false, reserve = 0, force = false,

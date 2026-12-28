@@ -33,11 +33,14 @@ export interface Section {
 
 /** 生成当前选中图层的表单分区。 */
 export function buildSections(provider: boolean, protocol: PageProtocol | undefined, mode: string | undefined, summary: PageObject,
-  rotation?: string, messageFormat?: string): Section[] {
+  rotation?: string, messageFormat?: string, handoff: PageObject = {}): Section[] {
   const notResponses = protocol !== undefined && protocol !== "responses";
   const bool = (path: string[], label: string, hint: string, extra: Partial<SectionField> = {}): SectionField =>
     ({ type: "bool", path, label, hint, ...extra });
-  const summarizeOnRotation = rotation && rotation !== "off";
+  const agent = handoff.mode === "agent";
+  const summarizeOnRotation = handoff.enabled ? !agent : rotation && rotation !== "off";
+  const requestLimit = handoff.requestThreshold === undefined && handoff.handoffRequests !== undefined ? "handoffRequests" : "requestThreshold";
+  const tokenLimit = handoff.tokenThreshold === undefined && handoff.handoffTokens !== undefined ? "handoffTokens" : "tokenThreshold";
   const useModel = mode === "model" || summarizeOnRotation;
   const defaultCurrent = !(summary.model || summary.provider);
   const useCurrent = summary.useCurrentModel ?? defaultCurrent;
@@ -111,6 +114,23 @@ export function buildSections(provider: boolean, protocol: PageProtocol | undefi
       ...(mode !== "off" ? [{ type: "prompt", path: ["contextWindowPrompt"], label: "节约上下文提示词", wide: true, customPrefill: CONTEXT_WINDOW_PROMPT,
         hint: "仅在消息数上限大于 0 时生效。自定义提示词中的 {n} 会替换为该上限。" }] : []),
     ] },
+    { title: "自动接续", desc: "接近上游会话限制时自动轮换 session ID，并复用客户端历史继续请求。", fields: [
+      bool(["handoff", "enabled"], "启用自动接续", "调用次数与 token 阈值至少填写一项，先到的阈值生效。", { def: false, rerender: true }),
+      { type: "select", path: ["handoff", "mode"], label: "接续模式", options: notResponses ? ["summary"] : ["summary", "agent"],
+        labels: { summary: "独立摘要", agent: "Agent 主动交接" }, def: "summary", rerender: true,
+        hint: "独立摘要在接续时调用压缩模型。Agent 在正常回复末尾附上交接记录，插件在本地保存。" },
+      { type: "int", path: ["handoff", requestLimit], label: "调用次数阈值", min: 1, max: 100000,
+        hint: "例如 80。按上游模型调用累计，工具往返会继续计数。完成指定次数后，在下一次请求前接续。" },
+      { type: "int", path: ["handoff", tokenLimit], label: "输入 token 阈值", min: 1, max: 100000000,
+        hint: "例如 200000。Responses 优先使用上次输入用量加新增历史估算值，缺少用量时按历史估算。" },
+      ...(agent ? [
+        { type: "int", path: ["handoff", "prepareRequests"], label: "开始准备的调用序号", min: 1, max: 99999,
+          hint: "须小于调用次数阈值。留空时在最后一次允许的调用中请求交接，Agent 等待工具结果齐全后准备和接续。" },
+        { type: "int", path: ["handoff", "prepareTokens"], label: "开始准备的 token 数", min: 1, max: 99999999,
+          hint: "须小于输入 token 阈值，默认为该阈值的 90%。" },
+      ] : [bool(["handoff", "waitForToolCompletion"], "等待工具完成", "有未配对的工具调用和结果时延后接续。", { def: true })]),
+      { type: "select", path: ["handoff", "fallback"], label: "交接内容不可用时", options: ["pack"], labels: { pack: "本地 pack 压缩" }, def: "pack", hint: "在本地打包可合并的历史，保留当前输入和工具边界。" },
+    ] },
     ...(!mode || useModel ? [{ title: "摘要", fields: [
       ...(!mode ? [bool(["summary", "enabled"], "消息超限时启用摘要", "", { def: true })] : []),
       ...(!useModel ? modelFields : []),
@@ -131,7 +151,7 @@ export function buildSections(provider: boolean, protocol: PageProtocol | undefi
       bool(["enableImageReadTool"], "将用户图片转为工具结果", "上游需支持 view_image 返回图片。", { def: false }),
     ] },
     { title: "诊断与存储", desc: "诊断日志与对话状态目录。", fields: [
-      bool(["diagnostics"], "诊断日志", "将请求结构和压缩结果写入独立服务日志，不记录正文或凭据。显式启动时查看服务终端输出；自动启动不写入 Magpie 日志，排查时请手动运行 npm run service。", { def: false }),
+      bool(["diagnostics"], "诊断日志", "将请求结构和压缩结果写入独立服务日志，不记录正文或凭据。显式启动时查看服务终端输出；自动启动不写入 Magpie 日志，排查时请手动运行 pnpm run service。", { def: false }),
       { type: "text", path: ["stateDir"], label: "状态目录", wide: true, hint: "存放对话状态，每个供应商需使用独立目录；同一供应商的后续账号自动使用子目录。留空使用默认位置。" },
     ] },
   ];

@@ -62,6 +62,8 @@ interface PanelRequest {
 interface SessionOptions {
   maxMessages?: number;
   maxRequests?: number;
+  handoff?: ProviderConfig["handoff"];
+  headers?: Record<string, string>;
   postCompactionInput?: ProviderConfig["postCompactionInput"];
   postCompactionEvents?: ProviderConfig["postCompactionEvents"];
   enablePack?: boolean;
@@ -232,14 +234,15 @@ const upstream = createServer(async (req, res) => {
     const conversation = typeof body.conversation === "string" ? body.conversation : body.conversation?.id;
     const input = typeof body.input === "string" ? [{ role: "user", content: body.input }] : body.input ?? [];
     const base = conversation ? storedConversations.get(conversation) ?? [] : storedResponses.get(body.previous_response_id)?.history ?? [];
+    const text = body.instructions?.includes("<HANDOFF.md>") ? "native reply\n<HANDOFF.md>Verified the plan.</HANDOFF.md>" : "native reply";
     const reply = { id, object: "response", status: "completed", model: "test", previous_response_id: body.previous_response_id ?? null, conversation: conversation ? { id: conversation } : null,
-      output: [{ type: "message", id: `msg_${responseNumber}`, role: "assistant", status: "completed", content: [{ type: "output_text", text: "native reply", annotations: [] }] }], usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 } };
+      output: [{ type: "message", id: `msg_${responseNumber}`, role: "assistant", status: "completed", content: [{ type: "output_text", text, annotations: [] }] }], usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 } };
     const history = [...base, ...input, ...reply.output]; storedResponses.set(id, { reply, history });
     if (conversation) storedConversations.set(conversation, history);
     if (body.stream) {
       res.setHeader("content-type", "text/event-stream");
       res.write(`event: response.created\ndata: ${JSON.stringify({ type: "response.created", response: { ...reply, status: "in_progress", output: [] } })}\n\n`);
-      res.write(`event: response.output_text.delta\ndata: ${JSON.stringify({ type: "response.output_text.delta", item_id: reply.output[0].id, output_index: 0, content_index: 0, delta: "native reply" })}\n\n`);
+      res.write(`event: response.output_text.delta\ndata: ${JSON.stringify({ type: "response.output_text.delta", item_id: reply.output[0].id, output_index: 0, content_index: 0, delta: text })}\n\n`);
       res.end(`event: response.completed\ndata: ${JSON.stringify({ type: "response.completed", response: reply })}\n\n`);
     } else { res.setHeader("content-type", "application/json"); res.end(JSON.stringify(reply)); }
     return;
@@ -1119,6 +1122,81 @@ async function testSessions() {
   assert.equal(compactionAttempts.length, beforeRotationOnly);
   assert.notEqual(upstreamSessions.at(-1)!.id, upstreamSessions.at(-2)!.id);
   await stopGateway();
+
+  const handoffId = "handoff-requests";
+  const send = async (id: string, input: JsonObject[], stream = false) => {
+    const reply = await request("responses", { model: "session/test", input, tools, session_id: id,
+      metadata: { session_id: id }, prompt_cache_key: id, store: false, stream }, { "session-id": id });
+    assert.match(reply, /native reply/);
+    if (stream) assert.match(reply, /response.completed/);
+    const session = upstreamSessions.at(-1)!;
+    const body = upstreamRequests.at(-1)!;
+    assert.ok(session.id);
+    assert.equal(body.session_id, session.id);
+    assert.equal(body.metadata.session_id, session.id);
+    assert.equal(session.cacheKey, session.id);
+    return { id: session.id, input: body.input };
+  };
+  await configure({ headers: {}, maxMessages: 0, enablePack: false,
+    handoff: { enabled: true, requestThreshold: 2, tokenThreshold: 400, fallback: "pack" } });
+  await startGateway();
+  const short = messages.map(({ role }, index) => ({ role, content: `step ${index}` }));
+  const initial = await send(handoffId, short.slice(0, 1));
+  assert.equal(initial.id, handoffId);
+  assert.equal((await send(handoffId, short.slice(0, 3))).id, initial.id);
+  const pending = [...short, toolTail[0]];
+  const beforeHandoff = providerSummaries.length;
+  assert.equal((await send(handoffId, pending)).id, initial.id);
+  assert.equal(providerSummaries.length, beforeHandoff);
+  const completed = [...pending, toolTail[1]];
+  const next = await send(handoffId, completed, true);
+  assert.notEqual(next.id, initial.id);
+  assert.equal(providerSummaries.length, beforeHandoff + 1);
+  assert.match(providerSummaries.at(-1)!.input[0].content, /Prepare a handoff/);
+  assert.equal(next.input[0].content, "Summary from provider model.");
+  assert.deepEqual(next.input.slice(-2), toolTail);
+  assert.equal((await send(handoffId, [...completed, { role: "user", content: "continue" }])).id, next.id);
+  console.log("PASS: automatic request handoff waits for the tool result and maps the same client to the new session.");
+
+  const tokenId = "handoff-tokens";
+  assert.equal((await send(tokenId, messages.slice(0, 1))).id, tokenId);
+  rejectProviderSummary = true;
+  const beforeTokenHandoff = compactionAttempts.length;
+  const fallback = await send(tokenId, messages);
+  assert.notEqual(fallback.id, tokenId);
+  assert.match(JSON.stringify(fallback.input[0]), /original_messages_json/);
+  assert.deepEqual(fallback.input.at(-1), messages.at(-1));
+  await stopGateway();
+  await restartService();
+  await startGateway();
+  const replayed = await send(tokenId, messages, true);
+  assert.equal(replayed.id, fallback.id);
+  assert.deepEqual(replayed.input, fallback.input);
+  assert.deepEqual(compactionAttempts.slice(beforeTokenHandoff), ["summary"]);
+  rejectProviderSummary = false;
+  await stopGateway();
+  console.log("PASS: token handoff packs a failed summary once and reuses the result after host and service restart.");
+
+  await configure({ headers: {}, maxMessages: 0,
+    handoff: { enabled: true, mode: "agent", prepareRequests: 1, requestThreshold: 2 } });
+  await startGateway();
+  const agentId = "agent-client", offset = upstreamSessions.length, attempts = compactionAttempts.length;
+  await send(agentId, short.slice(0, 5), true);
+  assert.match(upstreamRequests.at(-1)!.instructions, /<HANDOFF\.md>/);
+  await send(agentId, short.slice(0, 7));
+  assert.doesNotMatch(upstreamRequests.at(-1)!.instructions ?? "", /<HANDOFF\.md>/);
+  await stopGateway();
+  await restartService();
+  await startGateway();
+  const agentThird = await send(agentId, short.slice(0, 9));
+  assert.notEqual(agentThird.id, agentId);
+  assert.deepEqual(agentThird.input, [short[0], { role: "assistant", content: "HANDOFF.md\nVerified the plan." }, ...short.slice(5, 9)]);
+  const agentFourth = await send(agentId, short.slice(0, 11), true);
+  assert.deepEqual(agentFourth.input, [...agentThird.input, ...short.slice(9, 11)]);
+  assert.deepEqual(upstreamSessions.slice(offset).map(s => s.id), [agentId, agentId, agentThird.id, agentThird.id]);
+  assert.equal(compactionAttempts.length, attempts);
+  await stopGateway();
+  console.log("PASS: Agent handoff through JSON/SSE and host restart uses A A B B with no extra inference.");
 }
 
 async function testMultiProvider() {

@@ -397,6 +397,21 @@ declare var AutocompactLogic: PageLogic;
     if (cfg.compactionMode !== undefined && !["off", "responses", "model", "pack"].includes(cfg.compactionMode)) add("compactionMode", "必须是 off、responses、model 或 pack");
     if (cfg.messageLimitFormat !== undefined && !["line", "dialogue"].includes(cfg.messageLimitFormat)) add("messageLimitFormat", "必须是 line 或 dialogue");
     if (cfg.sessionRotationFormat !== undefined && !["off", "line", "dialogue", "newSession"].includes(cfg.sessionRotationFormat)) add("sessionRotationFormat", "必须是 off、dialogue、newSession 或 line");
+    if (cfg.handoff !== undefined) {
+      if (!isObj(cfg.handoff)) add("handoff", "必须是对象");
+      else {
+        if (cfg.handoff.enabled !== undefined && typeof cfg.handoff.enabled !== "boolean") add("handoff.enabled", "必须是布尔值");
+        if (cfg.handoff.mode !== undefined && !["agent", "summary"].includes(cfg.handoff.mode)) add("handoff.mode", "必须是 agent 或 summary");
+        if (cfg.handoff.waitForToolCompletion !== undefined && typeof cfg.handoff.waitForToolCompletion !== "boolean") add("handoff.waitForToolCompletion", "必须是布尔值");
+        for (const key of ["requestThreshold", "handoffRequests", "prepareRequests", "tokenThreshold", "handoffTokens", "prepareTokens"]) {
+          int("handoff." + key, cfg.handoff[key], { min: 1, zero: false, max: key.toLowerCase().includes("token") ? 100000000 : 100000 });
+        }
+        for (const key of ["preserveClientSession", "persistState"]) {
+          if (cfg.handoff[key] !== undefined && cfg.handoff[key] !== true) add("handoff." + key, "仅支持 true");
+        }
+        if (cfg.handoff.fallback !== undefined && cfg.handoff.fallback !== "pack") add("handoff.fallback", "只能是 pack");
+      }
+    }
     int("timeoutMs", cfg.timeoutMs, { min: 100 });
     if (cfg.retry !== undefined) {
       if (!isObj(cfg.retry)) add("retry", "必须是对象");
@@ -732,7 +747,19 @@ declare var AutocompactLogic: PageLogic;
         if (cfg.enableSearch === true && !["responses", "anthropic"].includes(protocol)) add(scope, "enableSearch", "仅支持 responses 和 anthropic 上游");
       }
       const summary = cfg.summary;
-      const summarizeOnRotation = cfg.maxRequests && cfg.sessionRotationFormat && cfg.sessionRotationFormat !== "off";
+      const handoff = cfg.handoff;
+      if (handoff?.enabled === true) {
+        const requests = handoff.requestThreshold ?? handoff.handoffRequests;
+        const tokens = handoff.tokenThreshold ?? handoff.handoffTokens;
+        if (requests === undefined && tokens === undefined) add(scope, "handoff.enabled", "启用时请填写调用次数或 token 阈值");
+        if (handoff.mode === "agent" && protocol !== "responses") add(scope, "handoff.mode", "Agent 交接仅支持 Responses 上游");
+        if (handoff.prepareRequests !== undefined && (!requests || handoff.prepareRequests >= requests))
+          add(scope, "handoff.prepareRequests", "必须小于调用次数阈值");
+        if (handoff.prepareTokens !== undefined && (!tokens || handoff.prepareTokens >= tokens))
+          add(scope, "handoff.prepareTokens", "必须小于 token 阈值");
+      }
+      const summarizeOnRotation = handoff?.enabled ? handoff.mode !== "agent"
+        : cfg.maxRequests && cfg.sessionRotationFormat && cfg.sessionRotationFormat !== "off";
       if ((!cfg.compactionMode || cfg.compactionMode === "model" || summarizeOnRotation) && isObj(summary) && !summary.useCurrentModel && !hasLayerError(scope, "summary")) {
         if (summary.provider === undefined || summary.provider === id) {
           if (summary.useCurrentModel === false && !summary.model) add(scope, "summary.model", "请选择或填写压缩模型");

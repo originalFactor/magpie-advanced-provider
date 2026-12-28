@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { presets } from "./checkin/registry.ts";
-import type { Policy, StatefulPolicy } from "./core.ts";
+import { handoffSettings, type HandoffPolicy, type Policy, type StatefulPolicy } from "./core.ts";
 import type { JsonObject, Protocol } from "./types.ts";
 
 export type CheckinConfig = { timeoutMs?: number; refreshToken?: string; headers?: Record<string, string> } & (
@@ -108,6 +108,7 @@ export interface ProviderConfig extends JsonObject {
   compactionTargetRatio?: number;
   compactionNotice?: boolean;
   contextWindowPrompt?: boolean | string;
+  handoff?: HandoffPolicy;
 }
 
 export interface SummaryTarget {
@@ -209,6 +210,32 @@ export function validateSummary(summary?: JsonObject): asserts summary is Policy
   for (const field of ["model", "prompt"]) if (summary[field] !== undefined && (typeof summary[field] !== "string" || !summary[field].trim())) throw new Error(`summary.${field} 必须是非空字符串`);
   for (const [field, min] of [["timeoutMs", 100], ["maxTokens", 1], ["maxInputChars", 1]] as const)
     if (summary[field] !== undefined && (!Number.isSafeInteger(summary[field]) || (summary[field] !== 0 && summary[field] < min))) throw new Error(`summary.${field} 必须是 0（不限）或至少 ${min} 的整数`);
+}
+
+function validateHandoff(handoff?: HandoffPolicy) {
+  if (handoff === undefined) return;
+  if (!handoff || typeof handoff !== "object" || Array.isArray(handoff)) throw new Error("handoff 必须是对象");
+  if (handoff.enabled !== undefined && typeof handoff.enabled !== "boolean") throw new Error("handoff.enabled 必须是布尔值");
+  if (handoff.mode !== undefined && !["agent", "summary"].includes(handoff.mode)) throw new Error("handoff.mode 必须是 agent 或 summary");
+  for (const field of ["requestThreshold", "handoffRequests", "prepareRequests", "tokenThreshold", "handoffTokens", "prepareTokens"] as const) {
+    const value = handoff[field];
+    const max = field.toLowerCase().includes("token") ? 100000000 : 100000;
+    if (value !== undefined && (!Number.isSafeInteger(value) || value < 1 || value > max)) throw new Error(`handoff.${field} 必须是 1–${max} 的整数`);
+  }
+  if (handoff.fallback !== undefined && handoff.fallback !== "pack") throw new Error("handoff.fallback 只能是 pack");
+  if (handoff.waitForToolCompletion !== undefined && typeof handoff.waitForToolCompletion !== "boolean")
+    throw new Error("handoff.waitForToolCompletion 必须是布尔值");
+  for (const field of ["preserveClientSession", "persistState"] as const) {
+    if (handoff[field] !== undefined && handoff[field] !== true) throw new Error(`handoff.${field} 仅支持 true`);
+  }
+  const active = handoffSettings(handoff);
+  if (!active) return;
+  if (active.requestThreshold === undefined && active.tokenThreshold === undefined)
+    throw new Error("启用 handoff 时必须设置 requestThreshold 或 tokenThreshold");
+  if (active.prepareRequests !== undefined && (!active.requestThreshold || active.prepareRequests >= active.requestThreshold))
+    throw new Error("handoff.prepareRequests 必须小于调用次数阈值");
+  if (active.prepareTokens !== undefined && (!active.tokenThreshold || active.prepareTokens >= active.tokenThreshold))
+    throw new Error("handoff.prepareTokens 必须小于 token 阈值");
 }
 
 function stringList(value: unknown, field: string): string[] {
@@ -404,6 +431,7 @@ export function balanceStyle(config: JsonObject): "openai" | "sub2api" | "newapi
 export function providerSettings(raw: JsonObject, id: string) {
   const config: ProviderConfig = raw;
   validateSummary(config.summary);
+  validateHandoff(config.handoff);
   validateCheckin(config.checkin, config.cred);
   validateRetry(config.retry);
   if (config.responses !== undefined && (!config.responses || typeof config.responses !== "object" || Array.isArray(config.responses))) throw new Error("responses 必须是对象");
@@ -447,6 +475,7 @@ export function providerSettings(raw: JsonObject, id: string) {
     if (credential.validateLogin && hasCheckinCredential(config) && !accountCredential(config.cred)) throw new Error(`${name} 的 cred 必须包含用户名和登录口令`);
   }
   const protocol = protocolOf(config), { path, npm } = PROTOCOLS[protocol];
+  if (config.handoff?.enabled && config.handoff.mode === "agent" && protocol !== "responses") throw new Error("Agent 交接仅支持 Responses 上游");
   if (config.compactionMode === "responses" && protocol !== "responses") throw new Error("Responses 压缩仅支持 responses 上游");
   if (config.enableAlphaSearch === true && protocol !== "responses") throw new Error("enableAlphaSearch 仅支持 responses 上游");
   if (config.enableWebSocket === true && protocol !== "responses") throw new Error("enableWebSocket 仅支持 responses 上游");

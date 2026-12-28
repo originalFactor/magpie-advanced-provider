@@ -4,6 +4,7 @@ import { join } from "node:path";
 import "../page/checkin-cron.ts";
 import "../../page/telegram-config.js";
 import { providerSettings, balanceStyle, providerBalanceCredentials, hasCheckinCredential, modelMap, providerBaseURLs, accountHeaders, providerCredentials, providerAccounts, resolveSummaryProvider, protocolOf } from "./provider-config.ts";
+import { summaryRotation } from "./core.ts";
 import type { ModelConfig, ModelMap, ProviderAccount, ProviderConfig } from "./provider-config.ts";
 import { createWafState, withWaf } from "wafer-ts";
 import { createUpstreamFallback, type UpstreamFallback } from "./upstream-fallback.ts";
@@ -277,7 +278,7 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: { reque
   });
   const summaryProviders = Object.fromEntries(configs.map((config) => [config.id, config]));
   for (const config of configs) if (config.enabled !== false) {
-    resolveSummaryProvider(config.summary, config.id, summaryProviders, config.compactionMode, config.maxRequests ? config.sessionRotationFormat : undefined);
+    resolveSummaryProvider(config.summary, config.id, summaryProviders, config.compactionMode, summaryRotation(config, config.maxRequests));
   }
   const jobs: ScheduledCheckin[] = [];
   const schedules = new Map<string, ScheduledCheckin["matches"]>();

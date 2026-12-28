@@ -226,7 +226,8 @@ export function replyFailed(protocol: Protocol, contentType: string | null, text
 
 type ResponseObserver = (reply: JsonObject) => void | Promise<void>;
 
-export async function relaySSE(upstream: Response, output: StreamOutput, original: JsonObject, commit: ResponseObserver, observe: ResponseObserver, onTerminalError?: () => void) {
+export async function relaySSE(upstream: Response, output: StreamOutput, original: JsonObject, commit: ResponseObserver, observe: ResponseObserver,
+  onTerminalError?: () => void, onEvent?: (event: JsonObject) => void) {
   const encoder = new TextEncoder();
   const write = (text: string) => output.write(encoder.encode(text));
   let terminal = false, failed = false;
@@ -239,9 +240,13 @@ export async function relaySSE(upstream: Response, output: StreamOutput, origina
     if (!failed && (isSSEError(event) || (event?.response && typeof event.response === "object" && isSSEError(event.response)))) {
       failed = true; onTerminalError?.();
     }
+    if (!failed && !terminal && event) onEvent?.(event);
     if (event?.response && typeof event.response === "object") {
       if (!terminal && typeof event.response.id === "string") await observe(event.response);
-      if (TERMINAL.has(event.type)) { await commit(event.response); terminal = true; }
+      if (TERMINAL.has(event.type)) {
+        if (!failed || event.response.status !== "completed") await commit(event.response);
+        terminal = true;
+      }
       if (!original.previous_response_id && !original.conversation) { await write(raw); return; }
       event.response = clientReply(event.response, original);
       // Retain event/id/retry/comment fields and their order. JSON data may

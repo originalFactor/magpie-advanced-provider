@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mergedHistory, prependHistory, userTurn } from "./core.ts";
+import { applyAgentHandoff, estimateTokenCount, hasPendingTools, mergedHistory, prependHistory, userTurn } from "./core.ts";
 import { hash, PREFIX_TTL_MS, type SessionStore } from "./session-store.ts";
 import type { Policy } from "./core.ts";
 import type { JsonObject, Protocol } from "./types.ts";
@@ -50,6 +50,59 @@ export function historyPrefixHash(body: JsonObject, items: JsonObject[], policy:
     compactionStrategy: "boundary-v1" })));
   for (let i = 0; i < count; i++) digest.update(JSON.stringify(canonical(normalizedHistoryItem(items[i]))));
   return digest.digest("hex");
+}
+
+interface HandoffBoundary { count: number; digest: string }
+export interface HandoffState {
+  last: HandoffBoundary & { inputTokens?: number; rotated: boolean };
+  note?: HandoffBoundary & { text: string };
+}
+
+// Match the client's original history, even when the upstream received a shorter replay.
+export function planHandoff(body: JsonObject, original: JsonObject[], effective: JsonObject[], protocol: Protocol,
+  policy: Policy, scope: string | null, state: HandoffState | undefined, calls: number, limit?: number) {
+  const settings = policy.handoff;
+  if (!settings?.enabled) return;
+  const digests = new Map<number, string>();
+  function digest(count: number) {
+    const cached = digests.get(count);
+    if (cached) return cached;
+    const value = historyPrefixHash(body, original, policy, count, scope);
+    digests.set(count, value);
+    return value;
+  }
+  const matches = (entry: HandoffBoundary) => Number.isSafeInteger(entry.count) && entry.count > 0
+    && entry.count <= original.length && digest(entry.count) === entry.digest;
+  const last = state?.last && matches(state.last) ? state.last : undefined;
+  const repeated = last?.count === original.length && last.rotated;
+  const agent = settings.mode === "agent";
+  const pending = (agent || settings.waitForToolCompletion !== false) && hasPendingTools(effective, protocol, true);
+  const blocked = pending || repeated;
+  const note = agent && state?.note && typeof state.note.text === "string" && state.note.text.trim() && matches(state.note)
+    ? state.note : undefined;
+  let tokens = 0;
+  if (settings.tokenThreshold) {
+    tokens = last?.inputTokens && Number.isSafeInteger(last.inputTokens) && last.inputTokens > 0
+      ? last.inputTokens + (last.count < original.length ? estimateTokenCount(original.slice(last.count)) : 0)
+      : estimateTokenCount(effective);
+  }
+  const due = !blocked && ((limit !== undefined && calls >= limit) || (settings.tokenThreshold !== undefined && tokens >= settings.tokenThreshold));
+  const nextCall = due ? 1 : calls + 1;
+  const prepare = agent && !blocked && (due || !note) && (
+    (limit !== undefined && nextCall >= Math.min(settings.prepareRequests ?? limit, limit))
+    || (!due && settings.tokenThreshold !== undefined && tokens >= (settings.prepareTokens ?? settings.tokenThreshold * 0.9)));
+  const input = due && note && note.count < original.length ? applyAgentHandoff(original, note.count, note.text) : undefined;
+  return {
+    blocked, due, prepare, input,
+    commit(rotated: boolean, inputTokens?: number, text?: string, stored = original): HandoffState {
+      const boundary = stored === original ? { count: original.length, digest: digest(original.length) }
+        : { count: stored.length, digest: historyPrefixHash(body, stored, policy, stored.length, scope) };
+      return {
+        last: { ...boundary, rotated: rotated || repeated, inputTokens },
+        note: text ? { ...boundary, text } : rotated ? undefined : note,
+      };
+    },
+  };
 }
 
 interface PrefixRecord {

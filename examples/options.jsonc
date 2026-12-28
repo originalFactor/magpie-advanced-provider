@@ -157,6 +157,24 @@
       // 两项同时超限时优先重建会话。仅轮换 ID 时按消息超限策略压缩。
       // "sessionRotationFormat": "newSession",
 
+      // 自动接续默认关闭。调用次数与输入 token 阈值至少填一项，先到的条件生效。
+      // agent 仅用于 Responses，在正常回复末尾请求 HANDOFF.md，保存到会话状态，等待工具结果齐全。
+      // 次数按上游模型调用累计，工具往返会继续计数；Agent 在工具配对齐全后准备和切换。
+      // 示例从第 78 次调用或预计输入 180K 开始准备，完成 80 次调用或预计输入达到 200K 后切换。
+      // 要完全按自动接续阈值控制切换，可将上方 maxMessages 与 maxRequests 设为 0。
+      // 独立摘要使用 mode: "summary"（默认），省略 prepareRequests 与 prepareTokens。
+      // 独立摘要默认等待工具配对，省略轮换格式或设为 off 时使用 newSession。
+      // 交接记录不可用或摘要失败时尝试本地 pack。打包后 token 数可能仍然很高。
+      // "handoff": {
+      //   "enabled": true,
+      //   "mode": "agent",
+      //   "prepareRequests": 78,
+      //   "requestThreshold": 80,
+      //   "prepareTokens": 180000,
+      //   "tokenThreshold": 200000,
+      //   "fallback": "pack"
+      // },
+
       // 省略 compactionMode 时按 trigger > /responses/compact > summary > pack 依次尝试。
       // enablePack 仅控制分阶段策略的最后一级打包。显式选择 pack 时，打包失败直接返回 422 / compaction_failed。
       // pack 只合并相邻明文，不跨加密或不透明项；这些项原样保留，支持的媒体以原生块保留。

@@ -83,6 +83,35 @@ test("dialogue format rejects missing speakers without silently packing the hist
   }), (error: CompactionError) => error.attempts.length === 1 && error.attempts[0].code === "invalid_summary");
 });
 
+test("automatic handoff falls back to local packing after an empty summary", async () => {
+  let summaries = 0;
+  const result = await compactHistory(chat(), "chat", {
+    maxMessages: 5, compactionMode: "model", enablePack: false,
+    handoff: { enabled: true, requestThreshold: 10, fallback: "pack" },
+  }, {
+    summaryPost: async () => {
+      summaries++;
+      return { choices: [{ finish_reason: "stop", message: { content: "" } }] };
+    },
+  });
+  assert.equal(summaries, 1);
+  assert.equal(result[COMPACTION_KIND], "pack");
+  assert.ok(result.messages.length <= 5);
+});
+
+test("automatic handoff can locally pack when rotation is due below the message limit", async () => {
+  const body = chat(7);
+  const result = await compactHistory(body, "chat", {
+    maxMessages: 30, compactionMode: "model", enablePack: false, sessionRotationFormat: "newSession",
+    handoff: { enabled: true, requestThreshold: 10, fallback: "pack" },
+  }, {
+    willRotate: () => true,
+    summaryPost: async () => ({ choices: [{ finish_reason: "stop", message: { content: "" } }] }),
+  });
+  assert.equal(result[COMPACTION_KIND], "pack");
+  assert.ok(result.messages.length < body.messages.length);
+});
+
 for (const sessionRotationFormat of ["dialogue", "newSession"] as const) {
   test(`${sessionRotationFormat} honors retention ratios on rotation alone and keeps the instruction verbatim`, async () => {
     const input = chat(9).messages;

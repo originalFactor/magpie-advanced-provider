@@ -27,6 +27,19 @@ test("summary text from a completed item is used once and only after the stream 
   assert.throws(() => parseNativeResponse(messageDone));
 });
 
+test("summary recovers ordered text deltas only at a successful terminal event and prefers final content", () => {
+  const partial = frame({ type: "response.output_text.delta", output_index: 1, content_index: 1, delta: "B" })
+    + frame({ type: "response.output_text.delta", output_index: 1, content_index: 0, delta: "A" })
+    + frame({ type: "response.output_text.delta", output_index: 1, content_index: 0, delta: "1" })
+    + frame({ type: "response.output_text.done", output_index: 1, content_index: 1, text: "B2" });
+  const end = (output: unknown[]) => frame({ type: "response.completed", response: { ...completed, output } });
+  assert.throws(() => parseNativeResponse(partial));
+  assert.deepEqual(parseNativeResponse(partial + end([])).output[0].content,
+    [{ type: "output_text", text: "A1" }, { type: "output_text", text: "B2" }]);
+  const message = { type: "message", role: "assistant", content: [{ type: "output_text", text: "final" }] };
+  assert.deepEqual(parseNativeResponse(partial + end([message])).output, [message]);
+});
+
 test("native response rejects truncated, failed and incomplete streams", () => {
   for (const type of ["error", "response.failed", "response.incomplete", "response.cancelled"]) {
     assert.throws(() => parseNativeResponse(done + frame({ type, response: completed })));

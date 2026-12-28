@@ -147,7 +147,7 @@ async function fixture(t: test.TestContext, policy: FixturePolicy = {}, fetchImp
       if (body.metadata?.delay) await new Promise((r) => setTimeout(r, body.metadata.delay));
       const id = `resp_${++counter}`;
       const output = body.metadata?.tool ? [{ type: "function_call", id: `fc_${counter}`, call_id: "active_call", name: "read", arguments: "{}" }]
-        : [{ type: "message", role: "assistant", id: `msg_${counter}`, status: "completed", content: [{ type: "output_text", text: `reply ${id}`, annotations: [] }] }];
+        : [{ type: "message", role: "assistant", id: `msg_${counter}`, status: "completed", content: [{ type: "output_text", text: body.metadata?.replyText ?? `reply ${id}`, annotations: [] }] }];
       const reply = { id, object: "response", status: "completed", model: body.model, previous_response_id: body.previous_response_id ?? null, conversation: conversation ? { id: conversation } : null, output, usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 } };
       const history = [...base, ...incoming, ...output];
       responses.set(id, { reply, history });
@@ -161,6 +161,13 @@ async function fixture(t: test.TestContext, policy: FixturePolicy = {}, fetchImp
       res.write(first.slice(0, 19)); res.write(first.slice(19));
       if (body.metadata?.delayFinal) await new Promise((r) => setTimeout(r, body.metadata.delayFinal));
       if (body.metadata?.truncate) { res.end(); return; }
+      if (body.metadata?.deltaOnly) {
+        for (const delta of ["working <HAND", "OFF.md>检查已完成", "</HANDOFF.md>"]) {
+          res.write(sse({ type: "response.output_text.delta", output_index: 0, content_index: 0, delta }));
+        }
+        res.end(sse({ type: "response.completed", response: { ...reply, output: [] } }));
+        return;
+      }
       res.write(`event: response.output_item.added\ndata: ${JSON.stringify({ type: "response.output_item.added", output_index: 0, item: output[0] })}\n\n`);
       res.write(`event: response.output_text.delta\ndata: ${JSON.stringify({ type: "response.output_text.delta", delta: "streamed text" })}\n\n`);
       res.write(`event: response.output_item.done\ndata: ${JSON.stringify({ type: "response.output_item.done", output_index: 0, item: output[0] })}\n\n`);
@@ -1845,6 +1852,159 @@ test("an empty rotation summary keeps the full history on a clean session across
   assert.deepEqual(f.calls[3].body.input, input);
 });
 
+test("Agent handoff keeps the goal, instructions, opaque items and new tool results across restart and retries", async (t) => {
+  const f = await fixture(t, { compactionMode: "off", sessionRotationFormat: "off",
+    handoff: { enabled: true, mode: "agent", prepareRequests: 1, handoffRequests: 2 } });
+  const opts = { headers: { "session-id": "agent-client" } };
+  const body = { store: false, instructions: "Keep instructions" };
+  const loop = Array.from({ length: 100 }, (_, i) => [
+    { type: "function_call", name: "read", arguments: "{}", call_id: "c" + i },
+    { type: "function_call_output", call_id: "c" + i, output: "x".repeat(3100) },
+  ]).flat();
+  const start = [{ role: "developer", content: "Read only" }, { role: "user", content: "Review files" },
+    { type: "reasoning", encrypted_content: "opaque" }];
+  const input = [...start, ...loop];
+  assert.equal(input.length, 203);
+  assert.ok(JSON.stringify(input).length > 320000);
+  const stream = await f.request({ ...body, input, stream: true, metadata: { deltaOnly: true } }, opts);
+  assert.match(await stream.text(), /response.completed/);
+  assert.match(f.calls[0].body.instructions, /^Keep instructions[\s\S]*<HANDOFF\.md>/);
+  await f.restart();
+  const pending = [...input, { type: "function_call", call_id: "last", name: "verify", arguments: "{}" }];
+  await f.turn({ ...body, input: pending }, opts);
+  await f.turn({ ...body, input: pending }, opts);
+  assert.deepEqual(f.calls.map(c => c.sessionId), ["agent-client", "agent-client", "agent-client"]);
+  const completed = [...pending, { type: "function_call_output", call_id: "last", output: "all passed" }];
+  const rejected = await f.request({ ...body, input: completed, metadata: { reject: true } }, opts);
+  assert.equal(rejected.status, 400, await rejected.text());
+  await f.restart();
+  await Promise.all([f.turn({ ...body, input: completed }, opts), f.turn({ ...body, input: completed }, opts)]);
+  const next = f.calls[4];
+  assert.notEqual(next.sessionId, "agent-client");
+  assert.equal(next.sessionId, f.calls[5].sessionId);
+  assert.deepEqual(next.body.input, [...start, { role: "assistant", content: "HANDOFF.md\n检查已完成" }, ...completed.slice(-2)]);
+  assert.deepEqual(f.calls[3].body.input, next.body.input);
+  assert.deepEqual(f.calls[5].body.input, next.body.input);
+  assert.match(next.body.instructions, /^Keep instructions[\s\S]*<HANDOFF\.md>/);
+  assert.equal(f.calls[5].body.instructions, body.instructions);
+  assert.equal(f.summaries.length + f.compactions.length + f.compactEndpoints.length, 0);
+});
+
+test("Agent handoff discards a note when the client edits its history and packs without another model call", async (t) => {
+  const f = await fixture(t, { maxMessages: 0, handoff: { enabled: true, mode: "agent", requestThreshold: 1 } });
+  const opts = { headers: { "session-id": "edited-agent" } };
+  const input = Array.from({ length: 7 }, (_, i) => ({ role: i % 2 ? "assistant" : "user", content: "turn " + i }));
+  await f.turn({ input, metadata: { replyText: "<HANDOFF.md>old task</HANDOFF.md>" } }, opts);
+  input[0].content = "New task";
+  await f.turn({ input: [...input, { role: "assistant", content: "ok" }, { role: "user", content: "continue" }] }, opts);
+  const outgoing = JSON.stringify(f.calls[1].body.input);
+  assert.doesNotMatch(outgoing, /old task/);
+  assert.match(outgoing, /original_messages_json/);
+  assert.match(outgoing, /New task/);
+  assert.equal(f.summaries.length, 0);
+});
+
+test("Agent preparation uses Responses input usage and preserves the previous_response_id chain after rotation", async (t) => {
+  const f = await fixture(t, { maxMessages: 0, handoff: { enabled: true, mode: "agent", prepareTokens: 20, handoffTokens: 90 } });
+  const first = await f.turn({ input: "goal" });
+  assert.equal(f.calls[0].body.instructions, undefined);
+  const second = await f.turn({ previous_response_id: first.id, input: "check", metadata: { replyText: "<HANDOFF.md>first step</HANDOFF.md>" } });
+  assert.match(f.calls[1].body.instructions, /HANDOFF/);
+  const third = await f.turn({ previous_response_id: second.id, input: "next step " + "x".repeat(360) });
+  assert.equal(f.calls[2].body.previous_response_id, undefined);
+  assert.equal(third.previous_response_id, second.id);
+  assert.ok(f.calls[2].sessionId);
+  assert.equal(JSON.stringify(f.calls[2].body.input).split("first step").length, 2);
+  assert.deepEqual(f.calls[2].body.input[1], second.output[0]);
+  assert.equal(f.summaries.length, 0);
+});
+
+test("token-only handoff uses actual input usage, then reuses its ID and packed prefix for an oversized replay", async (t) => {
+  const f = await fixture(t, { maxMessages: 0, compactionMode: "off", sessionRotationFormat: "off",
+    handoff: { enabled: true, tokenThreshold: 400 } });
+  const opts = { headers: { "session-id": "token-only" } };
+  const input = [{ role: "user", content: "x".repeat(1350) }];
+  await f.turn({ input }, opts);
+  input.push({ role: "assistant", content: "y".repeat(400) }, { role: "user", content: "check" });
+  await f.turn({ input }, opts);
+  assert.equal(f.calls[1].sessionId, "token-only");
+  input.push({ role: "assistant", content: "z".repeat(3000) }, { role: "user", content: "continue" });
+  f.setSummaryText("");
+  await f.turn({ input }, opts);
+  assert.notEqual(f.calls[2].sessionId, "token-only");
+  await f.restart();
+  await f.turn({ input }, opts);
+  assert.equal(f.calls[3].sessionId, f.calls[2].sessionId);
+  assert.deepEqual(f.calls[3].body.input, f.calls[2].body.input);
+  assert.equal(f.summaries.length, 1);
+});
+
+test("token-only handoff retries a rejected inference with the cached summary on a new session", async (t) => {
+  const f = await fixture(t, { maxMessages: 0, handoff: { enabled: true, tokenThreshold: 400 } });
+  const opts = { headers: { "session-id": "retry-tokens" } };
+  const input = Array.from({ length: 9 }, (_, i) => ({ role: i % 2 ? "assistant" : "user", content: i < 4 ? "x".repeat(550) : "next" }));
+  f.setSummaryText("Earlier work confirmed.");
+  const rejected = await f.request({ input, metadata: { reject: true } }, opts);
+  assert.equal(rejected.status, 400, await rejected.text());
+  assert.ok(JSON.stringify(f.calls[0].body.input).length < 1600);
+  await f.restart();
+  await f.turn({ input }, opts);
+  assert.equal(f.summaries.length, 1);
+  assert.deepEqual(f.calls[1].body.input, f.calls[0].body.input);
+  assert.notEqual(f.calls[1].sessionId, "retry-tokens");
+});
+
+test("automatic handoff rotates before the request threshold and keeps the client session", async (t) => {
+  const f = await fixture(t, {
+    compactionMode: "off", maxMessages: 0, stateful: { maxRequests: 10 },
+    handoff: { enabled: true, requestThreshold: 2, fallback: "pack" },
+    sessionRotationNotice: true,
+  });
+  const opts = { headers: { "session-id": "automatic-handoff" } };
+  await f.turn({ input: "First" }, opts);
+  await f.turn({ input: "Second" }, opts);
+  const third = await f.turn({ input: "Third" }, opts);
+  await f.turn({ input: "Fourth" }, opts);
+  assert.equal(f.calls.length, 4);
+  assert.notEqual(f.calls[2].sessionId, f.calls[1].sessionId);
+  assert.equal(f.calls[3].sessionId, f.calls[2].sessionId);
+  assert.equal(opts.headers["session-id"], "automatic-handoff");
+  assert.match(JSON.stringify(third), /reply/);
+});
+
+test("automatic handoff waits for outstanding tool results before rotating", async (t) => {
+  const f = await fixture(t, {
+    compactionMode: "off", maxMessages: 0, stateful: { maxRequests: 10 },
+    handoff: { enabled: true, requestThreshold: 1, fallback: "pack" },
+  });
+  const opts = { headers: { "session-id": "automatic-handoff-tool" } };
+  const first = await f.turn({ input: "Read the file", metadata: { tool: true } }, opts);
+  const call = first.output[0];
+  const pending = [
+    { role: "user", content: "Read the file" },
+    call,
+  ];
+  await f.turn({ input: pending }, opts);
+  assert.equal(f.calls[1].sessionId, f.calls[0].sessionId);
+  const completed = [...pending, { type: "function_call_output", call_id: call.call_id, output: "File contents" }];
+  await f.turn({ input: completed }, opts);
+  assert.notEqual(f.calls[2].sessionId, f.calls[1].sessionId);
+});
+
+test("automatic handoff uses pack when model compaction returns empty text", async (t) => {
+  const f = await fixture(t, {
+    maxMessages: 4, compactionMode: "model", enablePack: false,
+    handoff: { enabled: true, requestThreshold: 10, fallback: "pack" },
+  });
+  f.setSummaryText("  ");
+  const input = Array.from({ length: 9 }, (_, i) => ({ role: i % 2 ? "assistant" : "user", content: "message " + i }));
+  const response = await f.request({ input, stream: true }, { headers: { "session-id": "empty-summary-pack" } });
+  assert.equal(response.status, 200, await response.text());
+  assert.equal(f.summaries.length, 1);
+  assert.equal(f.calls.length, 1);
+  assert.ok(f.calls[0].body.input.length <= 4);
+});
+
 test("a rejected handoff retries on a fresh session using the saved summary", async (t) => {
   const f = await fixture(t, { compactionMode: "off", sessionRotationFormat: "newSession", stateful: { maxRequests: 2 } });
   const opts = { headers: { "session-id": "retry-handoff" } };
@@ -1860,6 +2020,27 @@ test("a rejected handoff retries on a fresh session using the saved summary", as
   assert.deepEqual(f.calls[3].body.input, f.calls[2].body.input);
   assert.notEqual(f.calls[3].sessionId, f.summaries[0].sessionId);
   assert.notEqual(f.calls[3].sessionId, "retry-handoff");
+});
+
+test("automatic handoff retry reuses its saved compression after restart", async (t) => {
+  const f = await fixture(t, {
+    compactionMode: "off", maxMessages: 0, stateful: { maxRequests: 10 },
+    handoff: { enabled: true, requestThreshold: 1, fallback: "pack" },
+  });
+  const opts = { headers: { "session-id": "automatic-handoff-retry" } };
+  await f.turn({ input: "First" }, opts);
+  f.setSummaryText("Keep the completed work and continue the task.");
+  const input = Array.from({ length: 7 }, (_, i) => ({ role: i % 2 ? "assistant" : "user", content: `message ${i}` }));
+  const rejected = await f.request({ input, metadata: { reject: true } }, opts);
+  assert.equal(rejected.status, 400);
+  await rejected.text();
+  assert.equal(f.summaries.length, 1);
+  const failedInput = f.calls[1].body.input;
+  await f.restart();
+  await f.turn({ input }, opts);
+  assert.equal(f.summaries.length, 1);
+  assert.deepEqual(f.calls[2].body.input, failedInput);
+  assert.notEqual(f.calls[2].sessionId, "automatic-handoff-retry");
 });
 
 test("simultaneous limits use the external handoff model once and keep encrypted history on the original provider", async (t) => {

@@ -103,6 +103,25 @@ test("页面校验与服务端接受/拒绝结果一致", async () => {
   }
 });
 
+test("自动接续按合并后的协议和阈值校验，页面与宿主一致", async () => {
+  const global = { handoff: { enabled: true, mode: "agent", prepareRequests: 2 } };
+  const cases: [PageObject, boolean][] = [
+    [{ handoff: { handoffRequests: 3, handoffTokens: 400, prepareTokens: 300 } }, true],
+    [{ handoff: { requestThreshold: 2 } }, false],
+    [{ handoff: { requestThreshold: 3, prepareTokens: 3 } }, false],
+    [{ handoff: { requestThreshold: 3, persistState: false } }, false],
+    [{ protocol: "chat", handoff: { requestThreshold: 3 } }, false],
+    [{ protocol: "chat", handoff: { requestThreshold: 3, mode: "summary" } }, true],
+    [{ handoff: { enabled: false } }, true],
+    [{}, false],
+  ];
+  for (const [config, accepted] of cases) {
+    const options = wrap({ ...base, ...config }, { global });
+    assert.equal(L.validateAll(options).length === 0, accepted, JSON.stringify(options));
+    assert.equal(await serverAccepts(options), accepted, JSON.stringify(options));
+  }
+});
+
 test("压缩策略按继承的协议校验模式，并拒绝无效的压缩格式和 SID 轮换提示", async () => {
   for (const protocol of ["responses", "chat", "anthropic"]) {
     for (const compactionMode of ["off", "responses", "model", "pack"]) {

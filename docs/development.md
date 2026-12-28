@@ -92,6 +92,7 @@ npm run service -- --stop           # 停止当前用户服务
 | `sessionRotationFormat` | `off` 或省略时仅轮换会话 ID，`dialogue` 重建短对话，`newSession` 总结后开启新会话。兼容 `line` 单行摘要 |
 | `sessionRotationNotice` | 轮换时向客户端显示「会话 ID 已轮换。」，默认关闭 |
 | `maxRequests` | 每个上游 session ID 的模型调用次数上限，`0` 或省略关闭轮换 |
+| `handoff` | 自动接续。`enabled` 默认关闭，`mode` 可选独立摘要 `summary`（默认）或 Responses 的 `agent`，参数见下方「会话轮换」 |
 | `postCompactionInput` | `true` 发送「继续」，非空字符串按原文发送，`false` 或省略关闭 |
 | `postCompactionEvents` | 非空且无重复项的数组，可选 `"compaction"` 和 `"sessionRotation"`，默认 `["compaction"]` |
 | `contextWindowPrompt` | 节约上下文提示词，`{n}` 替换为 `maxMessages` |
@@ -190,6 +191,25 @@ npm run service -- --stop           # 停止当前用户服务
 - 计数达到 `maxRequests` 后，下一次上游模型调用前生成新的 session ID 并重新计数；客户端会话标识保持不变。
 - 默认只轮换上游会话 ID。`dialogue` 用模型重建一轮简短对话，`newSession` 生成多行交接摘要，保留任务、用户纠正、进度、工具结果和待办。同供应商生成交接摘要时，正式推理使用独立的会话 ID。
 - 重建 Responses 历史时，插件解除旧的 `previous_response_id` 引用，或用保留的历史创建新的上游 conversation。推理成功后才提交新的客户端映射。
+
+### 自动接续
+
+启用 `handoff.enabled` 后，在合并后的供应商配置上校验阈值。以下字段均位于 `handoff` 内。
+
+| 字段 | 行为 |
+| --- | --- |
+| `enabled` / `mode` | 默认关闭。启用后默认使用独立摘要 `summary`，`agent` 仅支持 Responses，在正常推理请求中准备交接记录。 |
+| `requestThreshold` / `tokenThreshold` | 至少一项。调用次数 1–100000，输入 token 1–100000000，均为整数。兼容 `handoffRequests` / `handoffTokens`，同一项优先取标准字段。达到调用次数后在下一次调用前切换，预计输入达到阈值则在本次请求前切换。与非零 `maxRequests` 取较小的调用上限。 |
+| `prepareRequests` / `prepareTokens` | Agent 开始请求交接记录的调用序号和预计输入用量。显式值须为小于对应阈值的正整数。默认分别在最后一次允许的调用和输入阈值的 90% 开始准备。 |
+| `waitForToolCompletion` | 独立摘要默认等待工具配对完成。Agent 始终等待。 |
+| `fallback` | 支持 `pack`（默认）。记录不可用或摘要失败时尝试本地打包。打包无法满足消息硬上限时返回压缩失败。 |
+| `persistState` / `preserveClientSession` | 默认启用，显式配置仅支持 `true`。 |
+
+调用次数按上游模型请求累计，工具往返会继续计数。Agent 在工具调用和结果配对齐全后准备交接和切换会话。Responses 按匹配历史的上次 `usage.input_tokens` 加新增历史估算。缺少匹配用量时，按序列化历史的字符数除以 4 向上取整。`maxMessages` 的压缩策略单独执行。要完全按自动接续阈值控制切换，可将 `maxMessages` 和 `maxRequests` 设为 `0`。`summary` 沿用 `dialogue` 或 `newSession`，省略或关闭轮换格式时使用 `newSession`。
+
+`agent` 在出站 `instructions` 追加交接请求。仅在成功完成、无工具调用的助手回复末尾提取 `<HANDOFF.md>…</HANDOFF.md>`，正文最多 16384 个字符。记录对客户端可见，保存在本地会话状态中。模型、配置及历史前缀匹配后才复用，工具调用和结果一起处理。新会话映射在推理成功后提交。重试可复用已经成功生成的摘要。
+
+开启供应商 `diagnostics` 后，前台启动独立服务（`pnpm run service`），在服务终端按 `handoff_requested`（请求准备）、`handoff_prepared`（保存记录）和 `handoff_completed`（完成切换）检查过程。完成事件的 `method` 为 `agent` 时使用了交接记录，`pack` 表示本地打包，`replay` 表示重放历史。
 
 ## 接管路由
 
