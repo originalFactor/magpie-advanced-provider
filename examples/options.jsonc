@@ -5,6 +5,7 @@
 // 供应商 API 密钥写在账号中；不使用旧的顶层 provider。
 {
   // 独立服务仅监听 127.0.0.1，默认 37461；pagePort 只写在 Magpie 插件 options 中。
+  // 使用整数型 ID 或模板名时，配置页按需生成 pageEntryOrder，记录 providers 或 templates 的显示顺序。
   // 可选：所有供应商共用的设置。单个供应商中的同名选项优先于此处；未设置时使用插件默认值。
   // 适合放置压缩策略、超时、诊断等通用选项；不要在此配置 baseURL、key/apiKey、models 或 name。
   "global": {

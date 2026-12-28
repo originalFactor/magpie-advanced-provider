@@ -229,18 +229,34 @@ button:disabled { cursor: not-allowed; }
 .content { min-width: 0; padding: 24px 24px 72px 14px; }
 
 /* ---------- 侧边导航 ---------- */
-.entry-list { overflow: hidden; border: 1px solid var(--border); border-radius: 12px; background: var(--card); }
+.entry-layout { display: flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--muted); }
+.entry-layout button { height: 28px; color: var(--muted-foreground); }
+.entry-layout [aria-pressed="true"] { color: var(--foreground); background: var(--card); box-shadow: var(--shadow-card); }
+.entry-list, .entry-cards .entry-item { overflow: hidden; border: 1px solid var(--border); border-radius: 12px; background: var(--card); }
+.entry-item { display: flex; align-items: center; min-width: 0; }
+.entry-list .entry-item + .entry-item { border-top: 1px solid var(--border); }
+.entry-item .entry-handle { margin-left: 6px; color: var(--muted-foreground); cursor: grab; touch-action: none; user-select: none; }
+.entry-item .entry-handle:active { cursor: grabbing; }
+.entry-item.dragging { opacity: 0.5; }
+.entry-item.drag-over { outline: 2px solid var(--primary); outline-offset: -2px; background: var(--sidebar-accent); }
+.entry-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(270px, 100%), 1fr)); gap: 14px; }
+.entry-cards .entry-item { align-items: flex-start; box-shadow: var(--shadow-card); }
+.entry-cards .entry-handle { margin-top: 12px; }
+.entry-cards .entry-row { align-self: stretch; flex-wrap: wrap; gap: 14px 10px; min-height: 112px; padding: 14px 16px 16px 10px; }
+.entry-cards .entry-name { flex-basis: 100%; gap: 3px; font-size: 15px; }
+.entry-cards .entry-row > .icon { margin-left: auto; }
+.entry-cards .entry-detail { padding: 2px 8px; background: var(--muted); border-radius: 6px; }
 .entry-row {
   display: flex;
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   align-items: center;
   gap: 18px;
   padding: 15px 18px;
   text-align: left;
   cursor: pointer;
 }
-.entry-row + .entry-row { border-top: 1px solid var(--border); }
-.entry-row:hover, .editor-sections [role="tab"]:hover { background: var(--accent); }
+.entry-item:not(.drag-over):hover, .editor-sections [role="tab"]:hover { background: var(--accent); }
 .entry-name { display: grid; flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .entry-name strong { font-weight: 600; }
 .entry-name small, .entry-detail, .entry-state, .entry-row > .icon { color: var(--muted-foreground); font-size: 12px; }

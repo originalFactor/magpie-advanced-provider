@@ -712,6 +712,38 @@ test("全局和模板显示公共配置并正确呈现继承值，供应商保�
 });
 
 
+test("供应商与模板分别切换布局，排序可还原并随配置保存", async () => {
+  const page = await loadPage({
+    providers: { main: { ...base, templates: ["one", "2"] }, backup: { ...base } },
+    templates: { one: {}, "2": {} },
+  }, { overviewPage: true });
+  const order = () => Array.from(page.document.querySelectorAll("[data-entry]"), (el) => el.getAttribute("data-entry"));
+  async function moveFirst(name: string) {
+    page.byLabel("调整顺序 " + name)!.el.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown" }));
+    await page.settle();
+  }
+  page.nav("供应商").fire("click");
+  clickButton(page, "卡片");
+  assert.equal(page.roots.save.disabled, true);
+  await moveFirst("main");
+  clickButton(page, "列表");
+  assert.deepEqual(order(), ["backup", "main"]);
+  page.roots.revert.fire("click");
+  assert.deepEqual(order(), ["main", "backup"]);
+  await moveFirst("main");
+  page.nav("模板").fire("click");
+  clickButton(page, "卡片");
+  await moveFirst("2");
+  await page.roots.save.fire("click");
+  assert.deepEqual(Object.keys(page.saved().providers), ["backup", "main"]);
+  assert.deepEqual(page.saved().providers.main.templates, ["one", "2"]);
+  page.nav("供应商").fire("click");
+  assert.equal(page.document.querySelector('[aria-pressed="true"]')?.textContent, "列表");
+  page.nav("模板").fire("click");
+  assert.equal(page.document.querySelector('[aria-pressed="true"]')?.textContent, "卡片");
+  assert.deepEqual(order(), ["one", "2"]);
+});
+
 test("从列表打开编辑器，切换标签并关闭后保留草稿", async () => {
   const page = await loadPage(wrap({ ...base }), { overviewPage: true });
   page.nav("供应商").fire("click");

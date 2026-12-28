@@ -155,6 +155,7 @@ export const chrome = reactive({
   saving: false,
   pendingSync: false,
   renderVersion: 0,
+  cardLayout: { provider: false, template: false },
   discoveredCatalog: {} as Record<string, string[]>,
 });
 
@@ -262,6 +263,41 @@ export function navCount(sel: Selection): number {
   return sel.kind === "transfer" ? 0 : errorsFor(scopeOf(sel)).length;
 }
 
+// 整数形式的键会被 JS 自动排到最前，只有这种情况需要单独记录页面顺序。
+export function entryNames(kind: EntryKind): string[] {
+  const key = listFor(kind).kind;
+  const bucket = state.options[key];
+  const names = Object.keys(isObj(bucket) ? bucket : {});
+  const order = state.options.pageEntryOrder?.[key];
+  if (!Array.isArray(order)) return names;
+  const remaining = new Set(names);
+  return [...order.filter((name) => remaining.delete(name)), ...remaining];
+}
+
+function setEntryOrder(kind: EntryKind, names: string[]): void {
+  const key = listFor(kind).kind;
+  const bucket = state.options[key];
+  const ordered = Object.fromEntries(names.map((name) => [name, bucket[name]]));
+  state.options[key] = ordered;
+  if (Object.keys(ordered).some((name, i) => name !== names[i])) {
+    if (!isObj(state.options.pageEntryOrder)) state.options.pageEntryOrder = {};
+    state.options.pageEntryOrder[key] = names;
+  } else if (isObj(state.options.pageEntryOrder)) {
+    delete state.options.pageEntryOrder[key];
+    if (!Object.keys(state.options.pageEntryOrder).length) delete state.options.pageEntryOrder;
+  }
+}
+
+export function moveEntry(kind: EntryKind, name: string, to: number): void {
+  const names = entryNames(kind);
+  const from = names.indexOf(name);
+  if (from < 0 || from === to || to < 0 || to >= names.length) return;
+  names.splice(from, 1);
+  names.splice(to, 0, name);
+  setEntryOrder(kind, names);
+  touch();
+}
+
 // ---------- 新建 / 重命名 / 删除 ----------
 export function addTemplate(): void {
   state.options.templates = isObj(state.options.templates) ? state.options.templates : {};
@@ -307,6 +343,7 @@ export function removeEntry(kind: EntryKind, name: string): void {
       }
     }
   }
+  if (state.options.pageEntryOrder?.[listFor(kind).kind]) setEntryOrder(kind, entryNames(kind));
   select(listFor(kind));
 }
 
@@ -318,7 +355,9 @@ export function renameEntry(kind: EntryKind, from: string, to: string): boolean 
     showStatus(!to ? "名称不能为空" : Object.hasOwn(bucket, to) ? `“${to}” 已存在` : "ID 只能用小写字母、数字、_ 或 -，且以字母或数字开头", "error");
     return false;
   }
+  const names = entryNames(kind);
   L.renameKey(bucket, from, to);
+  setEntryOrder(kind, names.map((name) => name === from ? to : name));
   if (kind === "provider") updateSummaryProvider(from, to);
   else for (const cfg of Object.values(state.options.providers ?? {}) as PageObject[]) {
     if (Array.isArray(cfg?.templates)) cfg.templates = cfg.templates.map((t) => (t === from ? to : t));

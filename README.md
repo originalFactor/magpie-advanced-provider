@@ -102,6 +102,8 @@ Get-Content -Raw -Encoding utf8 examples/options.jsonc |
 
 输出含密钥，只粘贴到自己的配置页。自用配置见 [`examples/selfuse.jsonc`](examples/selfuse.jsonc)。
 
+“供应商”和“模板”页支持列表、卡片两种布局。拖动条目左侧的手柄，或聚焦手柄后使用方向键调整顺序，点击“保存”提交。供应商定义顺序会影响未指定优先级的路由顺序。模板的应用顺序由各供应商的“引用模板”决定。整数型名称的显示顺序由配置页按需写入 `pageEntryOrder`。
+
 不启动 Magpie 时，安装 Bun 后运行 `npm install && npm run service`，再访问同一地址。
 
 **页面是可信管理入口，无独立密码。** 能访问页面即可看到密钥并配置签到代码。配置文件含明文密钥，请保护本机账号与备份。

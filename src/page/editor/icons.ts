@@ -1,7 +1,7 @@
 // 图标统一来自 Lucide（shadcn-vue 默认图标库），随页面打包，不依赖网络或字体。
 import {
   Activity, ArrowDown, ArrowUp, Braces, Check, ChevronRight, CircleAlert, CircleCheck, CircleHelp, CircleX,
-  Clock, Copy, Database, Eye, EyeOff, FileJson, GripVertical, Info, KeyRound, LayoutDashboard, Link2, LoaderCircle,
+  Clock, Copy, Database, Eye, EyeOff, FileJson, GripVertical, Info, KeyRound, LayoutDashboard, LayoutGrid, List, Link2, LoaderCircle,
   Menu, Plus, QrCode, RefreshCw, RotateCcw, RotateCw, Route, Save, Search, Send, Server, Settings, ShieldCheck,
   Trash2, TriangleAlert, Upload, Wallet, X, Zap,
 } from "@lucide/vue";
@@ -9,6 +9,7 @@ import { defineComponent, type Component, type PropType } from "vue";
 import { h } from "./vnode.ts";
 
 const icons = {
+  "list": List, "cards": LayoutGrid,
   "eye": Eye, "eye-off": EyeOff, "close": X, "up": ArrowUp, "down": ArrowDown, "plus": Plus, "grip": GripVertical,
   "refresh": RefreshCw, "check": Check, "chevron-right": ChevronRight, "menu": Menu, "dashboard": LayoutDashboard,
   "activity": Activity, "settings": Settings, "route": Route, "send": Send, "braces": Braces, "save": Save,
