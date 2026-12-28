@@ -5,6 +5,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { JsonObject } from "./types.ts";
 import { initializePrivateFile } from "./private-files.ts";
 
+export const PREFIX_TTL_MS = 24 * 60 * 60 * 1000;
 export const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 
 export class PrivateWriteError extends Error {
@@ -47,10 +48,35 @@ export async function writePrivateFile(path: string, text: string): Promise<void
 // A crash releases the lock automatically; the pending journal stays on disk.
 export class SessionStore {
   readonly directory: string;
-  constructor(directory: string) { this.directory = resolve(directory); }
+  private nextPrefixCleanup = 0;
+  private readonly prefixLocks: SessionLocks;
+  constructor(directory: string) {
+    this.directory = resolve(directory);
+    this.prefixLocks = new SessionLocks(directory);
+  }
   async start() { await mkdir(this.directory, { recursive: true, mode: 0o700 }); }
 
-  path(namespace: string, kind: string, id: string) { return join(this.directory, hash(JSON.stringify([namespace, kind, id])) + ".json"); }
+  path(namespace: string, kind: string, id: string) {
+    const suffix = kind === "prefix" ? ".prefix.json" : ".json";
+    return join(this.directory, hash(JSON.stringify([namespace, kind, id])) + suffix);
+  }
+
+  async cleanupPrefixes() {
+    const now = Date.now();
+    if (now < this.nextPrefixCleanup) return;
+    this.nextPrefixCleanup = now + 10 * 60 * 1000;
+    for (const name of await readdir(this.directory)) {
+      if (!name.endsWith(".prefix.json")) continue;
+      const file = join(this.directory, name);
+      try {
+        if (now - (await stat(file)).mtimeMs < PREFIX_TTL_MS) continue;
+        // A different host may replace the expired record while we wait.
+        await this.prefixLocks.run(file, null, async () => {
+          if (now - (await stat(file)).mtimeMs >= PREFIX_TTL_MS) await unlink(file);
+        });
+      } catch { /* Best-effort reclamation. Readers enforce the exact deadline. */ }
+    }
+  }
 
   async get<T = JsonObject>(namespace: string, kind: string, id: string): Promise<T | null> {
     let record: { version: number; namespace: string; kind: string; id: string; value: T };
@@ -62,7 +88,10 @@ export class SessionStore {
   }
 
   async put(namespace: string, kind: string, id: string, value: JsonObject) {
-    await writePrivateFile(this.path(namespace, kind, id), JSON.stringify({ version: 1, namespace, kind, id, value }));
+    const file = this.path(namespace, kind, id);
+    const write = () => writePrivateFile(file, JSON.stringify({ version: 1, namespace, kind, id, value }));
+    if (kind === "prefix") return this.prefixLocks.run(file, null, write);
+    await write();
   }
 
   async close() {}

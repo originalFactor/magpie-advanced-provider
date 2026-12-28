@@ -280,16 +280,32 @@ export function packedText(prefix: JsonObject[], summary?: string) {
     + "\nThe current conversation continues below.\n\n";
 }
 
+// Separate the reusable background from the current user content on replay.
+export const mergedHistory = new WeakMap<JsonObject, { original: JsonObject; content: string | JsonObject[] }>();
+
+export function prependHistory(item: JsonObject, content: string | JsonObject[], protocol: HistoryProtocol) {
+  const first = { ...item };
+  if (typeof content === "string" && typeof item.content === "string") first.content = content + item.content;
+  else {
+    const type = protocol === "responses" ? "input_text" : "text";
+    const prefix = typeof content === "string" ? [{ type, text: content }] : content;
+    const tail = typeof item.content === "string" ? [{ type, text: item.content }] : item.content;
+    if (!Array.isArray(tail)) return null;
+    first.content = [...prefix, ...tail];
+  }
+  mergedHistory.set(first, { original: item, content });
+  return first;
+}
+
 export function applyText(body: JsonObject, protocol: HistoryProtocol, p: CompactionPlan, summary?: string): JsonObject | null {
   const text = packedText(p.prefix, summary);
   if (p.partialTurn || !p.tail.length) {
     return { ...body, [p.key]: [...p.items.slice(0, p.start), { role: "user", content: text }, ...p.tail] };
   }
-  const first = { ...p.tail[0] };
-  if (protocol === "gemini") first.parts = [{ text }, ...(first.parts ?? [])];
-  else if (typeof first.content === "string") first.content = text + first.content;
-  else if (Array.isArray(first.content)) first.content = [{ type: protocol === "responses" ? "input_text" : "text", text }, ...first.content];
-  else return null;
+  const first = protocol === "gemini"
+    ? { ...p.tail[0], parts: [{ text }, ...(p.tail[0].parts ?? [])] }
+    : prependHistory(p.tail[0], text, protocol);
+  if (!first) return null;
   return { ...body, [p.key]: [...p.items.slice(0, p.start), first, ...p.tail.slice(1)] };
 }
 
@@ -307,15 +323,8 @@ export function applyPack(body: JsonObject, protocol: HistoryProtocol, p: Compac
       else {
         const content = packContent(run, protocol, packedText);
         if (merge) {
-          const first = { ...p.tail[0] };
-          if (typeof content === "string" && typeof first.content === "string") first.content = content + first.content;
-          else {
-            const type = protocol === "responses" ? "input_text" : "text";
-            const prefix = typeof content === "string" ? [{ type, text: content }] : content;
-            const tail = typeof first.content === "string" ? [{ type, text: first.content }] : first.content;
-            if (!Array.isArray(tail)) return null;
-            first.content = [...prefix, ...tail];
-          }
+          const first = prependHistory(p.tail[0], content, protocol);
+          if (!first) return null;
           return { ...body, [p.key]: [...items, first, ...p.tail.slice(1)] };
         }
         items.push({ role: "user", content });

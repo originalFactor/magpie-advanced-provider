@@ -16,7 +16,7 @@ import { summaryMessages } from "./summary-input.ts";
 import { compactionNotice } from "./compaction-notice.ts";
 import { PROTOCOLS, protocolOf, accountHeaders, providerSettings, resolveSummaryProvider } from "./provider-config.ts";
 import { readNativeResponse } from "./native.ts";
-import { historyPrefixKeys, inputDigest } from "./history-cache.ts";
+import { historyCache, inputDigest } from "./history-cache.ts";
 import { clientSessionKey, completeCodexRequest, isCodexRequest, mappedRequest } from "./session-identity.ts";
 import { SessionStore, SessionLocks, hash } from "./session-store.ts";
 import { createDiagnosticLog, describeItems, failureCode, failureDetails, failureMessage } from "./diagnostics.ts";
@@ -754,22 +754,14 @@ export async function createSessionTransport(options: PolicyOptions,
         persistUpstreamRotation = sessionKey ? async () => {
           await store.put(namespace, "session", sessionKey, { upstreamSessionId, requests: upstreamCalls, rotationVersion: ROTATION_VERSION });
         } : undefined;
-        let body: JsonObject = structuredClone(original), compacted: CompactedBody | null = null;
-        const replayKeys = compressionEnabled && (!affinityEnabled || sessionKey)
-          ? historyPrefixKeys(original, original.messages, policy, sessionKey, affinityScope(context.scope)) : [];
-        let matchedPrefix = 0;
-        for (let i = replayKeys.length - 1; i >= 0; i--) {
-          const cached = await store.get(namespace, "prefix", replayKeys[i]);
-          if (!cached || (affinityEnabled && cached.affinityKey !== affinity!.binding?.key)) continue;
-          if (!Array.isArray(cached.input)) throw new Error("Invalid messages prefix record");
-          body.messages = [...cached.input, ...original.messages.slice(i + 1)];
-          matchedPrefix = i + 1;
-          break;
-        }
-        const compressionRequired = shouldCompact(body.messages, matchedPrefix === original.messages.length);
+        const cache = compressionEnabled && (!affinityEnabled || sessionKey)
+          ? historyCache(store, namespace, sessionKey, original, original.messages, protocol, policy, affinityScope(context.scope)) : null;
+        const replay = await cache?.replay(affinity?.binding?.key);
+        let body: JsonObject = { ...original, messages: replay?.input ?? original.messages }, compacted: CompactedBody | null = null;
+        const compressionRequired = shouldCompact(body.messages, !!replay?.replayed);
         diagnostic?.({ event: "planning", session: sessionKey, stream: original.stream === true,
           maxMessages: policy.maxMessages ?? null, compactionTargetRatio: policy.compactionTargetRatio ?? 0.5,
-          maxRetainedRatio: policy.maxRetainedRatio ?? null, cache: { eligible: compressionEnabled, matchedPrefix },
+          maxRetainedRatio: policy.maxRetainedRatio ?? null, cache: { eligible: !!cache, matchedPrefix: replay?.count ?? 0 },
           incoming: describeItems(original.messages), effective: describeItems(body.messages),
           compressionRequired });
         rotateIfExhausted();
@@ -784,11 +776,9 @@ export async function createSessionTransport(options: PolicyOptions,
         }
         // A completed compaction is reusable even if the following inference
         // fails or its stream is interrupted. Session counters remain tentative.
-        if (compacted && replayKeys.length) await store.put(namespace, "prefix", replayKeys.at(-1)!, {
-          input: compacted[REUSABLE_INPUT] ?? body.messages, affinityKey: affinity?.binding?.key,
-        });
+        if (compacted) await cache?.save(compacted[REUSABLE_INPUT] ?? body.messages, affinity?.binding?.key);
         rotateIfExhausted();
-        const extra = !compacted && rotationInput(original.messages, matchedPrefix === original.messages.length);
+        const extra = !compacted && rotationInput(original.messages, !!replay?.replayed);
         if (extra) body.messages = appendUserInput(body.messages, extra, protocol, policy.maxMessages);
         const notice = inferencePrefix(original, compacted, body.messages.length);
         const noticeOutput = await startNotice(original, notice);
@@ -1043,28 +1033,15 @@ export async function createSessionTransport(options: PolicyOptions,
       let full: JsonObject = { ...body, input: historyInput };
       delete full.previous_response_id; delete full.conversation;
       if (localPrevious) { body.input = full.input; delete body.previous_response_id; }
-      const replayKeys = compressionEnabled && !previous && !conversationId && (!affinityEnabled || sessionKey)
-        ? historyPrefixKeys(body, incoming, policy, sessionKey, affinityScope(context.scope)) : null;
-      let matchedPrefix = 0;
-      if (replayKeys) {
-        // Longest matching historical prefix, not a client-supplied session ID.
-        // Persist only prefixes that have actually been compacted; the client
-        // can continue replaying its unmodified history, including store:false.
-        for (let i = replayKeys.length - 1; i >= 0; i--) {
-          const cached = await store.get(namespace, "prefix", replayKeys[i]);
-          if (!cached || (affinityEnabled && cached.affinityKey !== affinity!.binding?.key)) continue;
-          if (!Array.isArray(cached.input)) throw new Error("invalid history prefix record");
-          full.input = [...cached.input, ...incoming.slice(i + 1)];
-          body.input = full.input;
-          matchedPrefix = i + 1;
-          break;
-        }
-      }
-      const compressionRequired = shouldCompact(full.input, matchedPrefix > 0 && matchedPrefix === incoming.length);
+      const cache = compressionEnabled && !previous && !conversationId && (!affinityEnabled || sessionKey)
+        ? historyCache(store, namespace, sessionKey, original, incoming, protocol, policy, affinityScope(context.scope)) : null;
+      const replay = await cache?.replay(affinity?.binding?.key);
+      if (replay) body.input = full.input = replay.input;
+      const compressionRequired = shouldCompact(full.input, !!replay?.replayed);
       diagnostic?.({ event: "planning", session: sessionKey, stream: original.stream === true,
         chain: conversationId ? "conversation" : previous ? "previous_response" : "full_history",
         maxMessages: policy.maxMessages ?? null, compactionTargetRatio: policy.compactionTargetRatio ?? 0.5,
-        maxRetainedRatio: policy.maxRetainedRatio ?? null, cache: { eligible: !!replayKeys, matchedPrefix },
+        maxRetainedRatio: policy.maxRetainedRatio ?? null, cache: { eligible: !!cache, matchedPrefix: replay?.count ?? 0 },
         incoming: describeItems(incoming), effective: describeItems(full.input),
         compressionRequired });
       rotateIfExhausted();
@@ -1088,7 +1065,7 @@ export async function createSessionTransport(options: PolicyOptions,
           },
           summaryPost: (payload) => summaryPost(payload, upstreamSessionId, full.prompt_cache_key, onProgress, countUpstreamCall),
           // A foreign summarizer needs the original history in place of a cached native item.
-          ...(matchedPrefix && context.target && (!policy.compactionMode || full.input.some((item: JsonObject) => item.type === "compaction"))
+          ...(replay && context.target && (!policy.compactionMode || full.input.some((item: JsonObject) => item.type === "compaction"))
             ? { fallbackBody: { ...full, input: incoming } } : {}),
         }));
         if (compacted) diagnostic?.({ event: "compaction_completed", method: compacted[COMPACTION_KIND], noticeEnabled: policy.compactionNotice === true, output: describeItems(compacted.input) });
@@ -1119,14 +1096,12 @@ export async function createSessionTransport(options: PolicyOptions,
       } else if (conversationId) body.conversation = alias!.upstreamId;
 
       const savedInput = compacted?.[REUSABLE_INPUT] ?? full.input;
-      if (compacted && replayKeys?.length) await store.put(namespace, "prefix", replayKeys.at(-1)!, {
-        input: savedInput, affinityKey: affinity?.binding?.key,
-      });
+      if (compacted) await cache?.save(savedInput, affinity?.binding?.key);
       rotateIfExhausted();
       const notice = inferencePrefix(original, compacted, full.input.length);
       const noticeOutput = await startNotice(original, notice);
 
-      const extra = !compacted && historyComplete && rotationInput(historyInput, matchedPrefix > 0 && matchedPrefix === incoming.length);
+      const extra = !compacted && historyComplete && rotationInput(historyInput, !!replay?.replayed);
       const originalInput = compacted ? savedInput : body.input;
       if (extra) body.input = appendUserInput(body.input, extra, protocol, policy.maxMessages === undefined ? undefined : policy.maxMessages - referencedLength);
       const sentInput = compacted?.input ?? body.input;

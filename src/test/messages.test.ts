@@ -130,6 +130,47 @@ for (const protocol of ["chat", "anthropic"] as const) {
     assert.equal(f.summaries.length, 0);
   });
 
+  test(`${protocol}: oversized summaries carry prior results forward and cache the final boundary`, async (t) => {
+    const f = await fixture(t, protocol, { compactionMode: "model", summary: { maxInputChars: 500 } });
+    const messages = history();
+    const send = async () => {
+      const response = await f.request({ messages });
+      assert.equal(response.status, 200, await response.text());
+    };
+    await send();
+    const calls = f.summaries.length;
+    assert.ok(calls > 1);
+    for (const { body } of f.summaries.slice(1)) {
+      const part = body.messages.at(-1).content;
+      assert.ok(part.length <= 500);
+      assert.match(part, /Keep the task goal/);
+    }
+    messages.at(-1).content = "revised tail";
+    await send();
+    assert.equal(f.summaries.length, calls);
+    assert.equal(f.calls.at(-1).body.messages.at(-1).content, "revised tail");
+  });
+
+  test(`${protocol}: replay merges only the cached background into an edited user message`, async (t) => {
+    const f = await fixture(t, protocol, { maxMessages: 6 });
+    const messages = history();
+    const send = async () => {
+      const response = await f.request({ messages });
+      assert.equal(response.status, 200);
+      await response.json();
+      return f.calls.at(-1).body.messages;
+    };
+    const first = await send();
+    const cut = messages.length - first.length;
+    const background = first[0].content.slice(0, -messages[cut].content.length);
+    assert.match(background, /Keep the task goal/);
+    messages[cut] = { role: "user", content: [{ type: "text", text: "new question" }] };
+    const next = await send();
+    assert.equal(f.summaries.length, 1);
+    assert.deepEqual(next[0].content, [{ type: "text", text: background }, ...messages[cut].content]);
+    assert.deepEqual(next.slice(1), messages.slice(cut + 1));
+  });
+
   for (const stream of [false, true]) test(`${protocol}: built-in window prompt does not spend the message budget (stream=${stream})`, async (t) => {
     const f = await fixture(t, protocol, { maxMessages: 1, contextWindowPrompt: true });
     const messages = [{ role: "user", content: "Continue" }];

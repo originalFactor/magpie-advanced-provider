@@ -1,6 +1,8 @@
-import { hash } from "./session-store.ts";
+import { createHash } from "node:crypto";
+import { mergedHistory, prependHistory, userTurn } from "./core.ts";
+import { hash, PREFIX_TTL_MS, type SessionStore } from "./session-store.ts";
 import type { Policy } from "./core.ts";
-import type { JsonObject } from "./types.ts";
+import type { JsonObject, Protocol } from "./types.ts";
 
 function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical);
@@ -37,17 +39,66 @@ export function inputDigest(item: JsonObject) {
   return hash(JSON.stringify(canonical(normalizedHistoryItem(item).content ?? null)));
 }
 
-export function historyPrefixKeys(body: JsonObject, items: JsonObject[], policy: Policy, sessionKey: string | null = null, summaryScope: string | null = null) {
+export function historyPrefixHash(body: JsonObject, items: JsonObject[], policy: Policy, count = items.length, summaryScope: string | null = null) {
   // A cached native item is valid only under the same model/configuration.
   // Account, endpoint and project isolation is provided by the store namespace.
   const { diagnostics: _diagnostics, sessionRotationNotice: _rotationNotice, compactionNotice: _compactionNotice, ...cachePolicy } = policy;
-  let key = hash(JSON.stringify(canonical({ model: body.model, instructions: body.instructions,
+  const digest = createHash("sha256").update(JSON.stringify(canonical({ model: body.model, instructions: body.instructions,
     tools: body.tools, reasoning: body.reasoning, text: body.text, system: body.system, thinking: body.thinking,
-    tool_choice: body.tool_choice, response_format: body.response_format, output_config: body.output_config, policy: cachePolicy, sessionKey,
+    tool_choice: body.tool_choice, response_format: body.response_format, output_config: body.output_config, policy: cachePolicy,
     ...(summaryScope ? { summaryProvider: summaryScope } : {}),
-    compactionStrategy: "trigger-compact-summary-pack-v9" })));
-  return items.map((item) => {
-    key = hash(key + ":" + JSON.stringify(canonical(normalizedHistoryItem(item))));
-    return key;
-  });
+    compactionStrategy: "boundary-v1" })));
+  for (let i = 0; i < count; i++) digest.update(JSON.stringify(canonical(normalizedHistoryItem(items[i]))));
+  return digest.digest("hex");
+}
+
+interface PrefixRecord {
+  count: number;
+  digest: string;
+  input: JsonObject[];
+  background?: string | JsonObject[];
+  affinityKey?: string;
+  expiresAt: number;
+  requestLength: number;
+}
+
+export function historyCache(store: SessionStore, namespace: string, sessionKey: string | null, body: JsonObject,
+  original: JsonObject[], protocol: Protocol, policy: Policy, scope: string | null) {
+  const id = sessionKey ?? "anonymous";
+  const digest = (count: number) => historyPrefixHash(body, original, policy, count, scope);
+  return {
+    async replay(affinityKey?: string) {
+      await store.cleanupPrefixes();
+      const record = await store.get<PrefixRecord>(namespace, "prefix", id);
+      if (!record || record.expiresAt <= Date.now() || record.affinityKey !== affinityKey) return;
+      const { count, input, background } = record;
+      if (!Number.isSafeInteger(count) || count <= 0 || count > original.length || !Array.isArray(input)
+        || !Number.isFinite(record.expiresAt) || digest(count) !== record.digest) return;
+      const tail = original.slice(count);
+      if (background !== undefined) {
+        if (typeof background !== "string" && !Array.isArray(background)) return;
+        const first = userTurn(tail[0], protocol) && prependHistory(tail[0], background, protocol);
+        if (first) tail[0] = first;
+        else input.push({ role: "user", content: background });
+      }
+      return { input: [...input, ...tail], count, replayed: original.length <= record.requestLength };
+    },
+    async save(items: JsonObject[], affinityKey?: string) {
+      // Compaction preserves the untouched suffix by reference, even after multiple
+      // passes. Count backwards in the client's original history, not the shorter replay.
+      let count = original.length, end = items.length;
+      while (count && end && original[count - 1] === items[end - 1]) { count--; end--; }
+      const merged = end && mergedHistory.get(items[end - 1]);
+      let background: PrefixRecord["background"];
+      if (merged && merged.original === original[count - 1]) {
+        background = merged.content;
+        count--;
+        end--;
+      }
+      if (!count) return;
+      const record: PrefixRecord = { count, digest: digest(count), input: items.slice(0, end), background,
+        affinityKey, expiresAt: Date.now() + PREFIX_TTL_MS, requestLength: original.length };
+      await store.put(namespace, "prefix", id, record);
+    },
+  };
 }

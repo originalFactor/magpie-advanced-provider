@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createSessionTransport } from "../lib/session-transport.ts";
 import { clientSessionKey, completeCodexRequest, mappedRequest } from "../lib/session-identity.ts";
-import { historyPrefixKeys } from "../lib/history-cache.ts";
+import { historyPrefixHash } from "../lib/history-cache.ts";
 import type { JsonObject, Protocol } from "../lib/types.ts";
 import type { Policy } from "../lib/core.ts";
 import type { ProviderConfig } from "../lib/provider-config.ts";
@@ -214,6 +214,54 @@ test("notice cleanup preserves ordinary assistant text and later blocks", async 
     { type: "output_text", text: "会话 ID 已轮换。" }, space, { type: "output_text", text: notice }, ...blocks,
   ] }] });
   assert.deepEqual(f.calls[0].body.input, [plain, { role: "assistant", content: blocks }]);
+});
+
+test("native replay follows the actual cut across tail edits, rollback, replacement and expiry", async (t) => {
+  const f = await fixture(t, { maxMessages: 8 });
+  const options = { headers: { "session-id": "edit-history" } };
+  const send = (input: JsonObject[]) => f.turn({ input, store: false }, options);
+  const input = Array.from({ length: 13 }, (_, i) => ({ role: i % 2 ? "assistant" : "user", content: "turn " + i }));
+  await send(input);
+  const count = f.compactions[0].input.length - 1;
+  const edited = [...input.slice(0, count), { role: "user", content: "edited" }];
+  await f.restart();
+  await send(edited);
+  assert.equal(f.compactions.length, 1);
+  assert.deepEqual(f.calls.at(-1).body.input, [f.calls[0].body.input[0], edited.at(-1)]);
+  const branch = [{ role: "user", content: "branch" }, ...input.slice(1)];
+  await send(branch);
+  await send(input);
+  assert.equal(f.compactions.length, 3, "the new branch evicted the old prefix");
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  t.mock.timers.tick(23 * 60 * 60 * 1000);
+  await send(input);
+  assert.equal(f.compactions.length, 3);
+  t.mock.timers.tick(60 * 60 * 1000 + 1);
+  await send(input);
+  assert.equal(f.compactions.length, 4, "reads do not extend the deadline");
+});
+
+test("a cold oversized tool loop rebuilds one reusable native prefix in bounded passes", async (t) => {
+  const input = loopHistory(14);
+  const maxInputChars = 510;
+  const f = await fixture(t, { maxMessages: 6, compactionMode: "responses", responses: { maxInputChars } });
+  const send = () => f.turn({ input, store: false }, { headers: { "session-id": "cold" } });
+  await send();
+  const calls = f.compactions.length;
+  assert.ok(calls > 1);
+  const seen: JsonObject[] = [];
+  for (const [index, call] of f.compactions.entries()) {
+    const part = call.input.slice(0, -1);
+    assert.ok(JSON.stringify(part).length <= maxInputChars);
+    if (index) assert.equal(part.shift().type, "compaction");
+    assert.equal(part.at(-1).type, "function_call_output");
+    seen.push(...part);
+  }
+  assert.deepEqual([...seen, ...f.calls[0].body.input.slice(1)], input);
+  await f.restart();
+  await send();
+  assert.equal(f.compactions.length, calls);
+  assert.deepEqual(f.calls[1].body.input, f.calls[0].body.input);
 });
 
 test("Responses history endpoints remove local notices before forwarding even with both limits disabled", async (t) => {
@@ -431,7 +479,20 @@ test("truncated stateless inference reuses the completed compaction on retry", a
   assert.equal(f.compactions.length, 1, "retry should reuse the successful compaction");
   assert.equal(f.calls.at(-1).body.input[0].type, "compaction");
   assert.ok(!events.some((event) => event.event === "inference_stream_failed"));
-  assert.equal(events.filter((event) => event.event === "planning").at(-1).cache.matchedPrefix, input.length);
+  assert.equal(events.filter((event) => event.event === "planning").at(-1).cache.matchedPrefix, f.compactions[0].input.length - 1);
+});
+
+test("an upstream turn limit reduces cold rebuild batches without splitting tools", async (t) => {
+  const f = await fixture(t, { maxMessages: 8, compactionMode: "responses" });
+  f.setModelTurnLimit(5);
+  const input = loopHistory(16);
+  await f.turn({ input, store: false });
+  const passes = f.compactions.length;
+  assert.ok(passes > 1);
+  assert.equal(f.compactEndpoints.length, 0);
+  assert.ok(f.compactions.slice(1).every(call => call.input[0].type === "compaction"));
+  await f.turn({ input, store: false });
+  assert.equal(f.compactions.length, passes);
 });
 
 test("Responses compaction notice continues inference after pack fallback", async (t) => {
@@ -1370,7 +1431,7 @@ test("diagnostics records cache and blank message shapes without conversation co
   assert.equal(plans[0].compressionRequired, true);
   assert.equal(plans[0].cache.matchedPrefix, 0);
   assert.ok(plans[0].incoming.items.every((item) => !item.blankText));
-  assert.equal(plans[1].cache.matchedPrefix, input.length - 1);
+  assert.equal(plans[1].cache.matchedPrefix, f.compactions[0].input.length - 1);
   assert.equal(plans[1].compressionRequired, false);
   assert.ok(events.some((event) => event.event === "compaction_completed" && event.method === "compaction"));
   assert.ok(events.some((event) => event.event === "inference_completed" && event.output.items.some((item) => item.type === "function_call")));
@@ -1399,15 +1460,15 @@ test("concurrent diagnostics identify each request in the shared host log", asyn
 
 test("diagnostic settings do not invalidate history cache keys", () => {
   const input = loopHistory();
-  assert.deepEqual(historyPrefixKeys({ model: "test" }, input, { maxMessages: 8 }),
-    historyPrefixKeys({ model: "test" }, input, { maxMessages: 8, diagnostics: true }));
+  assert.deepEqual(historyPrefixHash({ model: "test" }, input, { maxMessages: 8 }),
+    historyPrefixHash({ model: "test" }, input, { maxMessages: 8, diagnostics: true }));
 });
 
 test("Responses summary prefixes treat omitted and null reasoning content as equivalent", () => {
   function keys(item: JsonObject) {
     const body = { model: "test", input: [item, { role: "assistant", content: "Mock reply" }] };
     const original = structuredClone(body);
-    const prefixes = historyPrefixKeys(body, body.input, { maxMessages: 8 });
+    const prefixes = historyPrefixHash(body, body.input, { maxMessages: 8 });
     assert.deepEqual(body, original);
     return prefixes;
   }

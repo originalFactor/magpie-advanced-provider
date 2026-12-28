@@ -229,11 +229,57 @@ export async function compactHistory(body: JsonObject, protocol: Protocol, polic
   const items: JsonObject[] = source[key];
   const lastUser = keepTail ? -1 : items.findLastIndex(item => userTurn(item, protocol));
   const maxInputChars = policy.summary?.maxInputChars ?? 200000;
-  const summarizePart = async (prefix: JsonObject[]) => {
+  // Rebuild an oversized prefix from left to right. Each intermediate result
+  // becomes the history for the next pass. Only the final pass adds notices/input.
+  async function compactPrefix<T>(prefix: JsonObject[], strategy: "native" | "summary", limit: number,
+    run: (part: JsonObject[]) => Promise<T>, replacement: (result: T) => JsonObject[]): Promise<T> {
+    let carry: JsonObject[] = [];
+    let offset = 0, batchLimit = Infinity;
+    while (offset < prefix.length) {
+      signal?.throwIfAborted();
+      const part = [...carry];
+      let chars = limit ? JSON.stringify(carry).length : 0;
+      let next = offset;
+      while (next < prefix.length && part.length < batchLimit) {
+        const item = prefix[next];
+        if (limit) {
+          chars += JSON.stringify(item).length + (part.length ? 1 : 0);
+          if (chars > limit) break;
+        }
+        part.push(item);
+        next++;
+      }
+      if (next < prefix.length) {
+        // One item of lookahead lets the normal planner recognize the next turn.
+        const partial = plan({ [key]: [...part, prefix[next]] }, protocol,
+          { maxMessages: part.length + 1, postCompactionInput: policy.postCompactionInput },
+          strategy === "native", 0, true, 1, true, true, summarySameProvider ? "summary" : "text");
+        if (!partial || partial.start || partial.prefix.length <= carry.length || partial.prefix.length < 2) {
+          throw failure(strategy + "_input_too_large", "No complete history batch fits the compression input limit");
+        }
+        part.length = partial.prefix.length;
+      }
+      let result: T;
+      try {
+        result = await run(part);
+      } catch (cause) {
+        const error = cause as { code?: string; status?: number; message?: string };
+        if (part.length <= 2 || (error.status !== 413 && error.code !== "context_length_exceeded"
+          && !/maximum context length|context window exceeded|too many input tokens|reached \d+ model turns/i.test(error.message ?? ""))) throw cause;
+        batchLimit = Math.max(2, Math.ceil(part.length / 2));
+        continue;
+      }
+      offset += part.length - carry.length;
+      if (offset === prefix.length) return result;
+      carry = replacement(result);
+      if (carry.length >= part.length) throw failure("no_safe_cut", "Intermediate compaction did not shorten history");
+    }
+    throw failure("no_history", "No history is available for compaction");
+  }
+  const requestSummary = async (prefix: JsonObject[]) => {
     signal?.throwIfAborted();
     const length = JSON.stringify(prefix).length;
     const maxTokens = policy.summary?.maxTokens ?? 2048;
-    if (maxInputChars !== 0 && length > maxInputChars) throw failure("summary_input_too_large", "Historical prefix exceeds summary.maxInputChars");
     if (!summaryPost) throw failure("summary_unavailable", "Summary transport is unavailable");
     const native = !prefix.every((item) => textOnly(item, protocol, true));
     if (native && !summarySameProvider) throw failure("opaque_summary_input", "Encrypted or opaque history cannot be sent to another summary provider");
@@ -259,6 +305,8 @@ export async function compactHistory(body: JsonObject, protocol: Protocol, polic
     const messagesForHistory = format && compressedMessages(summary, format, protocol, task);
     return { summary, native, messagesForHistory };
   };
+  const summarizePart = (prefix: JsonObject[]) => compactPrefix(prefix, "summary", maxInputChars, requestSummary,
+    ({ summary, messagesForHistory }) => messagesForHistory ?? [{ role: "user", content: packedText([], summary) }]);
   const summarizeSegments = async (span: CompactionPlan) => {
     const ranges = responseSummaryRanges(span.prefix, maxInputChars, summarySameProvider);
     // Minimize model calls, then replace the selected ranges in conversation order.
@@ -348,9 +396,36 @@ export async function compactHistory(body: JsonObject, protocol: Protocol, polic
     if (!p || exceedsThreshold(p.start + reserve + p.tail.length)) {
       p = { ...fullPlan(body, "native", reserve), forced: true };
     }
-    const maxInputChars = policy.responses?.maxInputChars ?? 2000000;
-    if (maxInputChars !== 0 && JSON.stringify(p.prefix).length > maxInputChars) throw failure("native_input_too_large", "Historical prefix exceeds responses.maxInputChars");
     return p;
+  };
+  const nativeReplacement = async (method: CompactionMethod, p: CompactionPlan) => {
+    let data;
+    if (method === "compaction_trigger") {
+      if (!nativePost) throw failure("trigger_unavailable", "Native trigger transport is unavailable");
+      const payload: JsonObject = { model: body.model, stream: true, store: false };
+      for (const key of ["instructions", "reasoning", "text", "tools", "prompt_cache_key"]) if (body[key] !== undefined) payload[key] = body[key];
+      payload.input = [...p.items.slice(0, p.start), ...p.prefix, { type: "compaction_trigger" }];
+      data = await nativePost(payload);
+    } else {
+      if (!compactPost) throw failure("compact_unavailable", "Standalone compact transport is unavailable");
+      // The endpoint returns a replacement window, including preserved
+      // messages. Keep pinned instructions outside that window.
+      const payload: JsonObject = { model: body.model, input: p.prefix };
+      if (body.instructions !== undefined) payload.instructions = body.instructions;
+      if (body.prompt_cache_key !== undefined) payload.prompt_cache_key = body.prompt_cache_key;
+      data = await compactPost(payload);
+    }
+    checkUpstreamError(data);
+    const output = data?.output;
+    const comp = Array.isArray(output) ? output.filter((x) => x?.type === "compaction") : [];
+    const completed = method === "compaction_trigger" ? data?.status === "completed"
+      : data?.object === "response.compaction" && (data.status === undefined || data.status === "completed");
+    if (!completed || !comp.length || !comp.every((x) => typeof x.encrypted_content === "string" && x.encrypted_content)) {
+      throw failure("invalid_compaction", "Upstream did not return completed, nonempty encrypted compaction");
+    }
+    const replacement: JsonObject[] = method === "compaction_trigger" ? comp : [...output];
+    if (replacement.some((x) => !x || typeof x !== "object" || Array.isArray(x))) throw failure("invalid_compaction", "Compacted output contains invalid items");
+    return replacement;
   };
   const methods: CompactionMethod[] = [];
   const nativeEnabled = protocol === "responses" && (mode === "responses" || (!mode && policy.responses?.enabled !== false));
@@ -373,32 +448,8 @@ export async function compactHistory(body: JsonObject, protocol: Protocol, polic
       if (method === "summary") return await summarize() ?? reduced;
       if (method === "pack") return pack();
       const p = nativePlan();
-      let data;
-      if (method === "compaction_trigger") {
-        if (!nativePost) throw failure("trigger_unavailable", "Native trigger transport is unavailable");
-        const payload: JsonObject = { model: body.model, stream: true, store: false };
-        for (const key of ["instructions", "reasoning", "text", "tools", "prompt_cache_key"]) if (body[key] !== undefined) payload[key] = body[key];
-        payload.input = [...p.items.slice(0, p.start), ...p.prefix, { type: "compaction_trigger" }];
-        data = await nativePost(payload);
-      } else {
-        if (!compactPost) throw failure("compact_unavailable", "Standalone compact transport is unavailable");
-        // The endpoint returns a replacement window, including preserved
-        // messages. Keep pinned instructions outside that window.
-        const payload: JsonObject = { model: body.model, input: p.prefix };
-        if (body.instructions !== undefined) payload.instructions = body.instructions;
-        if (body.prompt_cache_key !== undefined) payload.prompt_cache_key = body.prompt_cache_key;
-        data = await compactPost(payload);
-      }
-      checkUpstreamError(data);
-      const output = data?.output;
-      const comp = Array.isArray(output) ? output.filter((x) => x?.type === "compaction") : [];
-      const completed = method === "compaction_trigger" ? data?.status === "completed"
-        : data?.object === "response.compaction" && (data.status === undefined || data.status === "completed");
-      if (!completed || !comp.length || !comp.every((x) => typeof x.encrypted_content === "string" && x.encrypted_content)) {
-        throw failure("invalid_compaction", "Upstream did not return completed, nonempty encrypted compaction");
-      }
-      const replacement: JsonObject[] = method === "compaction_trigger" ? comp : [...output];
-      if (replacement.some((x) => !x || typeof x !== "object" || Array.isArray(x))) throw failure("invalid_compaction", "Compacted output contains invalid items");
+      const replacement = await compactPrefix(p.prefix, "native", policy.responses?.maxInputChars ?? 2000000,
+        (prefix) => nativeReplacement(method, { ...p, prefix }), (result) => result);
       const input = [...p.items.slice(0, p.start), ...replacement, ...restorations(p.prefix), ...p.tail];
       if (!p.forced && exceedsThreshold(input.length)) {
         forceNative = true;
