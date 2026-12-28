@@ -46,7 +46,7 @@ function mockFetch(t: TestContext, fn: (req: Request, init: UpstreamInit) => Pro
 
 test("checkin is disabled by default or false, including inherited opt-out", async () => {
   for (const checkin of [undefined, false]) {
-    const hooks = prepareRuntime({ global: { checkin: code('return { outcome: "claimed" };') }, providers: { checkin: { ...base, checkin } } });
+    const hooks = prepareRuntime({ defaultTemplate: { checkin: code('return { outcome: "claimed" };') }, providers: { checkin: { ...base, checkin } } });
     assert.equal((await hooks.checkin("checkin", "key-1")).outcome, "inactive");
   }
   const hooks = prepareRuntime({ providers: { checkin: base } });
@@ -96,7 +96,7 @@ async function clockFixture(t: TestContext) {
 
 test("one activated runtime schedules all eligible accounts regardless of the removed advanced flag", async (t) => {
   const { global, requests, timers } = await clockFixture(t);
-  const options = { global, templates: { native: { advancedAutoCheckin: false } }, providers: {
+  const options = { defaultTemplate: global, templates: { native: { advancedAutoCheckin: false } }, providers: {
     off: { enabled: false },
     scheduled: { key: [{ key: "one", cred: "first" }, { key: "two" }, { id: "pool", keys: [{ key: "three", cred: "member" }, "four"], cred: "pool" }] },
     legacy: { key: "old", checkin: { credential: "migrated" } },
@@ -139,7 +139,7 @@ test("manual and scheduled check-in results persist across runtime restart until
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: new Date(2026, 0, 5, 12, 5, 30) });
   t.after(async () => { await rm(stateDir, { recursive: true, force: true }); });
   const options = (source: string) => ({
-    global: { stateDir, baseURL: base.baseURL, models: base.models, checkinCron: "* * * * *" },
+    defaultTemplate: { stateDir, baseURL: base.baseURL, models: base.models, checkinCron: "* * * * *" },
     providers: { checkin: { key: { key: "fixture-key", cred: "fixture-cred" }, checkin: code(source) } },
   });
   const manual = prepareRuntime(options('return { outcome: "done", message: "手动签到成功", credit: 3 };'));
@@ -172,7 +172,7 @@ test("manual and scheduled check-in results persist across runtime restart until
 
 test("Cron 签到结果写入概览缓存并按供应商隔离", async t => {
   const { global } = await clockFixture(t);
-  const options = { global: { ...global, checkin: code('return { outcome: "done", message: "今天已签到" };') },
+  const options = { defaultTemplate: { ...global, checkin: code('return { outcome: "done", message: "今天已签到" };') },
     providers: { scheduled: { key: { key: "fixture", cred: "fixture-cred" } },
       other: { checkin: code('return { outcome: "claimed", message: "积分已领取" };'), key: { key: "other", cred: "other-cred" } } } };
   const runtime = activateRuntime(options);
@@ -195,7 +195,7 @@ test("an activated runtime schedules the pool's Telegram binding, not a member's
   const completed = Promise.withResolvers<void>();
   let reports = 0;
   for (const level of ["info", "warn"] as const) t.mock.method(console, level, () => { if (++reports === 2) completed.resolve(); });
-  const options = { global: { ...global, telegramAccounts, checkin: code(`
+  const options = { telegramAccounts, defaultTemplate: { ...global, checkin: code(`
     await ctx.fetch("/checkin", { method: "POST", body: ctx.key + ":" + Object.hasOwn(ctx, "telegram") });
     return { outcome: "done" };
   `) }, providers: { scheduled: { key: [
@@ -212,14 +212,14 @@ test("an activated runtime schedules the pool's Telegram binding, not a member's
 test("empty, disabled, ineligible or invalid configurations leave no scheduler or state", async (t) => {
   const { global, requests, timers } = await clockFixture(t);
   const eligible = { key: { key: "fixture", cred: "fixture-cred" } };
-  for (const options of [{ global, providers: {} }, { templates: { unused: { ...global, ...eligible } } },
-    { global, providers: { off: { ...eligible, enabled: false, checkinCron: null } } },
-    { global, providers: { noCred: { key: "unused", enabled: false }, missing: { key: "unused" }, off: { ...eligible, checkin: false } } },
-    { global: { ...global, checkin: undefined }, providers: { absent: eligible } }]) {
+  for (const options of [{ defaultTemplate: global, providers: {} }, { templates: { unused: { ...global, ...eligible } } },
+    { defaultTemplate: global, providers: { off: { ...eligible, enabled: false, checkinCron: null } } },
+    { defaultTemplate: global, providers: { noCred: { key: "unused", enabled: false }, missing: { key: "unused" }, off: { ...eligible, checkin: false } } },
+    { defaultTemplate: { ...global, checkin: undefined }, providers: { absent: eligible } }]) {
     activateRuntime(options);
     t.after(() => retireRuntime(options));
   }
-  assert.throws(() => activateRuntime({ global, providers: { first: eligible, invalid: { ...eligible, summary: { provider: "missing" } } } }), /summary.provider/);
+  assert.throws(() => activateRuntime({ defaultTemplate: global, providers: { first: eligible, invalid: { ...eligible, summary: { provider: "missing" } } } }), /summary.provider/);
   assert.equal(timers.mock.callCount(), 0);
   assert.deepEqual(await readdir(global.stateDir), []);
   assert.deepEqual(requests, []);
@@ -293,7 +293,7 @@ test("all custom script forms get only the four frozen methods, preserving cred 
   const module = `export default async ctx => { ${source} }`;
   const path = await temporaryModule(t, module);
   for (const checkin of [code(source), { type: "module", source: path }, { type: "upload", source: module }]) {
-    const options = { global: { telegramAccounts }, providers: { checkin: { ...base, checkin, key: { key: base.key, cred: " personal " } } } };
+    const options = { telegramAccounts, providers: { checkin: { ...base, checkin, key: { key: base.key, cred: " personal " } } } };
     const hooks = prepareRuntime(options);
     assert.deepEqual(await hooks.checkin("checkin", "key-1"), { outcome: "done", credit: 2, message: "[REDACTED]:[REDACTED]" });
   }
@@ -302,9 +302,9 @@ test("all custom script forms get only the four frozen methods, preserving cred 
 
 test("manual binding requires a trimmed exact ID, ignores pool members, and keeps Xingchi independent", async t => {
   await telegramState(t);
-  const global = { telegramAccounts };
+
   const checkin = code('return { outcome: "done", credit: Object.hasOwn(ctx, "telegram") ? 1 : 0 };');
-  const hooks = prepareRuntime({ global, providers: { checkin: { ...base, checkin, key: [
+  const hooks = prepareRuntime({ telegramAccounts, providers: { checkin: { ...base, checkin, key: [
     { id: "pool", keys: [{ key: "a", cred: "unmatched" }, "b"], cred: " work " },
     { id: "other", keys: [{ key: "c", cred: "personal" }], cred: "legacy" },
     { id: "case", key: "d", cred: "Personal" },
@@ -318,7 +318,7 @@ test("manual binding requires a trimmed exact ID, ignores pool members, and keep
   assert.deepEqual(await legacy.checkin("checkin", "key-1"), { outcome: "done", credit: 0 });
   const xingchi = await presets.get("xingchi").load();
   t.mock.method(xingchi, "run", async ctx => ({ outcome: "done", credit: Object.hasOwn(ctx, "telegram") ? 1 : 0 }));
-  const panel = prepareRuntime({ global, providers: { checkin: { ...base, cred: "personal", checkin: { type: "preset", preset: "xingchi" } } } });
+  const panel = prepareRuntime({ telegramAccounts, providers: { checkin: { ...base, cred: "personal", checkin: { type: "preset", preset: "xingchi" } } } });
   assert.deepEqual(await panel.checkin("checkin", "key-1"), { outcome: "done", credit: 0 });
 });
 
@@ -332,7 +332,7 @@ test("Keyruo uses only the selected pool Telegram account, never its web credent
   });
   for (const telegramAccount of [undefined, "missing", "work"]) {
     const key = { keys: [{ key: "inference", telegramAccount: "personal" }], cred: "personal", telegramAccount };
-    const hooks = prepareRuntime({ global: { telegramAccounts }, providers: { checkin: { ...base, key,
+    const hooks = prepareRuntime({ telegramAccounts, providers: { checkin: { ...base, key,
       checkin: { type: "preset", preset: "keyruo" } } } });
     const result = await hooks.checkin("checkin", "key-1");
     if (telegramAccount === "work") assert.match(result.message, /重新扫码登录/);
@@ -390,7 +390,7 @@ test("credential reaches custom code independently and is redacted including Bea
   `), refreshToken: "secret-refresh" } })();
   assert.equal(result.outcome, "done");
   assert.doesNotMatch(result.message, /secret-panel-jwt|secret-refresh/);
-  const options = { global: { checkin: code('return { outcome: "done", message: ctx.id + ":" + ctx.credential.length };') },
+  const options = { defaultTemplate: { checkin: code('return { outcome: "done", message: ctx.id + ":" + ctx.credential.length };') },
     providers: { a: { ...base, id: "a", key: { key: "configured-key", cred: "aaa" } }, b: { ...base, id: "b", key: { key: "configured-key", cred: "bb" } } } };
   const runtime = prepareRuntime(options);
   assert.equal((await runtime.checkin("a", "key-1")).message, "a:3");
@@ -459,7 +459,7 @@ test("wafer check-ins ignore configured headers and preserve explicit request he
     return Response.json({});
   });
   const hooks = prepareRuntime({
-    global: {
+    defaultTemplate: {
       headers: { "x-fixed": "global", "user-agent": "fixed-global" },
       checkin: { headers: { "x-checkin-layer": "global", "user-agent": "checkin-global" } },
     },
@@ -646,7 +646,7 @@ test("uploaded modules collapse concurrent calls and isolate cached module state
       return { outcome: "done", credit: ++count, message: ctx.id + ":" + ctx.keys.length + ":" + ctx.credential };
     }
   ` };
-  const options = { global: { checkin: script }, providers: {
+  const options = { defaultTemplate: { checkin: script }, providers: {
     a: { ...base, id: "a", key: { key: "configured-key", cred: "a-secret" } },
     b: { ...base, id: "b", key: { key: "b-key", cred: "b-secret" } },
   } };
@@ -713,7 +713,7 @@ test("concurrent checkin calls share one execution; later calls run again", asyn
 
 test("templates and providers isolate scripts, credentials and mutable context", async () => {
   const script = code('ctx.keys.push("mutated"); return { outcome: "done", message: ctx.id + ":" + ctx.keys.length };');
-  const options = { global: { checkin: script }, providers: { a: { ...base, id: "a" }, b: { ...base, id: "b", key: "b-secret" } } };
+  const options = { defaultTemplate: { checkin: script }, providers: { a: { ...base, id: "a" }, b: { ...base, id: "b", key: "b-secret" } } };
   const runtime = prepareRuntime(options);
   assert.deepEqual(await runtime.checkin("a", "key-1"), { outcome: "done", message: "a:2" });
   assert.deepEqual(await runtime.checkin("b", "key-1"), { outcome: "done", message: "b:2" });

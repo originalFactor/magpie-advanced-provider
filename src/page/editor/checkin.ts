@@ -66,7 +66,7 @@ export const CheckinField = defineComponent({
       const legacy = effective?.type === "module";
       const selectedPreset = preset ? L.PRESETS.get(effective.preset as string) : undefined;
       const picker = h(NativeSelect, { "aria-label": "签到方式", value: mode, onChange: (e: Event) => switchMode(ctx, (e.target as HTMLSelectElement).value) },
-        h("option", { value: "" }, ctx.kind !== "global" ? `继承（${modeLabel(inherited)}）` : `默认（${modeLabel(inherited)}）`),
+        h("option", { value: "" }, ctx.kind !== "defaultTemplate" ? `继承（${modeLabel(inherited)}）` : `默认（${modeLabel(inherited)}）`),
         h("option", { value: "disabled" }, "关闭"),
         h("option", { value: "preset", disabled: !L.PRESETS.size }, L.PRESETS.size ? "预设" : "预设（暂无可用预设）"),
         h("option", { value: "custom" }, "自定义"),

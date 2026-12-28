@@ -13,7 +13,6 @@ import Routes from "./routes.ts";
 import Telegram from "./telegram.ts";
 import Transfer from "./json.ts";
 import EntryList from "./entries.ts";
-import FormView from "./form.ts";
 import Icon, { type IconName } from "./icons.ts";
 import { cn } from "./lib/utils.ts";
 import { Button } from "./components/ui/button.ts";
@@ -121,7 +120,7 @@ export default defineComponent({
           initError.value ? h(Alert, { variant: "destructive" }, h(Icon, { name: "alert" }), h(AlertTitle, {}, "读取配置失败"), h(AlertDescription, {}, initError.value))
             : h("div", { class: "loading-state" }, h("span", { class: "spinner", "aria-hidden": "true" }), "正在读取配置…")))];
       }
-      const page = "name" in state.sel ? listFor(state.sel.kind) : state.sel;
+      const page = state.sel.kind === "defaultTemplate" ? { kind: "templates" } : "name" in state.sel ? listFor(state.sel.kind) : state.sel;
       const navItem = (sel: Selection, label: string, extra: { icon: IconName; tag?: string }) => {
         const count = navCount(sel);
         return h(Button, {
@@ -135,11 +134,10 @@ export default defineComponent({
       const sidebar = h("nav", { class: cn("sidebar", navOpen.value && "open"), "aria-label": "配置导航" },
         navItem({ kind: "overview" }, "概览", { icon: "dashboard" }),
         navItem({ kind: "failures" }, "失败记录", { icon: "activity" }),
-        navItem({ kind: "global" }, "全局设置", { icon: "settings" }),
         navItem({ kind: "providers" }, "供应商", { icon: "server" }),
         navItem({ kind: "templates" }, "模板", { icon: "copy" }),
         navItem({ kind: "routes" }, "路由管理", { icon: "route" }),
-        navItem({ kind: "telegram" }, "Telegram 账号", { icon: "send", tag: isObj(state.options.global?.telegramAccounts) ? "已配置" : undefined }),
+        navItem({ kind: "telegram" }, "Telegram 账号", { icon: "send", tag: isObj(state.options.telegramAccounts) ? "已配置" : undefined }),
         navItem({ kind: "transfer" }, "导入/导出", { icon: "braces" }));
       let main: VNode;
       if (!chrome.revision) {
@@ -160,12 +158,10 @@ export default defineComponent({
         main = h(Telegram);
       } else if (state.sel.kind === "transfer") {
         main = h(Transfer);
-      } else if (state.sel.kind === "global") {
-        main = h(FormView, { key: chrome.renderVersion, selection: state.sel });
       } else {
         main = h(EntryList, {
           kind: page.kind === "providers" ? "provider" : "template",
-          selection: "name" in state.sel ? state.sel : undefined,
+          selection: "name" in state.sel || state.sel.kind === "defaultTemplate" ? state.sel : undefined,
           saveDisabled: saveDisabled.value, saveLabel: saveLabel.value,
         });
       }

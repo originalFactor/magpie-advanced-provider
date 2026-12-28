@@ -34,7 +34,7 @@ async function serverAccepts(options: TestOptions) {
   catch { return false; }
 }
 
-const wrap = (provider: PageObject, extra: Pick<ProviderOptions, "global" | "templates"> = {}): TestOptions => ({ providers: { main: provider }, ...extra });
+const wrap = (provider: PageObject, extra: Pick<ProviderOptions, "defaultTemplate" | "telegramAccounts" | "templates"> = {}): TestOptions => ({ providers: { main: provider }, ...extra });
 
 test("页面校验与服务端接受/拒绝结果一致", async () => {
   const cases = [
@@ -53,7 +53,7 @@ test("页面校验与服务端接受/拒绝结果一致", async () => {
     wrap({ ...base, retry: { maxRetries: 2, initialDelayMs: 500, maxDelayMs: 30000, pool: { sameKeyRetries: 1, switchKeyRetries: 2 } } }),
     wrap({ ...base, retry: { maxRetries: 20, initialDelayMs: 0, maxDelayMs: 600000 } }),
     wrap({ ...base, enabled: false, baseURL: "bad" }),
-    wrap({ ...base }, { global: { maxMessages: 80 }, templates: { t: { timeoutMs: 30000 } } }),
+    wrap({ ...base }, { defaultTemplate: { maxMessages: 80 }, templates: { t: { timeoutMs: 30000 } } }),
     // 应被拒绝
     wrap({ ...base, baseURL: "https://example.test/v1/responses" }),
     wrap({ ...base, baseURL: "ftp://example.test" }),
@@ -106,7 +106,7 @@ test("页面校验与服务端接受/拒绝结果一致", async () => {
 test("压缩策略按继承的协议校验模式，并拒绝无效的压缩格式和 SID 轮换提示", async () => {
   for (const protocol of ["responses", "chat", "anthropic"]) {
     for (const compactionMode of ["off", "responses", "model", "pack"]) {
-      const options = wrap({ ...base, compactionMode, sessionRotationFormat: "off" }, { global: { protocol } });
+      const options = wrap({ ...base, compactionMode, sessionRotationFormat: "off" }, { defaultTemplate: { protocol } });
       const accepted = compactionMode !== "responses" || protocol === "responses";
       assert.deepEqual(L.validateAll(options).map(e => e.field), accepted ? [] : ["compactionMode"], JSON.stringify(options));
       assert.equal(await serverAccepts(options), accepted, JSON.stringify(options));
@@ -129,7 +129,7 @@ test("压缩策略按继承的协议校验模式，并拒绝无效的压缩格�
 test("压缩策略在 global、模板和供应商中校验追加内容和追加时机", async () => {
   const places = [
     (field: string, value: unknown) => wrap({ ...base, [field]: value }),
-    (field: string, value: unknown) => wrap({ ...base }, { global: { [field]: value } }),
+    (field: string, value: unknown) => wrap({ ...base }, { defaultTemplate: { [field]: value } }),
     (field: string, value: unknown) => wrap({ ...base, templates: ["t"] }, { templates: { t: { [field]: value } } }),
   ];
   for (const place of places) for (const postCompactionInput of [false, true, "自定义 {n}", "", " ".repeat(3), null, 0, {}, []]) {
@@ -159,7 +159,7 @@ test("压缩策略在 global、模板和供应商中校验追加内容和追加�
 
 test("retry 配置在 global、模板与供应商间递归合并", async () => {
   const options = wrap({ ...base, templates: ["t"], retry: { pool: { switchKeyRetries: 2 } } }, {
-    global: { retry: { initialDelayMs: 100, pool: { sameKeyRetries: 1 } } },
+    defaultTemplate: { retry: { initialDelayMs: 100, pool: { sameKeyRetries: 1 } } },
     templates: { t: { retry: { maxDelayMs: 1000 } } },
   });
   assert.deepEqual(L.mergedFor(options, options.providers.main).retry, {
@@ -175,7 +175,7 @@ test("balance_key 仅在账号和池绑定中接受令牌或 JSON 对象字符�
     (balance_key: unknown) => wrap({ ...base, apiKey: { key: "api", balance_key }, key: undefined }),
     (balance_key: unknown) => wrap({ ...base, key: { keys: ["api"], balance_key } }),
     (balance_key: unknown) => wrap({ ...base, key: { keys: [{ key: "api", balance_key }] } }),
-    (balance_key: unknown) => wrap({ baseURL: base.baseURL }, { global: { key: { key: "api", balance_key } } }),
+    (balance_key: unknown) => wrap({ baseURL: base.baseURL }, { defaultTemplate: { key: { key: "api", balance_key } } }),
     (balance_key: unknown) => wrap({ baseURL: base.baseURL, templates: ["t"] }, { templates: { t: { key: { keys: [{ key: "api", balance_key }] } } } }),
   ];
   const valid = ["balance", "  legacy  ", JSON.stringify({ key: "token" }),
@@ -195,7 +195,7 @@ test("配置级 balance_key 拒绝并提示迁移到账号对象，包括未引�
   for (const options of [
     wrap({ ...base, balance_key: "old" }),
     wrap({ ...base, enabled: false, balance_key: "old" }),
-    wrap({ ...base }, { global: { balance_key: "old" } }),
+    wrap({ ...base }, { defaultTemplate: { balance_key: "old" } }),
     wrap({ ...base }, { templates: { unused: { balance_key: "old" } } }),
   ]) {
     assert.ok(L.validateAll(options).some((error) => error.field === "balance_key" && /迁移.*账号对象/.test(error.message)));
@@ -206,7 +206,7 @@ test("配置级 balance_key 拒绝并提示迁移到账号对象，包括未引�
 test("余额样式在供应商、全局与模板中的页面校验和服务端一致", async () => {
   const placements = [
     (balance: unknown) => wrap({ ...base, balance }),
-    (balance: unknown) => wrap({ ...base }, { global: { balance } }),
+    (balance: unknown) => wrap({ ...base }, { defaultTemplate: { balance } }),
     (balance: unknown) => wrap({ ...base, templates: ["t"] }, { templates: { t: { balance } } }),
   ];
   const valid = [undefined, true, false, "openai", "sub2api", "newapi", "none"];
@@ -223,7 +223,7 @@ test("余额样式在供应商、全局与模板中的页面校验和服务端�
 test("签到配置在供应商、全局与模板中的页面校验和服务端一致", async () => {
   const placements = [
     (checkin: unknown) => wrap({ ...base, checkin }),
-    (checkin: unknown) => wrap({ ...base }, { global: { checkin } }),
+    (checkin: unknown) => wrap({ ...base }, { defaultTemplate: { checkin } }),
     (checkin: unknown) => wrap({ ...base, templates: ["t"] }, { templates: { t: { checkin } } }),
   ];
   const valid = [undefined, false,
@@ -290,7 +290,7 @@ test("签到错误使用 checkin.type/source/timeoutMs 字段，并要求有效�
   assert.deepEqual(L.validateLayer({ checkin: { type: "module", source: "node:fs" } }).map((e) => e.field), ["checkin.source"]);
   for (const [options, scope] of [
     [wrap({ ...base, checkin: { type: "code", source: " " } }), "provider:main"],
-    [wrap({ ...base }, { global: { checkin: { type: "code", source: " " } } }), "global"],
+    [wrap({ ...base }, { defaultTemplate: { checkin: { type: "code", source: " " } } }), "defaultTemplate"],
     [wrap({ ...base, templates: ["t"] }, { templates: { t: { checkin: { type: "code", source: " " } } } }), "template:t"],
   ] as const) assert.ok(L.validateAll(options).some((e) => e.scope === scope && e.field === "checkin.source"));
 });
@@ -298,21 +298,21 @@ test("签到错误使用 checkin.type/source/timeoutMs 字段，并要求有效�
 test("签到按全局、模板顺序与供应商递归合并，并对合并后的字段交叉校验", async () => {
   const global = { checkin: { type: "module", source: "./checkin.mjs", timeoutMs: 45000 } };
   const templates = { code: { checkin: { type: "code" } }, body: { checkin: { source: "return { outcome: \"done\" };" } } };
-  const options = wrap({ ...base, templates: ["code", "body"], checkin: { timeoutMs: 100 } }, { global, templates });
+  const options = wrap({ ...base, templates: ["code", "body"], checkin: { timeoutMs: 100 } }, { defaultTemplate: global, templates });
   const merged = L.mergedFor(options, options.providers.main);
   assert.deepEqual(merged.checkin, { type: "code", source: "return { outcome: \"done\" };", timeoutMs: 100 });
   assert.deepEqual(merged.checkin, configurations(options)[0].checkin);
   assert.deepEqual(global.checkin, { type: "module", source: "./checkin.mjs", timeoutMs: 45000 }, "合并不改写继承配置");
   const cases: [TestOptions, boolean][] = [
     [options, true],
-    [wrap({ ...base, checkin: { type: "code" } }, { global }), true],
-    [wrap({ ...base, checkin: { timeoutMs: 100 } }, { global }), true],
-    [wrap({ ...base, checkin: false }, { global }), true],
+    [wrap({ ...base, checkin: { type: "code" } }, { defaultTemplate: global }), true],
+    [wrap({ ...base, checkin: { timeoutMs: 100 } }, { defaultTemplate: global }), true],
+    [wrap({ ...base, checkin: false }, { defaultTemplate: global }), true],
     [wrap({ ...base, checkin: { timeoutMs: 100 } }), false],
-    [wrap({ ...base, checkin: {} }, { global: { checkin: false } }), false],
-    [wrap({ ...base, templates: ["url"] }, { global, templates: { url: { checkin: { source: "https://example.test/x.mjs" } } } }), false],
-    [wrap({ ...base, checkin: { type: "module" } }, { global: { checkin: { type: "code", source: "node:fs" } } }), false],
-    [wrap({ ...base, checkin: { type: "code", source: "return {};" } }, { global: { checkin: false } }), true],
+    [wrap({ ...base, checkin: {} }, { defaultTemplate: { checkin: false } }), false],
+    [wrap({ ...base, templates: ["url"] }, { defaultTemplate: global, templates: { url: { checkin: { source: "https://example.test/x.mjs" } } } }), false],
+    [wrap({ ...base, checkin: { type: "module" } }, { defaultTemplate: { checkin: { type: "code", source: "node:fs" } } }), false],
+    [wrap({ ...base, checkin: { type: "code", source: "return {};" } }, { defaultTemplate: { checkin: false } }), true],
     [wrap({ ...base, enabled: false, checkin: { timeoutMs: 0 } }), true],
   ];
   for (const [config, expected] of cases) {
@@ -339,7 +339,7 @@ test("签到模式切换共用 source，保留凭据和超时，关闭与重置�
   assert.deepEqual(L.checkinForMode({ type: "module", source: "./old.mjs", credential: "token" }, "custom"), { type: "code", source: "" });
   assert.equal(L.checkinForMode(code, "disabled"), false);
   assert.equal(L.checkinForMode(code, ""), undefined);
-  const options = wrap({ ...base, checkin: L.checkinForMode(code, "disabled") }, { global: { checkin: original } });
+  const options = wrap({ ...base, checkin: L.checkinForMode(code, "disabled") }, { defaultTemplate: { checkin: original } });
   assert.equal(L.mergedFor(options, options.providers.main).checkin, false);
   L.setPath(options.providers.main, ["checkin"], L.checkinForMode(code, ""));
   assert.deepEqual(L.mergedFor(options, options.providers.main).checkin, original);
@@ -348,7 +348,7 @@ test("签到模式切换共用 source，保留凭据和超时，关闭与重置�
 
 test("预设签到策略可分层继承，签到凭据按 API key 账号独立启用", async () => {
   const options = wrap({ ...base, key: { key: "api-key", cred: "account-cred" }, templates: ["checkin"] }, {
-    global: { checkin: { type: "preset", preset: "xingchi" } },
+    defaultTemplate: { checkin: { type: "preset", preset: "xingchi" } },
     templates: { checkin: { checkin: { timeoutMs: 20000 } } },
   });
   assert.deepEqual(L.mergedFor(options, options.providers.main).checkin, configurations(options)[0].checkin);
@@ -409,7 +409,7 @@ const telegramAccounts = { apiId: 12345, apiHash: "0123456789abcdef0123456789abc
 
 test("Telegram Accounts 仅全局合法，无供应商、禁用项和未引用模板也校验，错误不泄露输入", async () => {
   for (const apiId of [1, 2147483647]) {
-    const options = { providers: {}, global: { telegramAccounts: { ...telegramAccounts, apiId, apiHash: telegramAccounts.apiHash.toUpperCase() } } };
+    const options = { providers: {}, telegramAccounts: { ...telegramAccounts, apiId, apiHash: telegramAccounts.apiHash.toUpperCase() } };
     assert.deepEqual(L.validateAll(options), []);
     assert.equal(await serverAccepts(options), true);
     assert.equal(Object.hasOwn(L.mergedFor(options, {}), "telegramAccounts"), false);
@@ -419,12 +419,12 @@ test("Telegram Accounts 仅全局合法，无供应商、禁用项和未引用�
     ...[null, "sensitive", "g".repeat(32)].map((apiHash) => ({ ...telegramAccounts, apiHash })),
     ...[[], "personal", ["personal", "personal"], [1], [""], ["_bad"], ["Invalid"], ["sensitive text"]].map((accounts) => ({ ...telegramAccounts, accounts }))];
   const cases: [TestOptions, PageScope][] = [
-    [{ providers: {}, telegramAccounts }, "root"],
+    [{ providers: {}, defaultTemplate: { telegramAccounts } }, "defaultTemplate"],
     [{ providers: {}, templates: { unused: { enabled: false, telegramAccounts } } }, "template:unused"],
     [wrap({ enabled: false, telegramAccounts }), "provider:main"],
     [wrap({ ...base, telegramAccounts }), "provider:main"],
   ];
-  for (const value of invalid) cases.push([{ providers: {}, global: { telegramAccounts: value } }, "global"]);
+  for (const value of invalid) cases.push([{ providers: {}, telegramAccounts: value as TelegramAccounts }, "telegram"]);
   for (const [options, scope] of cases) {
     const errors = L.validateAll(options);
     assert.ok(errors.some((error) => error.scope === scope && error.field === "telegramAccounts"), scope);
@@ -439,7 +439,7 @@ const loadPage = (options: TestOptions, runtime?: PageObject) => pageDom(options
  test("Cron 始终显示并继承，旧调度开关保存时非变异清除", async () => {
   const cron = "5 0,12 * * *";
   const options = wrap({ ...base, templates: ["t"], advancedAutoCheckin: false }, {
-    global: { advancedAutoCheckin: "obsolete" }, templates: { t: { advancedAutoCheckin: null, checkinCron: cron } },
+    defaultTemplate: { advancedAutoCheckin: "obsolete" }, templates: { t: { advancedAutoCheckin: null, checkinCron: cron } },
   });
   const original = L.clone(options);
   const page = await loadPage(options);
@@ -449,7 +449,7 @@ const loadPage = (options: TestOptions, runtime?: PageObject) => pageDom(options
   await page.roots.save.fire("click");
   assert.deepEqual(page.saved().providers.main, { ...base, templates: ["t"], checkinCron: "1 * * * *" });
   assert.deepEqual(page.saved().templates.t, { checkinCron: cron });
-  assert.equal(page.saved().global, undefined);
+  assert.equal(page.saved().defaultTemplate, undefined);
   assert.deepEqual(options, original);
   assert.deepEqual(L.pruned(options), { providers: { main: { ...base, templates: ["t"] } }, templates: { t: { checkinCron: cron } } });
   page.field("签到 Cron").children[0].children.find(el => el.tag === "button").fire("click");
@@ -458,7 +458,7 @@ const loadPage = (options: TestOptions, runtime?: PageObject) => pageDom(options
 
 test("图形化 Cron 编辑继承的时间，保留其他段的范围、步长和周日别名", async () => {
   const cron = "1-10/2,20 */6 * 1-12/2 7";
-  const page = await loadPage(wrap(base, { global: { checkinCron: cron } }));
+  const page = await loadPage(wrap(base, { defaultTemplate: { checkinCron: cron } }));
   assert.ok(page.field("签到 Cron"));
   const click = (label: string) => page.byLabel(label).fire("click");
   const pressed = (label: string) => page.byLabel(label).attrs["aria-pressed"];
@@ -487,7 +487,7 @@ test("图形化 Cron 编辑继承的时间，保留其他段的范围、步长�
   click("月份 12");
   await page.roots.save.fire("click");
   assert.equal(page.saved().providers.main.checkinCron, "5 0,12 * 12 1-5");
-  assert.equal(page.saved().global.checkinCron, cron);
+  assert.equal(page.saved().defaultTemplate.checkinCron, cron);
 });
 
  test("无效 Cron 原字段可见且阻止保存，清空后恢复默认计划", async () => {
@@ -505,11 +505,11 @@ test("图形化 Cron 编辑继承的时间，保留其他段的范围、步长�
 test("三级签到调度错误定位到原字段，未使用模板和 JSON 保存也拦截", async () => {
   const page = await loadPage(wrap(base));
   page.nav("导入/导出").fire("click");
-  for (const [scope, path] of [["global", "global"], ["template:t", "templates.t"], ["provider:main", "providers.main"]]) {
+  for (const [scope, path] of [["defaultTemplate", "defaultTemplate"], ["template:t", "templates.t"], ["provider:main", "providers.main"]]) {
     for (const [field, values, message] of [
       ["checkinCron", [null, " ", "60 0 * * *", "* * * * * *", "*/0 * * * *"], "必须是有效的五段 Cron 表达式（分 时 日 月 周）"],
     ] as const) for (const value of values) {
-      const options = wrap({ ...base }, { global: {}, templates: { t: {} } });
+      const options = wrap({ ...base }, { defaultTemplate: {}, templates: { t: {} } });
       L.setPath(options, [...path.split("."), field], value);
       assert.deepEqual(L.validateAll(options), [{ scope, field, message }]);
       assert.throws(() => configurations(options), { message: `${path}.${field} ${message}` });
@@ -523,7 +523,7 @@ test("三级签到调度错误定位到原字段，未使用模板和 JSON 保�
   const valid = wrap({ ...base, advancedAutoCheckin: false, checkinCron: "5 0,12 * * *" });
   await page.importFile(JSON.stringify(valid));
   await page.roots.save.fire("click");
-  assert.deepEqual(page.saved(), L.pruned(valid));
+  assert.deepEqual(page.saved(), { version: 1, ...L.pruned(valid) });
   const disabled = wrap({ enabled: false, checkinCron: null, advancedAutoCheckin: "true" });
   assert.deepEqual(L.validateAll(disabled), []);
   assert.equal(await serverAccepts(disabled), true);
@@ -531,7 +531,7 @@ test("三级签到调度错误定位到原字段，未使用模板和 JSON 保�
 
 test("压缩策略按层保存两种超限操作、压缩目标比例、强制压缩阈值和客户端提示", async () => {
   const page = await loadPage(wrap({ ...base, templates: ["t"] }, { templates: { t: {} } }));
-  page.nav("全局设置").fire("click");
+  page.nav("默认模板").fire("click");
   page.byLabel("消息超限后").fire("change", "pack");
   page.byLabel("调用次数超限后").fire("change", "dialogue");
   page.field("调用次数上限").children.find(el => el.tag === "input").fire("input", "40");
@@ -551,7 +551,7 @@ test("压缩策略按层保存两种超限操作、压缩目标比例、强制�
   page.byLabel("会话 ID 轮换提示").fire("change", "false");
   await page.roots.save.fire("click");
   const saved = page.saved();
-  assert.deepEqual(saved.global, {
+  assert.deepEqual(saved.defaultTemplate, {
     compactionMode: "pack", maxRequests: 40, sessionRotationFormat: "dialogue", sessionRotationNotice: true,
     compactionNotice: true, compactionTargetRatio: 0.7, maxRetainedRatio: 0.85,
   });
@@ -566,7 +566,7 @@ test("压缩策略按层保存两种超限操作、压缩目标比例、强制�
 
 test("消息打包与轮换摘要独立，只有启用轮换时才需要摘要供应商", async () => {
   const options = wrap({ ...base, protocol: "chat", sessionRotationFormat: "dialogue", maxRequests: 0 },
-    { global: { maxRequests: 40, enablePack: false, summary: { provider: "missing" } } });
+    { defaultTemplate: { maxRequests: 40, enablePack: false, summary: { provider: "missing" } } });
   const page = await loadPage(options);
   page.nav("main").fire("click");
   page.byLabel("消息超限后").fire("change", "pack");
@@ -605,14 +605,14 @@ test("压缩模型可从目标供应商选择别名，供应商也能覆盖模�
 
 test("压缩策略在三种协议间继承，两个提示词各自预填并按原文保存", async () => {
   const page = await loadPage(wrap({ ...base, protocol: "anthropic", templates: ["t"] }, {
-    global: { protocol: "responses", maxMessages: 80 }, templates: { t: { protocol: "chat" } },
+    defaultTemplate: { protocol: "responses", maxMessages: 80 }, templates: { t: { protocol: "chat" } },
   }));
   const mode = () => {
     const select = page.byLabel("追加用户输入");
     assert.ok(select, "未找到追加用户输入选项");
     return select;
   };
-  page.nav("全局设置").fire("click");
+  page.nav("默认模板").fire("click");
   assert.equal(mode().children[0].textContent, "默认（关闭）");
   mode().fire("change", "builtin");
   page.nav("t").fire("click");
@@ -630,28 +630,28 @@ test("压缩策略在三种协议间继承，两个提示词各自预填并按�
   assert.equal(prompt.value, CONTEXT_WINDOW_PROMPT);
   prompt.fire("input", "窗口 {n}");
   await page.roots.save.fire("click");
-  assert.deepEqual(page.saved().global, { protocol: "responses", maxMessages: 80, postCompactionInput: true });
+  assert.deepEqual(page.saved().defaultTemplate, { protocol: "responses", maxMessages: 80, postCompactionInput: true });
   assert.deepEqual(page.saved().templates.t, { protocol: "chat", postCompactionInput: false });
   assert.deepEqual(page.saved().providers.main, { ...base, protocol: "anthropic", templates: ["t"], postCompactionInput: custom, contextWindowPrompt: "窗口 {n}" });
 });
 
 test("追加时机按层保存事件数组，供应商选择继承后恢复模板的追加时机", async () => {
   const page = await loadPage(wrap({ ...base, templates: ["t"] }, {
-    global: { postCompactionInput: true }, templates: { t: {} },
+    defaultTemplate: { postCompactionInput: true }, templates: { t: {} },
   }));
   const timing = () => {
     const select = page.byLabel("追加时机");
     assert.ok(select?.tag === "select", "未找到追加时机下拉列表");
     return select;
   };
-  const choices = [["全局设置", "sessionRotation"], ["t", "both"], ["main", "compaction"]];
+  const choices = [["默认模板", "sessionRotation"], ["t", "both"], ["main", "compaction"]];
   for (const [scope, value] of choices) {
     page.nav(scope).fire("click");
     assert.equal(timing().children.find((option) => option.selected)?.value, "", scope);
     timing().fire("change", value);
   }
   await page.roots.save.fire("click");
-  assert.deepEqual(page.saved().global.postCompactionEvents, ["sessionRotation"]);
+  assert.deepEqual(page.saved().defaultTemplate.postCompactionEvents, ["sessionRotation"]);
   assert.deepEqual(page.saved().templates.t.postCompactionEvents, ["compaction", "sessionRotation"]);
   assert.deepEqual(page.saved().providers.main.postCompactionEvents, ["compaction"]);
 
@@ -668,7 +668,7 @@ test("追加时机按层保存事件数组，供应商选择继承后恢复模�
 
 test("全局和模板显示公共配置并正确呈现继承值，供应商保留专属字段", async () => {
   const page = await loadPage(wrap({ ...base, templates: ["t"] }, {
-    global: { baseURL: "https://global.example/v1", maxMessages: 80, diagnostics: true, compactionTargetRatio: 0.7,
+    defaultTemplate: { baseURL: "https://global.example/v1", maxMessages: 80, diagnostics: true, compactionTargetRatio: 0.7,
       responses: { enabled: false, timeoutMs: 9000 } },
     templates: { t: { maxMessages: 40 } },
   }));
@@ -684,7 +684,7 @@ test("全局和模板显示公共配置并正确呈现继承值，供应商保�
     }
     assert.equal(page.field("图标 URL / 路径"), undefined, "供应商图标字段已移除");
   };
-  page.nav("全局设置").fire("click");
+  page.nav("默认模板").fire("click");
   checkFields(false);
   assert.match(selected(imageTool).textContent, /关闭/);
   select(imageTool).fire("change", "true");
@@ -703,7 +703,7 @@ test("全局和模板显示公共配置并正确呈现继承值，供应商保�
   assert.equal(page.field("压缩目标比例").children.find((el) => el.tag === "input").attrs.placeholder, "继承：0.7", "供应商同时继承全局未被模板覆盖的字段");
   select(imageTool).fire("change", "false");
   await page.roots.save.fire("click");
-  assert.equal(page.saved().global.enableImageReadTool, true);
+  assert.equal(page.saved().defaultTemplate.enableImageReadTool, true);
   assert.equal(page.saved().providers.main.enableImageReadTool, false);
   select(imageTool).fire("change", "");
   await page.roots.save.fire("click");
@@ -777,7 +777,7 @@ test("余额样式 UI 支持全局、模板、供应商继承/覆盖/重置并�
   assert.equal(defaultPage.byLabel("余额显示").children.find((option) => option.selected).textContent, "继承（OpenAI style）");
 
   const page = await loadPage(wrap({ ...base, templates: ["t"] }, {
-    global: { balance: "openai" }, templates: { t: { balance: "sub2api" } },
+    defaultTemplate: { balance: "openai" }, templates: { t: { balance: "sub2api" } },
   }));
   const selected = (select: ReturnType<typeof page.byLabel>) => select.children.find((option) => option.selected);
   const select = () => page.byLabel("余额显示");
@@ -808,11 +808,11 @@ test("余额样式 UI 支持全局、模板、供应商继承/覆盖/重置并�
   await page.roots.save.fire("click");
   assert.equal(Object.hasOwn(page.saved().templates.t, "balance"), false);
 
-  page.nav("全局设置").fire("click");
+  page.nav("默认模板").fire("click");
   assert.equal(selected(select()).value, "openai");
   select().fire("change", "newapi");
   await page.roots.save.fire("click");
-  assert.equal(page.saved().global.balance, "newapi");
+  assert.equal(page.saved().defaultTemplate.balance, "newapi");
   page.nav("t").fire("click");
   assert.equal(selected(select()).textContent, "继承（NewAPI style）");
   page.nav("main").fire("click");
@@ -1022,7 +1022,7 @@ test("生成 UA 只写入供应商自身签到请求头并保留继承项", asyn
     ...base,
     key: { key: "api-key", cred: JSON.stringify({ username: "alice", secret: "fixture" }) },
   }, {
-    global: { checkin: { type: "preset", preset: "agentrouter-account", headers: { "user-agent": "global-agent", "x-global": "keep" } } },
+    defaultTemplate: { checkin: { type: "preset", preset: "agentrouter-account", headers: { "user-agent": "global-agent", "x-global": "keep" } } },
   }));
   const headersField = () => page.field("签到请求头");
   const inputValues = () => page.all(headersField()).filter((el) => el.tag === "input").map((el) => el.value);
@@ -1038,7 +1038,7 @@ test("生成 UA 只写入供应商自身签到请求头并保留继承项", asyn
   assert.equal(values[3], "keep");
   await page.roots.save.fire("click");
   assert.deepEqual(page.saved().providers.main.checkin, { headers: { "user-agent": values[1] } });
-  assert.deepEqual(page.saved().global.checkin.headers, { "user-agent": "global-agent", "x-global": "keep" });
+  assert.deepEqual(page.saved().defaultTemplate.checkin.headers, { "user-agent": "global-agent", "x-global": "keep" });
   assert.deepEqual(L.validateAll(page.saved()), []);
 });
 
@@ -1061,7 +1061,7 @@ test("生成 UA 只写入供应商自身签到请求头并保留继承项", asyn
 
 test("刷新令牌空字符串覆盖继承，嵌套重置恢复继承，草稿按图层隔离", async () => {
   const global = { checkin: { type: "code", source: "return {};", refreshToken: "global-refresh-token" } };
-  const page = await loadPage(wrap({ ...base, templates: ["t"] }, { global, templates: { t: {} } }));
+  const page = await loadPage(wrap({ ...base, templates: ["t"] }, { defaultTemplate: global, templates: { t: {} } }));
   page.nav("t").fire("click");
   assert.equal(page.byLabel("刷新令牌（refreshToken）").value, global.checkin.refreshToken);
   page.byLabel("刷新令牌（refreshToken）").fire("input", "template-refresh-token");
@@ -1079,7 +1079,7 @@ test("刷新令牌空字符串覆盖继承，嵌套重置恢复继承，草稿�
   await page.roots.save.fire("click");
   assert.equal(Object.hasOwn(page.saved().templates.t.checkin, "refreshToken"), false);
   page.byLabel("签到方式").fire("change", "disabled");
-  page.nav("全局设置").fire("click");
+  page.nav("默认模板").fire("click");
   assert.equal(page.byLabel("刷新令牌（refreshToken）").value, global.checkin.refreshToken);
   page.nav("t").fire("click");
   page.byLabel("签到方式").fire("change", "custom");
@@ -1087,7 +1087,7 @@ test("刷新令牌空字符串覆盖继承，嵌套重置恢复继承，草稿�
   page.byLabel("签到方式").fire("change", "custom");
   await page.roots.save.fire("click");
   assert.equal(page.saved().templates.t.checkin.refreshToken, global.checkin.refreshToken);
-  assert.equal(page.saved().global.checkin.refreshToken, global.checkin.refreshToken);
+  assert.equal(page.saved().defaultTemplate.checkin.refreshToken, global.checkin.refreshToken);
   page.nav("main").fire("click");
   page.byLabel("刷新令牌（refreshToken）").fire("input", "provider-refresh-token");
   await page.roots.save.fire("click");
@@ -1104,9 +1104,9 @@ test("刷新令牌空字符串覆盖继承，嵌套重置恢复继承，草稿�
 
 test("全局与模板签到编辑器可用，超时 0 阻止保存，重置嵌套字段恢复全局继承", async () => {
   const page = await loadPage(wrap({ ...base, templates: ["t"] }, {
-    global: { checkin: { type: "upload", source: "export default async function(ctx) { return {}; }", timeoutMs: 15000 } }, templates: { t: {} },
+    defaultTemplate: { checkin: { type: "upload", source: "export default async function(ctx) { return {}; }", timeoutMs: 15000 } }, templates: { t: {} },
   }));
-  page.nav("全局设置").fire("click");
+  page.nav("默认模板").fire("click");
   assert.equal(page.byLabel("模块代码（source）").value, "export default async function(ctx) { return {}; }");
   page.nav("t").fire("click");
   assert.equal(page.byLabel("模块代码（source）").value, "export default async function(ctx) { return {}; }");
@@ -1136,7 +1136,7 @@ test("Telegram 账号共用应用凭据，编辑、撤销和确认删除与 JSON
   const options = wrap({ ...base, key: { key: "k", cred: "personal" } }, { templates: { t: {} } });
   const page = await loadPage(options);
   assert.ok(page.nav("Telegram 账号"));
-  assert.equal(page.field("应用凭据与账号"), undefined, "全局设置页不再包含 Telegram Accounts");
+  assert.equal(page.field("应用凭据与账号"), undefined, "默认模板页不再包含 Telegram Accounts");
   page.nav("t").fire("click");
   assert.equal(page.field("应用凭据与账号"), undefined);
   page.nav("Telegram 账号").fire("click");
@@ -1155,7 +1155,7 @@ test("Telegram 账号共用应用凭据，编辑、撤销和确认删除与 JSON
   await page.roots.save.fire("click");
   assert.equal(page.saved(), undefined);
   page.byLabel("Telegram 账号 2 ID").fire("input", "work");
-  const expected = { ...options, global: { telegramAccounts } };
+  const expected = { ...options, telegramAccounts };
   await page.roots.save.fire("click");
   assert.deepEqual(page.saved(), expected);
   page.nav("Telegram 账号").fire("click");
@@ -1164,7 +1164,7 @@ test("Telegram 账号共用应用凭据，编辑、撤销和确认删除与 JSON
   assert.equal(page.byLabel("Telegram 账号 1 ID").value, "personal");
   page.byLabel("Telegram 账号 1 ID").fire("input", "other");
   await page.roots.save.fire("click");
-  assert.deepEqual(page.saved().global.telegramAccounts.accounts, ["other", "work"]);
+  assert.deepEqual(page.saved().telegramAccounts.accounts, ["other", "work"]);
   assert.equal(page.saved().providers.main.key.cred, "personal");
   for (const count of [2, 1]) {
     clickButton(page, "移除账号");
@@ -1382,7 +1382,7 @@ test("余额小标题旁的刷新图标仅刷新所选账号", async () => {
     { id: "pool", keys: ["pool-key", { key: "pool-key-2", cred: "member" }], cred: "outer" }];
   const calls: unknown[] = [];
   const page = await loadPage(wrap({ baseURL: base.baseURL, templates: ["accounts"] }, {
-    global: { cred: "provider-cred", checkin: { type: "code", source: "return {};" } }, templates: { accounts: { key } },
+    defaultTemplate: { cred: "provider-cred", checkin: { type: "code", source: "return {};" } }, templates: { accounts: { key } },
   }), { fetch(_url: string, init: RequestInit) { calls.push(JSON.parse(String(init.body))); return Response.json({ outcome: "done" }); } });
   assert.match(page.roots.main.textContent, /只读继承账号/);
   assert.equal(page.byLabel("账号 1 API key"), undefined);
@@ -1428,13 +1428,13 @@ test("余额小标题旁的刷新图标仅刷新所选账号", async () => {
   page.nav("导入/导出").fire("click");
   await page.importFile(JSON.stringify({ providers: {}, pagePort: " 45001 " }));
   await page.roots.save.fire("click");
-  assert.deepEqual(page.saved(), { providers: {} });
+  assert.deepEqual(page.saved(), { version: 1, providers: {} });
   assert.match(page.roots.status.textContent, /服务已保存并即时应用/);
   assert.match(page.roots.status.textContent, /pagePort 仅用于启动服务和连接插件，未写入私有配置/);
   await page.importFile(JSON.stringify({ providers: {}, global: { maxMessages: 10 } }));
   await page.roots.save.fire("click");
   assert.deepEqual(page.requests.filter(request => request.action === "set").map(request => request.body.revision), ["fixture-revision-0", "fixture-revision-1"]);
-  assert.equal(page.saved().global.maxMessages, 10);
+  assert.equal(page.saved().defaultTemplate.maxMessages, 10);
 });
 
 
@@ -1461,7 +1461,7 @@ test("导入文件只替换当前草稿，拒绝无效内容和超限文件", as
 test("导出使用服务响应格式化 JSON，脏草稿禁用导出并显示非密钥警告", async () => {
   const telegramHash = "telegram-api-hash-secret";
   const exported = { providers: { main: { ...base, name: "saved", key: "rotated-refresh" } },
-    global: { telegramAccounts: { apiId: 12345, apiHash: telegramHash, accounts: ["personal"] } } };
+    telegramAccounts: { apiId: 12345, apiHash: telegramHash, accounts: ["personal"] } };
   const page = await loadPage(wrap({ ...base, name: "saved" }), {
     exportOptions: exported,
     exportWarnings: ["共享签到凭据冲突：main"],
@@ -1523,7 +1523,7 @@ test("首次读取失败保持保存禁用，不把配置请求交给宿主", as
 test("保存冲突保留当前 JSON 草稿和原 revision", async () => {
   const page = await loadPage(wrap(base));
   page.nav("导入/导出").fire("click");
-  const draft = { ...wrap(base), global: { maxMessages: 20 } };
+  const draft = { ...wrap(base), defaultTemplate: { maxMessages: 20 } };
   await page.importFile(JSON.stringify(draft));
   page.makeNextSaveStale();
   await page.roots.save.fire("click");
@@ -1532,7 +1532,7 @@ test("保存冲突保留当前 JSON 草稿和原 revision", async () => {
   assert.match(page.roots.status.textContent, /配置已被修改/);
   assert.equal(page.roots.save.disabled, false);
   await page.roots.save.fire("click");
-  assert.deepEqual(page.saved(), draft);
+  assert.deepEqual(page.saved(), { version: 1, ...draft });
   assert.deepEqual(page.requests.filter(request => request.action === "set").map(request => request.body.revision), ["fixture-revision-0", "fixture-revision-0"]);
 });
 
@@ -1604,11 +1604,11 @@ test("Telegram 非法 JSON 结构可见且不重写，经明确重置后才可�
   page.nav("Telegram 账号").fire("click");
   page.field("应用凭据与账号").children[0].children.find((el) => el.tag === "button").fire("click");
   await page.roots.save.fire("click");
-  assert.deepEqual(page.saved(), { providers: {}, global: { maxMessages: 5 } });
+  assert.deepEqual(page.saved(), { version: 1, providers: {}, defaultTemplate: { maxMessages: 5 } });
 });
 
 test("扫码图片过期即隐藏，轮询保留密码输入，提交立即清空，临时信息不进入配置", async () => {
-  const options = { providers: {}, global: { telegramAccounts: { ...telegramAccounts, accounts: ["personal"] } } };
+  const options = { providers: {}, telegramAccounts: { ...telegramAccounts, accounts: ["personal"] } };
   const timers = new Map<number, () => unknown>();
   let seq = 0, now = 1000;
   const runNext = async () => {
@@ -1665,7 +1665,7 @@ test("宿主隐藏配置页或编辑表单时取消迟到的扫码任务，不�
   const events: Record<string, () => void> = {};
   const cancelled: PageObject[] = [];
   let start = Promise.withResolvers<Response>();
-  const page = await loadPage({ providers: {}, global: { telegramAccounts: { ...telegramAccounts, accounts: ["personal"] } } }, {
+  const page = await loadPage({ providers: {}, telegramAccounts: { ...telegramAccounts, accounts: ["personal"] } }, {
     addEventListener(name: string, callback: () => void) { events[name] = callback; },
     fetch(url: string, init: RequestInit) {
       if (url === "api/telegram/status") return Response.json({ state: "saved" });
@@ -1704,7 +1704,7 @@ test("宿主隐藏配置页或编辑表单时取消迟到的扫码任务，不�
 
 test("Keyruo 账号与密钥池独立选择 Telegram，保留网页令牌和池成员配置", async () => {
   const keys = [{ key: "one", cred: "seed-one" }, { keys: [{ key: "two", cred: "member" }], cred: "seed-two" }];
-  const page = await loadPage(wrap({ ...base, key: keys, checkin: { type: "preset", preset: "keyruo" } }, { global: { telegramAccounts } }));
+  const page = await loadPage(wrap({ ...base, key: keys, checkin: { type: "preset", preset: "keyruo" } }, { telegramAccounts }));
   page.byLabel("账号 1 Telegram 账号").fire("change", "work");
   page.byLabel("账号 2 Telegram 账号").fire("change", "personal");
   page.byLabel("账号 2 cred").fire("input", "new-seed");
@@ -1717,7 +1717,7 @@ test("Keyruo 账号与密钥池独立选择 Telegram，保留网页令牌和池�
 test("自定义签到按继承的方式选择 Telegram 账号，保留手填、清除和预设行为", async () => {
   for (const type of ["code", "module", "upload"]) {
     const options = wrap({ ...base, templates: ["t"], key: { key: "k", cred: " manual ", extra: true } },
-      { global: { telegramAccounts }, templates: { t: { checkin: { type, source: type === "module" ? "./checkin.mjs" : "return {};" } } } });
+      { telegramAccounts, templates: { t: { checkin: { type, source: type === "module" ? "./checkin.mjs" : "return {};" } } } });
     const page = await loadPage(options);
     const label = "账号 1 cred 选择 Telegram 账号";
     assert.deepEqual(page.byLabel(label).children.map((option) => option.value), ["", "personal", "work"]);
@@ -1754,7 +1754,7 @@ test("API key 简写、兼容别名和账号池通过表单编辑，未修改保
 });
 
 test("自定义签到按池选择 Telegram 账号，保留逐密钥表单且不串改其他账号", async () => {
-  const page = await loadPage(wrap({ ...base, checkin: { type: "code", source: "return {};" }, key: [{ key: "first", cred: "first-cred" }, { id: "pool", keys: ["second", { key: "third", cred: "third-cred", extra: true }] }] }, { global: { telegramAccounts } }));
+  const page = await loadPage(wrap({ ...base, checkin: { type: "code", source: "return {};" }, key: [{ key: "first", cred: "first-cred" }, { id: "pool", keys: ["second", { key: "third", cred: "third-cred", extra: true }] }] }, { telegramAccounts }));
   assert.equal(page.byLabel("账号 2 池密钥 1 cred 选择 Telegram 账号"), undefined);
   page.byLabel("账号 2 cred 选择 Telegram 账号").fire("change", "personal");
   assert.equal(page.byLabel("账号 2 cred").value, "personal");
@@ -1795,8 +1795,8 @@ test("表单添加删除账号和池密钥，空密钥阻止保存", async () =>
 
 test("账号与密钥仅在供应商显示，继承复制与重置隔离全局账号", async () => {
   const globalKey = { key: "global", cred: "global-cred", balance_key: JSON.stringify({ key: "global-balance", user_id: 42, extra: "keep" }) };
-  const page = await loadPage(wrap({ baseURL: base.baseURL, templates: ["t"] }, { global: { key: globalKey }, templates: { t: {} } }));
-  for (const name of ["全局设置", "t"]) {
+  const page = await loadPage(wrap({ baseURL: base.baseURL, templates: ["t"] }, { defaultTemplate: { key: globalKey }, templates: { t: {} } }));
+  for (const name of ["默认模板", "t"]) {
     page.nav(name).fire("click");
     assert.equal(page.field("账号与密钥"), undefined);
     assert.equal(page.field("API key / 账号池"), undefined);
@@ -1814,7 +1814,7 @@ test("账号与密钥仅在供应商显示，继承复制与重置隔离全局�
   page.field("API key / 账号池").children[0].children.find((el) => el.tag === "button").fire("click");
   await page.roots.save.fire("click");
   assert.equal(Object.hasOwn(page.saved().providers.main, "key"), false);
-  assert.deepEqual(page.saved().global.key, globalKey);
+  assert.deepEqual(page.saved().defaultTemplate.key, globalKey);
 });
 
 test("余额字符串未编辑逐字保存，编辑 JSON 令牌与 ID 保留元数据", async () => {
@@ -1898,11 +1898,11 @@ test("无效余额 JSON 和用户 ID 可编辑且阻止保存，修正后保存�
 test("旧配置级余额字段无表单入口，导入后提示账号迁移且不能保存", async () => {
   for (const options of [
     wrap({ ...base, balance_key: "old" }),
-    wrap({ ...base }, { global: { balance_key: "old" } }),
+    wrap({ ...base }, { defaultTemplate: { balance_key: "old" } }),
     wrap({ ...base, templates: ["t"] }, { templates: { t: { balance_key: "old" } } }),
   ]) {
     const page = await loadPage(options);
-    for (const name of ["全局设置", ...(options.templates ? ["t"] : []), "main"]) {
+    for (const name of ["默认模板", ...(options.templates ? ["t"] : []), "main"]) {
       page.nav(name).fire("click");
       assert.equal(page.field("余额查询密钥"), undefined);
       assert.equal(page.all().some((el) => el.tag === "button" && /复制继承的余额|添加余额查询密钥/.test(el.textContent)), false);
@@ -1979,14 +1979,14 @@ test("摘要引用另一供应商时页面与服务端一致", async () => {
 });
 
 test("全局与模板提供 baseURL/key 时不再报缺失", () => {
-  const options = { global: { baseURL: base.baseURL, key: "k" }, templates: { t: { maxMessages: 10 } }, providers: { main: { templates: ["t"] } } };
+  const options = { defaultTemplate: { baseURL: base.baseURL, key: "k" }, templates: { t: { maxMessages: 10 } }, providers: { main: { templates: ["t"] } } };
   assert.deepEqual(L.validateAll(options), []);
 });
 
 test("错误按作用域归属", () => {
-  const options = { global: { maxMessages: -1 }, templates: { t: { timeoutMs: 1 } }, providers: { Bad: { ...base } } };
+  const options = { defaultTemplate: { maxMessages: -1 }, templates: { t: { timeoutMs: 1 } }, providers: { Bad: { ...base } } };
   const scopes = new Set(L.validateAll(options).map((e) => e.scope));
-  assert.ok(scopes.has("global") && scopes.has("template:t") && scopes.has("provider:Bad"));
+  assert.ok(scopes.has("defaultTemplate") && scopes.has("template:t") && scopes.has("provider:Bad"));
 });
 
 test("mergeConfig 与服务端合并语义一致：对象递归、数组整项替换", () => {
@@ -1996,7 +1996,7 @@ test("mergeConfig 与服务端合并语义一致：对象递归、数组整项�
 
 test("嵌套 balance_key 字符串覆盖不会合并其他令牌的用户 ID", () => {
   const options = wrap({ baseURL: base.baseURL, templates: ["t"], key: { key: "api", balance_key: JSON.stringify({ key: "own" }) } }, {
-    global: { key: { key: "global-api", balance_key: JSON.stringify({ key: "global", user_id: 42 }) } },
+    defaultTemplate: { key: { key: "global-api", balance_key: JSON.stringify({ key: "global", user_id: 42 }) } },
     templates: { t: { key: { balance_key: JSON.stringify({ key: "template", user_id: "7" }) } } },
   });
   assert.equal(L.mergedFor(options, options.providers.main).key.balance_key, JSON.stringify({ key: "own" }));
@@ -2194,7 +2194,7 @@ test("页面使用的 catalog 地址与服务端一致", () => {
 
 test("接管配置校验、顺序规则和派生模型与运行时一致", async () => {
   const takeover = (enable = true) => ({
-    global: { takeoverRouting: { enabled: enable, order: ["missing", "b", "a", "b"], metadata: { coder: { protocol: "chat", name: "Coder", tool_call: true, limit: { context: 1000 } } } } },
+    takeoverRouting: { enabled: enable, order: ["missing", "b", "a", "b"], metadata: { coder: { protocol: "chat", name: "Coder", tool_call: true, limit: { context: 1000 } } } },
     providers: {
       a: { protocol: "responses", baseURL: "https://a.example/v1", key: "ka", models: { coder: { id: "a-real" }, onlyA: {} } },
       b: { protocol: "anthropic", baseURL: "https://b.example/v1", key: "kb", models: { coder: { id: "b-real" } } },
@@ -2203,30 +2203,30 @@ test("接管配置校验、顺序规则和派生模型与运行时一致", async
   const valid = takeover();
   assert.deepEqual(L.validateAll(valid), []);
   assert.equal(await serverAccepts(valid), true);
-  assert.deepEqual(L.effectiveRouteOrder(valid.global.takeoverRouting.order, ["a", "b"]), ["b", "a"]);
+  assert.deepEqual(L.effectiveRouteOrder(valid.takeoverRouting.order, ["a", "b"]), ["b", "a"]);
   assert.deepEqual(L.takeoverDerived(valid), { coder: { providers: ["b", "a"], protocols: ["anthropic", "responses"] }, onlyA: { providers: ["a"], protocols: ["responses"] } });
-  assert.deepEqual(L.takeoverProblems(valid.global.takeoverRouting, valid.providers), []);
+  assert.deepEqual(L.takeoverProblems(valid.takeoverRouting, valid.providers), []);
 
   const invalid: TestOptions[] = [
-    { ...valid, global: { takeoverRouting: { enabled: "yes" } } },
-    { ...valid, global: { takeoverRouting: { perProvider: "true" } } },
-    { ...valid, global: { takeoverRouting: { enabled: true, metadata: { coder: { protocol: "bad" } } } } },
-    { ...valid, global: { takeoverRouting: { enabled: true, metadata: { coder: { keys: ["x"] } } } } },
-    { ...valid, global: { takeoverRouting: { enabled: true, order: "a" } } },
+    { ...valid, takeoverRouting: { enabled: "yes" } },
+    { ...valid, takeoverRouting: { perProvider: "true" } },
+    { ...valid, takeoverRouting: { enabled: true, metadata: { coder: { protocol: "bad" } } } },
+    { ...valid, takeoverRouting: { enabled: true, metadata: { coder: { keys: ["x"] } } } },
+    { ...valid, takeoverRouting: { enabled: true, order: "a" } },
     { ...valid, templates: { t: { takeoverRouting: {} } } },
   ];
   for (const options of invalid) {
-    assert.notDeepEqual(L.validateAll(options), [], JSON.stringify(options.global ?? options.templates));
-    assert.equal(await serverAccepts(options), false, JSON.stringify(options.global ?? options.templates));
+    assert.notDeepEqual(L.validateAll(options), [], JSON.stringify(options.takeoverRouting ?? options.templates));
+    assert.equal(await serverAccepts(options), false, JSON.stringify(options.takeoverRouting ?? options.templates));
   }
   const reserved = { ...valid, providers: { ...valid.providers, "advanced-provider": { baseURL: "https://c.example/v1", key: "kc", models: ["m"] } } };
-  assert.ok(L.validateAll(reserved).some((error) => error.scope === "global" && error.field === "takeoverRouting"));
+  assert.ok(L.validateAll(reserved).some((error) => error.scope === "routes" && error.field === "takeoverRouting"));
   assert.equal(await serverAccepts(reserved), false);
 });
 
 test("路由管理页始终显示，顶部开关启用接管并写回草稿", async () => {
   const modelOptions: TestOptions = {
-    global: { takeoverRouting: { enabled: true, order: ["a", "b"], metadata: { coder: { protocol: "chat", name: "Coder" } } } },
+    takeoverRouting: { enabled: true, order: ["a", "b"], metadata: { coder: { protocol: "chat", name: "Coder" } } },
     providers: {
       a: { name: "甲", baseURL: "https://a.example/v1", key: "ka", models: { coder: { id: "a-real" } } },
       b: { name: "乙", protocol: "anthropic", baseURL: "https://b.example/v1", key: "kb", models: { coder: { id: "b-real" } } },
@@ -2262,7 +2262,7 @@ test("路由管理页始终显示，顶部开关启用接管并写回草稿", as
   assert.equal(page.byLabel("b/coder 显示名称").value, "乙模型");
 
   const disabled = L.clone(modelOptions);
-  (disabled.global!.takeoverRouting as PageObject).enabled = false;
+  (disabled.takeoverRouting as PageObject).enabled = false;
   const off = await loadPage(disabled, runtime);
   assert.ok(off.nav("路由管理"));
   off.nav("路由管理").fire("click");

@@ -13,7 +13,7 @@ function layersFor(options: ProviderOptions, id: string) {
   const provider = object(options.providers?.[id]);
   const templates = options.templates ?? {};
   const referenced = Array.isArray(provider?.templates) ? provider.templates.filter((name): name is string => typeof name === "string") : [];
-  return [options.global, ...referenced.map((name) => templates[name]), provider]
+  return [options.defaultTemplate, ...referenced.map((name) => templates[name]), provider]
     .filter((layer): layer is Record<string, unknown> => !!layer && typeof layer === "object" && !Array.isArray(layer));
 }
 

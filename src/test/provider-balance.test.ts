@@ -210,7 +210,7 @@ test("provider, global and template balance keys are rejected even with account 
   assert.throws(() => providerAccounts(legacy, base.id), /balance_key.*迁移.*API key/);
   for (const options of [
     { providers: { billing: legacy } },
-    { global: { balance_key: "global-token" }, providers: { billing: { ...base, key: account } } },
+    { defaultTemplate: { balance_key: "global-token" }, providers: { billing: { ...base, key: account } } },
     { templates: { legacy: { balance_key: "template-token" } }, providers: { billing: { ...base, key: account, templates: ["legacy"] } } },
   ]) await assert.rejects(plugin(client, options), /balance_key.*API key/);
 });
@@ -820,7 +820,7 @@ test("balance selection follows global, template and provider precedence in nati
     if (url.pathname === "/v1/usage") return Response.json({ remaining: 7 });
     return Response.json(url.pathname.endsWith("subscription") ? { hard_limit_usd: 10 } : { total_usage: 100 });
   });
-  const options = { global: { balance: "sub2api" }, templates: { billing: { balance: "openai" } }, providers: {
+  const options = { defaultTemplate: { balance: "sub2api" }, templates: { billing: { balance: "openai" } }, providers: {
     first: { ...base, id: "first", key: { key: "configured-key", balance_key: "configured-key" } },
     second: { ...base, id: "second", key: { key: "second-key", balance_key: "second-key" }, templates: ["billing"] },
     third: { ...base, id: "third", key: "disabled-key", templates: ["billing"], balance: "none" },
@@ -839,7 +839,7 @@ test("balance queries send the merged global-template-provider headers", async (
     requests.push([url.pathname, init.headers]);
     return Response.json(url.pathname.endsWith("subscription") ? { hard_limit_usd: 10 } : { total_usage: 100 });
   });
-  const options = { global: { headers: { "x-layer": "global", "x-global": "global" } },
+  const options = { defaultTemplate: { headers: { "x-layer": "global", "x-global": "global" } },
     templates: { shared: { headers: { "X-Layer": "template", "x-template": "template" } } },
     providers: { billing: { ...base, templates: ["shared"], headers: { "x-layer": "provider", "x-provider": "provider" } } } };
   const hooks = await plugin(client, options);

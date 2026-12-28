@@ -21,7 +21,7 @@
 | `icons.ts` | Lucide 图标适配组件 |
 | `fields.ts` | 基础字段控件：`FieldFrame`、`SecretInput`、`ListEditor`、`KvList`、`CronEditor` 与 `BasicField` |
 | `entries.ts` | 供应商与模板的列表和卡片布局、拖拽排序、编辑弹窗和保存状态 |
-| `form.ts` | 全局折叠表单、模板与供应商标签页、继承与错误展示 |
+| `form.ts` | 默认模板、命名模板与供应商标签页、继承与错误展示 |
 | `accounts.ts` | API key / 账号池、`cred` 与 `balance_key` 绑定、立即签到 |
 | `models.ts` | 模型字段：自动获取 / ID 列表 / 手动声明与 catalog 补全 |
 | `telegram.ts` | Telegram 账号：应用凭据、账号行与扫码登录 |
@@ -30,7 +30,7 @@
 | `overview.ts` | 概览：账号统计（vue-echarts 折线图）、余额与签到 |
 | `failures.ts` | 失败记录：筛选与请求/响应详情 |
 | `json.ts` | 导入/导出页面与签到代码编辑器 |
-| `sections.ts` | 全局/模板/供应商表单的分区与字段定义 |
+| `sections.ts` | 默认模板/命名模板/供应商表单的分区与字段定义 |
 | `vnode.ts` | `h` 变长子节点包装（Vue 类型只声明 3 个参数） |
 
 ## 组件约定

@@ -1,6 +1,6 @@
 // 配置页的纯逻辑：合并、路径读写与校验。校验规则与 lib/provider-config.ts、
 // lib/provider-runtime.ts 保持一致；test/page-logic.test.ts 会交叉验证两者。
-type PageScope = "global" | "root" | `template:${string}` | `provider:${string}`;
+type PageScope = "defaultTemplate" | "telegram" | "routes" | "root" | `template:${string}` | `provider:${string}`;
 interface PageProblem { field: string; message: string }
 interface PageError extends PageProblem { scope: PageScope }
 
@@ -86,10 +86,10 @@ declare var AutocompactLogic: PageLogic;
     const copy = clone(options);
     delete copy.pagePort;
     const strip = (layer: unknown) => { if (isObj(layer)) delete layer.advancedAutoCheckin; };
-    strip(copy.global);
+    strip(copy.defaultTemplate);
     for (const layer of Object.values(isObj(copy.templates) ? copy.templates : {})) strip(layer);
     for (const layer of Object.values(isObj(copy.providers) ? copy.providers : {})) strip(layer);
-    if (isObj(copy.global) && !Object.keys(copy.global).length) delete copy.global;
+    if (isObj(copy.defaultTemplate) && !Object.keys(copy.defaultTemplate).length) delete copy.defaultTemplate;
     return copy;
   }
 
@@ -377,7 +377,7 @@ declare var AutocompactLogic: PageLogic;
     return count;
   }
 
-  // 校验单层（global / 模板 / 供应商）中已填写字段的类型与范围。
+  // 校验单层（defaultTemplate / 模板 / 供应商）中已填写字段的类型与范围。
   function validateLayer(cfg: PageObject, { partialCheckin = false } = {}) {
     const errors = checkinProblems(cfg.checkin, partialCheckin);
     const add = (field: string, message: string) => errors.push({ field, message });
@@ -568,7 +568,7 @@ declare var AutocompactLogic: PageLogic;
   function takeoverDerived(options: PageObject, discovered: Record<string, string[]> = {}) {
     const providers = isObj(options.providers) ? options.providers : {};
     const enabled = Object.entries(providers).filter(([, cfg]) => isObj(cfg) && cfg.enabled !== false);
-    const routing = isObj(options.global?.takeoverRouting) ? options.global.takeoverRouting : {};
+    const routing = isObj(options.takeoverRouting) ? options.takeoverRouting : {};
     const order = effectiveRouteOrder(routing.perProvider === true ? undefined : routing.order, enabled.map(([id]) => id));
     const result: Record<string, { providers: string[]; protocols: string[] }> = {};
     for (const id of order) {
@@ -590,7 +590,7 @@ declare var AutocompactLogic: PageLogic;
 
   const mergedFor = (options: PageObject, config: PageObject) => {
     const templates = isObj(options.templates) ? options.templates : {};
-    const { telegramAccounts: _registry, takeoverRouting: _takeover, ...defaults } = isObj(options.global) ? options.global : {};
+    const defaults = isObj(options.defaultTemplate) ? options.defaultTemplate : {};
     const merged = mergeConfig({}, defaults);
     for (const name of asList(config.templates)) if (isObj(templates[name])) mergeConfig(merged, templates[name]);
     const { templates: _t, ...own } = config;
@@ -600,7 +600,7 @@ declare var AutocompactLogic: PageLogic;
   const hasLegacyCheckinCredentials = (options: PageObject) => {
     const hasLegacy = (layer: PageObject | undefined) => isObj(layer?.checkin)
       && (Object.hasOwn(layer.checkin, "credential") || Object.hasOwn(layer.checkin, "credentials"));
-    return hasLegacy(options.global)
+    return hasLegacy(options.defaultTemplate)
       || Object.values(isObj(options.templates) ? options.templates : {}).some(hasLegacy)
       || Object.values(isObj(options.providers) ? options.providers : {}).some(hasLegacy);
   };
@@ -647,30 +647,35 @@ declare var AutocompactLogic: PageLogic;
       delete layer.checkin.credential;
       delete layer.checkin.credentials;
     };
-    stripLegacy(migrated.global);
+    stripLegacy(migrated.defaultTemplate);
     for (const layer of Object.values(isObj(migrated.templates) ? migrated.templates : {})) stripLegacy(layer);
     for (const layer of Object.values(providers)) stripLegacy(layer);
     return { options: migrated, accounts };
   }
 
-  // 返回 [{ scope, field, message }]；scope 为 global、template:<名称> 或 provider:<ID>。
+  // 返回 [{ scope, field, message }]；scope 为 defaultTemplate、template:<名称> 或 provider:<ID>。
   function validateAll(options: PageObject) {
     const errors: PageError[] = [];
     const add = (scope: PageScope, field: string, message: string) => errors.push({ scope, field, message });
     const layer = (scope: PageScope, cfg: PageObject) => { for (const e of validateLayer(cfg, { partialCheckin: true })) add(scope, e.field, e.message); };
     const rejectTelegram = (scope: PageScope, layer: PageObject) => {
-      if (Object.hasOwn(layer, "telegramAccounts")) add(scope, "telegramAccounts", "telegramAccounts 只能配置在 global");
+      if (Object.hasOwn(layer, "telegramAccounts")) add(scope, "telegramAccounts", "telegramAccounts 只能配置在顶层");
     };
-    rejectTelegram("root", options);
     const rejectTakeover = (scope: PageScope, layer: PageObject, path: string) => {
-      if (Object.hasOwn(layer, "takeoverRouting")) add(scope, "takeoverRouting", `${path}takeoverRouting 只能配置在 global`);
+      if (Object.hasOwn(layer, "takeoverRouting")) add(scope, "takeoverRouting", `${path}takeoverRouting 只能配置在顶层`);
     };
-    rejectTakeover("root", options, "");
-    if (isObj(options.global)) for (const e of takeoverProblems(options.global.takeoverRouting, options.providers)) add("global", e.field, e.message);
-    const problem = globalThis.AutocompactTelegramConfig.problem(options.global?.telegramAccounts);
-    if (problem) add("global", "telegramAccounts", problem);
+    for (const e of takeoverProblems(options.takeoverRouting, options.providers)) add("routes", e.field, e.message);
+    const problem = globalThis.AutocompactTelegramConfig.problem(options.telegramAccounts);
+    if (problem) add("telegram", "telegramAccounts", problem);
     if (Object.hasOwn(options, "provider")) add("root", "provider", "顶层 provider 已移除，请改用 providers");
-    if (options.global !== undefined) { if (!isObj(options.global)) add("global", "", "global 必须是配置对象"); else layer("global", options.global); }
+    if (options.defaultTemplate !== undefined) {
+      if (!isObj(options.defaultTemplate)) add("defaultTemplate", "", "defaultTemplate 必须是配置对象");
+      else {
+        rejectTelegram("defaultTemplate", options.defaultTemplate);
+        rejectTakeover("defaultTemplate", options.defaultTemplate, "默认模板 ");
+        layer("defaultTemplate", options.defaultTemplate);
+      }
+    }
     const templates = options.templates ?? {};
     if (!isObj(templates)) add("root", "templates", "templates 必须是对象");
     else for (const [name, template] of Object.entries(templates)) {

@@ -1,8 +1,8 @@
-// 全局/模板/供应商表单：按 sections 渲染分区卡片、字段与错误。
+// 默认模板/模板/供应商表单：按 sections 渲染分区卡片、字段与错误。
 import { defineComponent, ref, type PropType, type VNode } from "vue";
 import { h } from "./vnode.ts";
 import { buildSections, type Section, type SectionField } from "./sections.ts";
-import { state, touch, refreshMain, layerOf, errorsFor, scopeOf, isObj, cardOpen, setCardOpen, renameEntry, duplicateProvider, removeEntry, type FormSelection } from "./runtime.ts";
+import { state, touch, refreshMain, layerOf, errorsFor, scopeOf, isObj, renameEntry, duplicateProvider, removeEntry, type FormSelection } from "./runtime.ts";
 import { FieldFrame, ListEditor, KvList, CronEditor, resetField } from "./fields.ts";
 import { CredentialBinding, BalanceBinding, KeyConfigField, CheckinAction } from "./accounts.ts";
 import { ModelsField } from "./models.ts";
@@ -18,7 +18,7 @@ import Icon from "./icons.ts";
 const L = globalThis.AutocompactLogic;
 
 export interface FormCtx {
-  kind: "global" | "template" | "provider";
+  kind: "defaultTemplate" | "template" | "provider";
   name?: string;
   layer: PageObject;
   inherited: PageObject;
@@ -35,7 +35,7 @@ function BasicControl(ctx: FormCtx, def: SectionField): VNode | null {
   const value = L.getPath(ctx.layer, def.path);
   const inheritedRaw = L.getPath(ctx.inherited, def.path);
   const effectiveInherited = inheritedRaw === undefined ? def.def : inheritedRaw;
-  const inheritedScope = ctx.kind !== "global";
+  const inheritedScope = ctx.kind !== "defaultTemplate";
   const shown = (v: unknown) => (v === undefined ? "未设置" : typeof v === "object" ? "已配置" : String(v));
   const inheritLabel = (v: unknown) => (inheritedScope ? `继承（${shown(v)}）` : `默认（${shown(v)}）`);
   const placeholder = def.placeholder ?? (effectiveInherited === undefined || typeof effectiveInherited === "object"
@@ -162,8 +162,8 @@ export default defineComponent({
         set: (path, value) => L.setPath(layer, path, value),
       };
       const protocol = (provider ? (layer.protocol ?? ctx.inherited.protocol ?? "responses") : (layer.protocol ?? ctx.inherited.protocol)) as PageProtocol | undefined;
-      const title = kind === "global" ? "全局设置" : kind === "template" ? `模板：${name}` : String(layer.name || name);
-      const intro = kind === "global" ? "所有供应商共用的默认值，供应商或模板中的同名选项优先。"
+      const title = kind === "defaultTemplate" ? "默认模板" : kind === "template" ? `模板：${name}` : String(layer.name || name);
+      const intro = kind === "defaultTemplate" ? "所有供应商共用的默认值，供应商或模板中的同名选项优先。"
         : kind === "template" ? "可复用的配置片段，由供应商引用。" : `供应商 ID：${name}`;
       const scope = scopeOf(sel);
       const scopeErrors = errorsFor(scope);
@@ -176,23 +176,12 @@ export default defineComponent({
         return e.field === key || e.field.startsWith(`${key}.`);
       }));
       const firstErrorTitle = sections.find((section) => sectionHasError(section))?.title;
-      function sectionOpen(section: Section): boolean {
-        return cardOpen(scope, section.title) || (!state.activeSection.has(scope) && firstErrorTitle === section.title);
-      }
-      function jump(index: number) {
-        const section = sections[index];
-        state.activeSection.set(scope, section.title);
-        const el = document.getElementById(ids[index]);
-        if (!el) return;
-        if (el.tagName === "DETAILS") (el as HTMLDetailsElement).open = true;
-        el.scrollIntoView?.();
-      }
       function rename(to: string): boolean {
         if (!name || to.trim() === name) return true;
         return renameEntry(kind === "provider" ? "provider" : "template", name, to) !== false;
       }
 
-      const identityField = kind === "global" ? null : FieldFrame({
+      const identityField = kind === "defaultTemplate" ? null : FieldFrame({
         label: kind === "provider" ? "供应商 ID" : "模板名称", wide: true,
         hint: kind === "provider" ? "小写字母、数字、_ 或 -；修改后旧会话状态将无法恢复。" : "重命名会同步更新引用它的供应商。",
       }, [
@@ -226,68 +215,36 @@ export default defineComponent({
           return e.field === key || e.field.startsWith(`${key}.`);
         }));
         const badge = sectionErrors.length ? h(Badge, { variant: "destructive", class: "section-error-count", title: sectionErrors.length + " 个问题" }, String(sectionErrors.length)) : null;
-        if (kind !== "global") {
-          const selected = section.title === active;
-          const tabId = "tab-" + ids[index];
-          tabs.push(h("button", {
-            type: "button", role: "tab", id: tabId, key: section.title, tabindex: selected ? 0 : -1,
-            autofocus: selected, "aria-selected": selected, "aria-controls": ids[index], onClick: () => activate(index),
-            onKeydown: (event: KeyboardEvent) => {
-              const count = sections.length;
-              const next: Record<string, number> = {
-                ArrowLeft: (index + count - 1) % count, ArrowUp: (index + count - 1) % count,
-                ArrowRight: (index + 1) % count, ArrowDown: (index + 1) % count, Home: 0, End: count - 1,
-              };
-              if (Object.hasOwn(next, event.key)) {
-                event.preventDefault();
-                activate(next[event.key]);
-              }
-            },
-          }, section.title, badge));
-          return h("section", {
-            role: "tabpanel", key: section.title, id: ids[index], "aria-labelledby": tabId, hidden: !selected, tabindex: 0,
+        const selected = section.title === active;
+        const tabId = "tab-" + ids[index];
+        tabs.push(h("button", {
+          type: "button", role: "tab", id: tabId, key: section.title, tabindex: selected ? 0 : -1,
+          autofocus: selected, "aria-selected": selected, "aria-controls": ids[index], onClick: () => activate(index),
+          onKeydown: (event: KeyboardEvent) => {
+            const count = sections.length;
+            const next: Record<string, number> = {
+              ArrowLeft: (index + count - 1) % count, ArrowUp: (index + count - 1) % count,
+              ArrowRight: (index + 1) % count, ArrowDown: (index + 1) % count, Home: 0, End: count - 1,
+            };
+            if (Object.hasOwn(next, event.key)) {
+              event.preventDefault();
+              activate(next[event.key]);
+            }
           },
-            section.desc ? h("p", { class: "card-desc" }, section.desc) : null,
-            section.note ? h("p", { class: "hint warn" }, section.note) : null,
-            h("div", { class: "grid" }, index === 0 ? identityField : null, ...section.fields.map((f) => renderField(ctx, f, scopeErrors))));
-        }
-        const openKey = `${scope}:${section.title}`;
-        return h("details", {
-          key: openKey,
-          id: ids[index], class: "card collapsible", open: sectionOpen(section),
-          onToggle: (e: Event) => setCardOpen(scope, section.title, (e.target as HTMLDetailsElement).open),
+        }, section.title, badge));
+        return h("section", {
+          role: "tabpanel", key: section.title, id: ids[index], "aria-labelledby": tabId, hidden: !selected, tabindex: 0,
         },
-          h("summary", {},
-            h("span", { class: "section-chevron", "aria-hidden": "true" }, h(Icon, { name: "chevron-right", size: 15 })),
-            h("div", { class: "card-title-block" },
-              h("h3", {}, section.title),
-              section.desc ? h("p", { class: "card-desc" }, section.desc) : null),
-            badge),
-          h("div", { class: "card-body" },
-            section.note ? h("p", { class: "hint warn" }, section.note) : null,
-            h("div", { class: "grid" }, section.fields.map((f) => renderField(ctx, f, scopeErrors)))));
+          section.desc ? h("p", { class: "card-desc" }, section.desc) : null,
+          section.note ? h("p", { class: "hint warn" }, section.note) : null,
+          h("div", { class: "grid" }, index === 0 ? identityField : null, ...section.fields.map((f) => renderField(ctx, f, scopeErrors))));
       });
 
-      if (kind !== "global") {
-        return h("div", { class: "editor-form" },
-          h(PageHead, { title, intro, actions }),
-          h("div", { class: "editor-sections" },
-            h("div", { role: "tablist", "aria-label": "配置分区" }, tabs),
-            ...cards));
-      }
-
-      const notices = [
-        Object.hasOwn(state.options, "pagePort") ? globalThis.AutocompactEditor?.portWarning ?? "" : "",
-        !Object.keys(isObj(state.options.providers) ? state.options.providers : {}).length ? "可在导入/导出页载入配置文件并保存。" : "",
-        "旧 Magpie 配置和凭据需自行清理。",
-      ].filter(Boolean);
-
-      return h("div", null,
+      return h("div", { class: "editor-form" },
         h(PageHead, { title, intro, actions }),
-        h("div", { class: "stack config-notices" },
-          notices.map((text) => h("p", { class: "notice muted" }, text))),
-        h("nav", { class: "jump", "aria-label": "页内导航" }, sections.map((section, index) => h("button", { type: "button", class: "chip-link", onClick: () => jump(index) }, section.title))),
-        ...cards);
+        h("div", { class: "editor-sections" },
+          h("div", { role: "tablist", "aria-label": "配置分区" }, tabs),
+          ...cards));
     };
   },
 });
@@ -313,7 +270,7 @@ const PromptField = defineComponent({
           if (next === "custom") commit(typeof current === "string" ? current : def.customPrefill);
           else commit(next === "" ? undefined : next === "builtin");
         } },
-          h("option", { value: "" }, ctx.kind !== "global" ? `继承（${inheritedMode}）` : "默认（关闭）"),
+          h("option", { value: "" }, ctx.kind !== "defaultTemplate" ? `继承（${inheritedMode}）` : "默认（关闭）"),
           h("option", { value: "off" }, "关闭"),
           h("option", { value: "builtin" }, "使用内置提示词"),
           h("option", { value: "custom" }, "自定义")),

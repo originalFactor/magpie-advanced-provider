@@ -26,7 +26,10 @@ import { TakeoverRouter, publicTakeoverModel, type TakeoverProviderView } from "
 const checkinCron = globalThis.AutocompactCheckinCron;
 
 export interface ProviderOptions extends JsonObject {
-  global?: JsonObject;
+  version?: number;
+  defaultTemplate?: JsonObject;
+  telegramAccounts?: TelegramAccounts;
+  takeoverRouting?: JsonObject;
   templates?: JsonObject;
   providers?: JsonObject;
 }
@@ -110,28 +113,26 @@ export function configurations(options: ProviderOptions = {}): NamedConfig[] {
 
 function mergeProviders(options: ProviderOptions, expanded?: Map<string, ProviderAccount[]>): NamedConfig[] {
   if (Object.hasOwn(options, "provider")) throw new Error("顶层 provider 配置已移除，请迁移到 providers: { \"供应商 ID\": { ... } }");
-  const defaults = options.global ?? {};
-  if (typeof defaults !== "object" || Array.isArray(defaults)) throw new Error("global 必须是配置对象");
-  if (Object.hasOwn(options, "takeoverRouting")) throw new Error("takeoverRouting 只能配置在 global");
-  const { telegramAccounts, takeoverRouting: _takeoverRouting, ...global } = defaults;
-  const problem = globalThis.AutocompactTelegramConfig.problem(telegramAccounts);
+  const defaults = options.defaultTemplate === undefined ? {} : options.defaultTemplate;
+  if (!defaults || typeof defaults !== "object" || Array.isArray(defaults)) throw new Error("defaultTemplate 必须是配置对象");
+  const problem = globalThis.AutocompactTelegramConfig.problem(options.telegramAccounts);
   if (problem) throw new Error(problem);
   const rejectTelegram = (layer: JsonObject) => {
-    if (Object.hasOwn(layer, "telegramAccounts")) throw new Error("telegramAccounts 只能配置在 global");
+    if (Object.hasOwn(layer, "telegramAccounts")) throw new Error("telegramAccounts 只能配置在顶层");
   };
   const rejectTakeover = (layer: JsonObject, path: string) => {
-    if (Object.hasOwn(layer, "takeoverRouting")) throw new Error(`${path}.takeoverRouting 只能配置在 global`);
+    if (Object.hasOwn(layer, "takeoverRouting")) throw new Error(`${path}.takeoverRouting 只能配置在顶层`);
   };
-  rejectTelegram(options);
-  rejectTakeover(options, "options");
+  rejectTelegram(defaults);
+  rejectTakeover(defaults, "defaultTemplate");
   const rejectStandaloneBalanceKey = (config: JsonObject, path: string) => {
     if (Object.hasOwn(config, "balance_key")) throw new Error(`${path}.balance_key 已移除，请移入 API key 账号对象，与 cred 同级，值为令牌或 JSON 字符串`);
   };
   function validateSchedule(config: JsonObject, path: string): void {
     if (config.checkinCron !== undefined && !checkinCron.compile(config.checkinCron)) throw new Error(`${path}.checkinCron ${checkinCron.invalidMessage}`);
   }
-  rejectStandaloneBalanceKey(global, "global");
-  validateSchedule(global, "global");
+  rejectStandaloneBalanceKey(defaults, "defaultTemplate");
+  validateSchedule(defaults, "defaultTemplate");
   const templates = options.templates ?? {};
   if (!templates || typeof templates !== "object" || Array.isArray(templates)) throw new Error("templates 必须是以模板 ID 为键的对象");
   for (const [name, template] of Object.entries(templates)) {
@@ -158,7 +159,7 @@ function mergeProviders(options: ProviderOptions, expanded?: Map<string, Provide
         throw new Error(`${id}.templates 必须引用已定义的模板 ID`);
       }
       const { templates: _templates, id: _id, ...provider } = config;
-      const inherited = references.reduce((merged, name) => mergeConfig(merged, templates[name]), mergeConfig({}, global));
+      const inherited = references.reduce((merged, name) => mergeConfig(merged, templates[name]), mergeConfig({}, defaults));
       const merged: NamedConfig = { ...mergeConfig(inherited, provider), id };
       if (merged.enabled === false || (merged.key === undefined && merged.apiKey === undefined)) { providers.push(merged); continue; }
       const configured = migrateCheckinCredentials(merged, id);
@@ -257,11 +258,11 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: { reque
   const requestHistory = runtimeOptions.requestHistoryFile ? new RequestHistoryStore(runtimeOptions.requestHistoryFile) : undefined;
   const expanded = new Map<string, ProviderAccount[]>();
   const configs = mergeProviders(options, expanded);
-  const takeoverConfig = parseTakeoverRouting(options.global?.takeoverRouting);
+  const takeoverConfig = parseTakeoverRouting(options.takeoverRouting);
   if (takeoverConfig.enabled && configs.some((config) => config.id === TAKEOVER_PROVIDER_ID)) {
     throw new Error(`接管路由使用保留的供应商 ID ${TAKEOVER_PROVIDER_ID}，请修改该供应商的 ID`);
   }
-  const registry: TelegramAccounts | undefined = options.global?.telegramAccounts;
+  const registry: TelegramAccounts | undefined = options.telegramAccounts;
   // Validate the whole file before any credential writes or registration. Each
   // provider owns its accounts; Magpie keeps account 1 under the provider id
   // and the rest under id#<key id>.

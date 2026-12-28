@@ -495,12 +495,12 @@ function rememberSecrets(value: unknown, privateField = false) {
   }
 }
 
-async function setOptions(options: { providers: Record<string, JsonObject>; global?: JsonObject; templates?: JsonObject }) {
+async function setOptions(options: { providers: Record<string, JsonObject>; defaultTemplate?: JsonObject; telegramAccounts?: JsonObject; templates?: JsonObject }) {
   rememberSecrets(options);
   const token = await pageToken();
   const current = await configRequest("get", token, {});
   const saved = await configRequest("set", token, { options, revision: current.revision });
-  assert.deepEqual(saved.options, JSON.parse(JSON.stringify(options)), "private configuration retains its original layers");
+  assert.deepEqual(saved.options, JSON.parse(JSON.stringify({ version: 1, ...options })), "private configuration retains its original layers");
   assert.notEqual(saved.revision, current.revision);
   await command(["plugin", "options", pluginDir, JSON.stringify({ pagePort })]);
   await command(["plugin", "off", pluginDir]);
@@ -865,12 +865,12 @@ async function testLifecycle() {
 
   for (let reload = 0; reload < 2; reload++) {
     managed = await reloadLifecycle(managed);
-    assert.deepEqual((await configRequest("get", await pageToken(), {})).options, { providers }, "consecutive reloads preserve private providers");
+    assert.deepEqual((await configRequest("get", await pageToken(), {})).options, { version: 1, providers }, "consecutive reloads preserve private providers");
   }
   console.log("PASS: two consecutive real host reloads adopt the same managed service and retain both providers.");
 
   managed = await pageRestartManaged(managed);
-  assert.deepEqual((await configRequest("get", await pageToken(), {})).options, { providers }, "page restart preserves private providers");
+  assert.deepEqual((await configRequest("get", await pageToken(), {})).options, { version: 1, providers }, "page restart preserves private providers");
   console.log("PASS: page restart respawns the managed service, rotates tokens and host auto-reconnect keeps inference working.");
 
   await command(["plugin", "off", pluginDir]);
@@ -884,7 +884,7 @@ async function testLifecycle() {
   const reenabled = await lifecycleSnapshot();
   assert.notEqual(reenabled.token, managed.token);
   assert.notEqual(reenabled.registrationRevision, managed.registrationRevision);
-  assert.deepEqual((await configRequest("get", await pageToken(), {})).options, { providers });
+  assert.deepEqual((await configRequest("get", await pageToken(), {})).options, { version: 1, providers });
   console.log("PASS: plugin on starts a fresh managed service and restores saved-provider inference.");
   await stopGateway();
   await waitServiceGone();
@@ -909,7 +909,7 @@ async function request(path: string, body: JsonObject | FormData, headers: Recor
 }
 
 async function configure(overrides: SessionOptions = {}) {
-  await setOptions({ global: { balance: false }, providers: { session: {
+  await setOptions({ defaultTemplate: { balance: false }, providers: { session: {
     key: "local-session-key", baseURL: `${upstreamURL}/v1`, models: ["test"], stateDir: join(sandbox, "session-state"), http1Only: true,
     maxMessages: 4, enablePack: true, headers: { "session-id": "codex-integration-client", "thread-id": "codex-integration-client" }, ...overrides,
   }, ...(overrides.summary?.provider === "summary-helper" ? { "summary-helper": {
@@ -1122,7 +1122,7 @@ async function testSessions() {
 }
 
 async function testMultiProvider() {
-  const multi = { global: { balance: false }, providers: {
+  const multi = { defaultTemplate: { balance: false }, providers: {
     compact_a: { name: "配置供应商 A", baseURL: `${upstreamURL}/v1`, key: "configured-key-a", models: ["test"], maxMessages: 6, enablePack: true, enableAlphaSearch: true, compactionNotice: true, diagnostics: true },
     compact_b: { name: "配置供应商 B", baseURL: `${upstreamURL}/v1`, apiKey: "configured-key-b", enablePack: false },
     chat_upstream: { protocol: "chat", baseURL: `${upstreamURL}/v1`, key: "configured-chat-key", models: ["chat-test"], maxMessages: 6, enablePack: false, compactionNotice: true },
@@ -1313,7 +1313,7 @@ async function testCheckins() {
       checkin: { type: "code", source: 'throw new Error("checkin-private-key private-checkin-body");' } },
     checkin_off: { ...shared, key: "checkin-off-key", checkin: false },
   } satisfies Record<string, ProviderConfig>;
-  await setOptions({ global: { telegramAccounts }, providers });
+  await setOptions({ telegramAccounts, providers });
   assert.equal(checkinRequests.length + presetRequests.length + omniaiRequests.length, 0, "registration must not execute checkin code or presets");
   await startGateway();
   const pageToken = await checkTelegramPage(binding);
@@ -1383,7 +1383,7 @@ async function testScheduledCheckins(): Promise<void> {
       const response = await ctx.fetch("/checkin", { method: "POST", headers: ctx.headers });
       return { outcome: response.ok ? "claimed" : "failed" };
     ` } };
-  await setOptions({ global, providers: {
+  await setOptions({ defaultTemplate: global, providers: {
     scheduled_auto: { key: { key: "scheduled-auto-key", cred: "auto-panel" } },
     scheduled_pool: { key: { id: "pool", keys: ["scheduled-pool-key", "unused-pool-member"], cred: "pool-panel" } },
     scheduled_blank: { key: { key: "scheduled-blank-key", cred: " " } },
@@ -1700,12 +1700,12 @@ try {
   await waitService();
   const fresh: PluginListing = JSON.parse(await command(["plugin", "list", "--json"]));
   assert.deepEqual(fresh.loaded.find((p) => p.spec === pluginDir)!.provides ?? [], []);
-  assert.deepEqual((await configRequest("get", await pageToken(), {})).options, { providers: {} });
+  assert.deepEqual((await configRequest("get", await pageToken(), {})).options, { version: 1, providers: {} });
   console.log("PASS: isolated bootstrap starts an explicit independent service before any plugin-host CLI load.");
   if (lifecycleOnly) {
     await testLifecycle();
   } else if (browserOnly) {
-    await setOptions({ global: { baseURL: `${upstreamURL}/v1`, balance: false, http1Only: true, models: { test: {} },
+    await setOptions({ defaultTemplate: { baseURL: `${upstreamURL}/v1`, balance: false, http1Only: true, models: { test: {} },
       checkinCron: "0 0 31 2 *", checkin: { type: "code", source: 'return { outcome: "claimed", credit: 2.5, streak: 3, until: "2099-01-01", message: "Browser checkin complete" };' } },
       providers: { browser_qa: { name: "Browser QA", key: [
         { id: "account", name: "QA account", key: "browser-account-key", cred: "browser-account-cred" },

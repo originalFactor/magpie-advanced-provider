@@ -57,7 +57,7 @@ class TelegramRowController {
   constructor(index: number) { this.index = index; }
 
   get params() {
-    const registry = isObj(state.options.global?.telegramAccounts) ? state.options.global!.telegramAccounts as PageObject : undefined;
+    const registry = isObj(state.options.telegramAccounts) ? state.options.telegramAccounts as PageObject : undefined;
     if (!registry) return undefined;
     return { id: (registry.accounts as string[])[this.index], apiId: registry.apiId, apiHash: registry.apiHash };
   }
@@ -191,14 +191,14 @@ export default defineComponent({
   setup() {
     const tick = ref(0);
     const armedKey = ref<string | null>(null);
-    const registry = () => (isObj(state.options.global) && isObj(state.options.global.telegramAccounts) ? state.options.global.telegramAccounts as PageObject : undefined);
+    const registry = () => (isObj(state.options.telegramAccounts) ? state.options.telegramAccounts as PageObject : undefined);
     const invalid = () => {
       const r = registry();
       return r !== undefined && (!isObj(r) || Object.keys(r).some((key) => !["apiId", "apiHash", "accounts"].includes(key))
         || (r.apiId !== undefined && typeof r.apiId !== "number") || typeof r.apiHash !== "string"
         || !Array.isArray(r.accounts) || !r.accounts.length || !r.accounts.every((id) => typeof id === "string"));
     };
-    const set = (path: string[], value: unknown) => { const layer = state.options.global ??= {}; L.setPath(layer, path, value); };
+    const set = (path: string[], value: unknown) => { L.setPath(state.options, path, value); };
 
     function controller(index: number): TelegramRowController {
       let c = controllers.get(index);
@@ -215,7 +215,7 @@ export default defineComponent({
       for (const c of controllers.values()) c.update(reason);
     }
     function unavailable(): string {
-      return dirtyNow() || !chrome.revision || state.errors.some((error) => error.scope === "global" && error.field === "telegramAccounts")
+      return dirtyNow() || !chrome.revision || state.errors.some((error) => error.scope === "telegram" && error.field === "telegramAccounts")
         ? "请先保存配置" : token() ? "" : reopenPage;
     }
 
@@ -308,7 +308,7 @@ export default defineComponent({
         : api;
       return h("div", null,
         h(PageHead, { title: "Telegram 账号", intro: "供支持 Telegram 的预设和自定义签到使用的个人账号。所有账号共用一套应用凭据，登录会话只保存在服务本机。" }),
-        h("details", { class: "card collapsible", open: cardOpen("global", "应用配置", invalid()), onToggle: (e: Event) => setCardOpen("global", "应用配置", (e.target as HTMLDetailsElement).open) },
+        h("details", { class: "card collapsible", open: cardOpen("telegram", "应用配置", invalid()), onToggle: (e: Event) => setCardOpen("telegram", "应用配置", (e.target as HTMLDetailsElement).open) },
           h("summary", {},
             h("span", { class: "section-chevron", "aria-hidden": "true" }, h(Icon, { name: "chevron-right", size: 15 })),
             h("div", { class: "card-title-block" },

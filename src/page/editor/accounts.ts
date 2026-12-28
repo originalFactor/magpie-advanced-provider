@@ -283,7 +283,7 @@ export const KeyConfigField = defineComponent({
       const poolOnly = preset?.credential.scope === "account";
       const spec = credSpec(checkin, preset);
       const custom = customOrLegacy(checkin);
-      const registry = state.options.global?.telegramAccounts;
+      const registry = state.options.telegramAccounts;
       const memberSpec = custom ? { ...spec, hint: "池成员的 cred 单独保留，自定义签到使用池外层的 cred。" } : spec;
       const telegramIds = (custom || preset?.telegram) && registry && !globalThis.AutocompactTelegramConfig.problem(registry)
         ? (registry as { accounts: string[] }).accounts : undefined;

@@ -14,10 +14,9 @@ import { NativeSelect } from "./components/ui/native-select.ts";
 const L = globalThis.AutocompactLogic;
 
 function takeoverObject(create = false): PageObject | undefined {
-  if (!create) return isObj(state.options.global) && isObj(state.options.global.takeoverRouting) ? state.options.global.takeoverRouting : undefined;
-  state.options.global ??= {};
-  if (!isObj(state.options.global.takeoverRouting)) state.options.global.takeoverRouting = {};
-  return state.options.global.takeoverRouting;
+  if (!create) return isObj(state.options.takeoverRouting) ? state.options.takeoverRouting : undefined;
+  if (!isObj(state.options.takeoverRouting)) state.options.takeoverRouting = {};
+  return state.options.takeoverRouting;
 }
 
 function sectionHead(title: string, desc: string): VNode[] {
@@ -234,7 +233,7 @@ export default defineComponent({
 
       return h("div", null,
         h(PageHead, { title: "路由管理", intro: "接管路由从所有启用的供应商推导公开模型，支持按优先级调度或按模型 ID 指定供应商。" }),
-        h("details", { class: "card collapsible", open: cardOpen("global", "接管路由"), onToggle: (e: Event) => setCardOpen("global", "接管路由", (e.target as HTMLDetailsElement).open) },
+        h("details", { class: "card collapsible", open: cardOpen("routes", "接管路由"), onToggle: (e: Event) => setCardOpen("routes", "接管路由", (e.target as HTMLDetailsElement).open) },
           h("summary", {}, ...sectionHead("接管路由", "开启后只向 Magpie 注册固定 ID 为 advanced-provider 的一个供应商。")),
           h("div", { class: "card-body" }, h("div", { class: "grid" }, FieldFrame({
             label: "启用接管路由", hint: "关闭后恢复每个供应商独立注册。开启后会话优先固定到具体 key，失败时回退并在成功后改绑。",
@@ -250,13 +249,13 @@ export default defineComponent({
               refreshMain();
             } }, h("option", { value: "true" }, "开启"), h("option", { value: "false" }, "关闭")),
           ])))),
-        takeover.perProvider === true ? null : h("details", { class: "card collapsible", open: cardOpen("global", "路由优先级"), onToggle: (e: Event) => setCardOpen("global", "路由优先级", (e.target as HTMLDetailsElement).open) },
-          h("summary", {}, ...sectionHead("路由优先级", "拖动或使用按钮调整启用供应商的优先级。模型由多个供应商提供时按此顺序尝试；会话已绑定的 key 优先于这里的新顺序。调整只写 global.takeoverRouting.order，保存后生效。")),
+        takeover.perProvider === true ? null : h("details", { class: "card collapsible", open: cardOpen("routes", "路由优先级"), onToggle: (e: Event) => setCardOpen("routes", "路由优先级", (e.target as HTMLDetailsElement).open) },
+          h("summary", {}, ...sectionHead("路由优先级", "拖动或使用按钮调整启用供应商的优先级。模型由多个供应商提供时按此顺序尝试；会话已绑定的 key 优先于这里的新顺序。调整只写 takeoverRouting.order，保存后生效。")),
           h("div", { class: "card-body" },
             h("p", { class: "hint", role: "status", "aria-live": "polite" }, announcement.value),
             rows.length ? h("div", { class: "stack route-list" }, rows) : h("p", { class: "hint" }, "暂无启用的供应商。"),
             disabledIds.length ? h("p", { class: "hint" }, `已禁用并跳过：${disabledIds.join("、")}`) : null)),
-        h("details", { class: "card collapsible", open: cardOpen("global", "对外声明"), onToggle: (e: Event) => setCardOpen("global", "对外声明", (e.target as HTMLDetailsElement).open) },
+        h("details", { class: "card collapsible", open: cardOpen("routes", "对外声明"), onToggle: (e: Event) => setCardOpen("routes", "对外声明", (e.target as HTMLDetailsElement).open) },
           h("summary", {}, ...sectionHead("对外声明", "按完整公开模型 ID 覆盖向 Magpie 声明的元数据。留空或选择“推导”使用首个候选上游的声明。没有候选上游的覆盖会保留但暂不生效。")),
           h("div", { class: "card-body" },
             h("div", { class: "grid" }, FieldFrame({ label: "公开供应商名称" }, [

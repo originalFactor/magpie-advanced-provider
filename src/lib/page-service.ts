@@ -12,7 +12,7 @@ import { presets } from "./checkin/registry.ts";
 import { ConfigurationError, createServiceState, type ServiceState } from "./service-config.ts";
 import { handleServiceRequest, handleServiceWebSocket } from "./service-api.ts";
 import { acceptKey, createFrameDecoder, encodeFrame, pongFrame } from "./websocket-frames.ts";
-import { pageAssets as assets } from "./service-contract.ts";
+import { pageAssets as assets, serviceLockKey } from "./service-contract.ts";
 import { classicScript, editorScript, type ClassicPageScript } from "./page-build.ts";
 import { ensurePrivateDirectory } from "./private-files.ts";
 import { PrivateWriteError, SessionLocks, writePrivateFile } from "./session-store.ts";
@@ -472,7 +472,7 @@ export async function startService(directory: string, port: number, managed = fa
   const { promise: held, resolve: release } = Promise.withResolvers<void>();
   const acquired = Promise.withResolvers<Omit<StartedService, "closed">>();
   const lockTimeout = AbortSignal.timeout(1000);
-  const lockTask = locks.run("provider-service", lockTimeout, async () => {
+  const lockTask = locks.run(serviceLockKey, lockTimeout, async () => {
     const logins = new TelegramLogins();
     const state = await createServiceState(directory, logins);
     const serviceToken = randomBytes(32).toString("base64url");

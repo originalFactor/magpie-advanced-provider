@@ -65,6 +65,7 @@ export async function pageSourceHash(): Promise<string> {
     hash.update(`classic/${name}\0${await readFile(new URL(`${name}.ts`, sourceRoot), "utf8")}\0`);
   }
   hash.update(await readFile(new URL("./compaction-prompts.ts", import.meta.url)));
+  hash.update(await readFile(new URL("./config-migration.ts", import.meta.url)));
   return hash.digest("hex");
 }
 

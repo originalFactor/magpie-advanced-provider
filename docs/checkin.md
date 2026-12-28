@@ -104,10 +104,11 @@ flowchart LR
 
 ## Telegram 账号
 
-Keyruo、iOSAI 和自定义签到可使用个人 Telegram 账号。所有账号共用一套应用凭据，不支持机器人登录。仅配置在 `global`：
+Keyruo、iOSAI 和自定义签到可使用个人 Telegram 账号。所有账号共用一套应用凭据，不支持机器人登录。在配置顶层设置 `telegramAccounts`：
 
 ```json
 {
+  "version": 1,
   "telegramAccounts": {
     "apiId": 12345,
     "apiHash": "0123456789abcdef0123456789abcdef",

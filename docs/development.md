@@ -45,7 +45,9 @@ npm pack
 - 业务配置：`$XDG_CONFIG_HOME/advanced-provider/options.json`，未设置时为 `~/.config/advanced-provider/options.json`。
 - 连接信息：`service.json`，含端口与私有令牌，关闭服务时清理。
 - 会话状态：`~/.local/state/magpie-autocompact/<供应商 ID>`，可用 `XDG_STATE_HOME` 或 `stateDir` 指定。
-- 合并顺序：默认值 < `global` < 模板 < provider。对象字段递归合并，数组和其他值整项替换。
+- 顶层 `version` 记录配置迁移版本。启动时服务持有目录锁，按 `src/lib/config-migration.ts` 将无版本或版本 0 的配置迁移至版本 1，校验后原子替换 `options.json`。版本过高、字段冲突或校验失败时停止启动并保留原文件。服务停止时可在项目目录运行 `pnpm run migrate:config` 单独执行同一迁移。
+- 旧 `global.telegramAccounts` 和 `global.takeoverRouting` 移至顶层，其余字段移至 `defaultTemplate`。默认模板固定在“模板”页首位，命名模板的名称、引用和显示顺序独立管理。
+- 合并顺序：内置默认值 < `defaultTemplate` < 依次引用的 `templates` < 供应商自身配置。对象字段递归合并，数组和其他值整项替换。
 - Pi 模型目录默认缓存 24 小时，可用 `catalogCacheHours` 调整，范围 `0`–`8760`。
 
 **页面是可信管理入口，无独立登录密码。** 能打开页面或 Magpie Web 代理页面的用户可读取密钥、配置签到代码。请限制宿主与代理页面的访问权限。
@@ -111,7 +113,7 @@ npm run service -- --stop           # 停止当前用户服务
 | `rejectUnauthorized` | HTTPS 证书校验，默认 `true` |
 | `timeoutMs` | 请求级静默超时，默认 `120000` 毫秒；`0` 关闭 |
 | `retry` | 上游瞬时失败重试 |
-| `headers` | 固定上游请求头；全局 < 模板 < 供应商按名称覆盖 |
+| `headers` | 固定上游请求头；默认模板 < 引用模板 < 供应商按名称覆盖 |
 | `diagnostics` | 默认关闭；输出请求结构与耗时，不记录正文或凭据 |
 
 - 在「搜索与传输」中开启「将用户图片转为工具结果」后，插件在发送推理请求前为用户消息中的每张图片生成一对 `view_image` 调用和结果。调用参数 `path` 取自宿主的 `<image path="…">` 标记，缺省时用 `image-1`、`image-2` 等编号。结果直接使用请求中的图片数据。接管路由按最终选中的供应商配置和协议转换。
@@ -121,9 +123,9 @@ npm run service -- --stop           # 停止当前用户服务
   - 重试与回退：在任何响应事件之前到达的 `error` 事件按其 `status`（缺省时按 `error.code`/`type`）映射为 HTTP 状态，与 HTTP 错误一样参与 `retry` 的原地重试和 key 池切换；握手失败（超时 30 秒、非 101、代理或 TLS 错误）时同一次尝试改走 HTTP，并记录 `WEBSOCKET_UNAVAILABLE` 失败，该连接组随后 60 秒内直接走 HTTP。复用的连接在首个事件前断开时自动换新连接重发一次。
   - 握手遵循 `rejectUnauthorized`，并像 HTTP 请求一样读取 `HTTPS_PROXY`/`HTTP_PROXY`/`NO_PROXY`（仅支持 HTTP CONNECT 代理）。`stream: false` 请求读到终止事件后返回其中的 response JSON。
   - 宿主侧下游 WebSocket 经 `auth.loader.webSocket` 暴露，服务端在 `/internal/providers/<id>/accounts/<keyId>/v1/responses` 接受升级。
-- 模型列表和推理请求始终跳过 wafer-ts。余额查询默认关闭 wafer-ts，可在全局、模板或供应商中设置 `balanceUseWafer: true` 开启。开启后的余额查询和默认的签到请求通过 `wafer-ts` 的 `withWaf` 自动处理 ACW、阿里云 WAF、Baxia 与 Cloudflare 挑战。阿里云 WAF 验证码由纯 JavaScript 求解器在本地 `happy-dom` 仿真环境中处理，无需浏览器；完成后缓存同源 WAF Cookie 并重放原请求。求解请求使用内置的 Windows 桌面 Chrome UA 随机列表，读取服务启动环境中的 `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`，并按 `NO_PROXY` 跳过直连地址。Cloudflare 求解需要可选依赖 `patchright` 与 Chromium。
+- 模型列表和推理请求始终跳过 wafer-ts。余额查询默认关闭 wafer-ts，可在默认模板、引用模板或供应商中设置 `balanceUseWafer: true` 开启。开启后的余额查询和默认的签到请求通过 `wafer-ts` 的 `withWaf` 自动处理 ACW、阿里云 WAF、Baxia 与 Cloudflare 挑战。阿里云 WAF 验证码由纯 JavaScript 求解器在本地 `happy-dom` 仿真环境中处理，无需浏览器；完成后缓存同源 WAF Cookie 并重放原请求。求解请求使用内置的 Windows 桌面 Chrome UA 随机列表，读取服务启动环境中的 `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`，并按 `NO_PROXY` 跳过直连地址。Cloudflare 求解需要可选依赖 `patchright` 与 Chromium。
 - `retry` 字段：`maxRetries`、`pool.sameKeyRetries`、`pool.switchKeyRetries`、`initialDelayMs`（默认 `500`）、`maxDelayMs`（默认 `30000`）。
-- 直接请求按全局、模板声明顺序和供应商逐层应用 `headers`，同名请求头忽略大小写，后者覆盖前者。经过 wafer-ts 时忽略固定请求头和 `checkin.headers`，保留协议要求的请求头、认证、会话 Cookie 和脚本或预设显式传入的请求头。
+- 直接请求按默认模板、引用模板声明顺序和供应商逐层应用 `headers`，同名请求头忽略大小写，后者覆盖前者。经过 wafer-ts 时忽略固定请求头和 `checkin.headers`，保留协议要求的请求头、认证、会话 Cookie 和脚本或预设显式传入的请求头。
 
 ## 余额查询
 
@@ -151,7 +153,7 @@ npm run service -- --stop           # 停止当前用户服务
 - 地址与密钥须属于可互换的同一服务；网络断开或 5xx 可能已在上游执行，注意重复执行与计费风险。
 - fallback 顺序只保存在内存中，重载后按配置顺序重新开始。
 
-`retry` 默认关闭，可继承自 `global` 或模板：
+`retry` 默认关闭，可继承自默认模板或引用模板：
 
 ```jsonc
 "retry": {
@@ -194,10 +196,11 @@ npm run service -- --stop           # 停止当前用户服务
 
 ## 接管路由
 
-`global.takeoverRouting.enabled` 为 `true` 时，只向 Magpie 注册固定 ID 为 `advanced-provider` 的一个供应商和一个合成账号。配置只允许位于 `global`，不会被模板或供应商继承；关闭后恢复每个供应商独立注册。`providers` 中不能使用 `advanced-provider` 作为 ID。
+`takeoverRouting.enabled` 为 `true` 时，只向 Magpie 注册固定 ID 为 `advanced-provider` 的一个供应商和一个合成账号。接管路由配置位于顶层；关闭后恢复每个供应商独立注册。`providers` 中不能使用 `advanced-provider` 作为 ID。
 
 ```jsonc
-"global": {
+{
+  "version": 1,
   "takeoverRouting": {
     "enabled": true,
     "perProvider": false,

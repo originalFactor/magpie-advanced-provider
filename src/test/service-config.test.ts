@@ -7,7 +7,7 @@ import { createServiceState, readOptions } from "../lib/service-config.ts";
 import { exportProviderOptions } from "../lib/config-export.ts";
 import { configurations, type ProviderOptions } from "../lib/provider-runtime.ts";
 import { providerBaseURLs, providerStateDir } from "../lib/provider-config.ts";
-import { SessionStore, hash } from "../lib/session-store.ts";
+import { SessionStore, hash, writePrivateFile } from "../lib/session-store.ts";
 import { TelegramLogins } from "../lib/telegram/login.ts";
 
 const registry = { apiId: 1, apiHash: "a".repeat(32), accounts: ["one"] };
@@ -22,6 +22,49 @@ async function saveRotation(options: ProviderOptions, providerId: string, creden
   await store.put(namespace, "panel-auth", id, { accessToken: "private-access", refreshToken });
 }
 
+test("启动迁移旧配置，保留模板引用和服务设置，重启时跳过当前版本", async t => {
+  const parent = await mkdtemp(join(tmpdir(), "config-migration-"));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  const directory = join(parent, "private");
+  await readOptions(directory);
+  const path = join(directory, "options.json");
+  const takeoverRouting = { enabled: false, order: ["main"] };
+  const defaults = { maxMessages: 80, headers: { "x-default": "shared" } };
+  const layers = {
+    templates: { defaultTemplate: { maxMessages: 50 } },
+    providers: { main: { enabled: false, templates: ["defaultTemplate"] }, other: { enabled: false } },
+    pageEntryOrder: { providers: ["other", "main"] },
+  };
+  await writePrivateFile(path, JSON.stringify({ global: { ...defaults, telegramAccounts: registry, takeoverRouting }, ...layers }));
+  const state = await createServiceState(directory, new TelegramLogins());
+  const expected = { version: 1, telegramAccounts: registry, takeoverRouting, defaultTemplate: defaults, ...layers };
+  try {
+    assert.deepEqual(state.current.options, expected);
+    assert.deepEqual(JSON.parse(await readFile(path, "utf8")), expected);
+    assert.deepEqual(configurations(state.current.options).map(c => c.maxMessages), [50, 80]);
+    await assert.rejects(state.save({ version: 2 }, state.current.revision), /校验失败/);
+  } finally { await state.close(); }
+  const compact = JSON.stringify(expected);
+  await writePrivateFile(path, compact);
+  assert.deepEqual(await readOptions(directory), expected);
+  assert.equal(await readFile(path, "utf8"), compact);
+});
+
+test("迁移拒绝未知版本、字段冲突和无效配置，保留原文件", async t => {
+  const parent = await mkdtemp(join(tmpdir(), "config-invalid-"));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  const directory = join(parent, "private");
+  await readOptions(directory);
+  const path = join(directory, "options.json");
+  for (const value of [{ version: 2 }, { version: "1" }, { version: null }, { version: 1, global: {} },
+    { global: { maxMessages: 10 }, defaultTemplate: {} }, { global: { checkinCron: "invalid" } }]) {
+    const raw = JSON.stringify(value);
+    await writePrivateFile(path, raw);
+    await assert.rejects(readOptions(directory));
+    assert.equal(await readFile(path, "utf8"), raw);
+  }
+});
+
 test("private state saves layered JSON, detects conflicts and reloads without pagePort", async t => {
   const parent = await mkdtemp(join(tmpdir(), "service-config-"));
   const directory = join(parent, "private");
@@ -32,27 +75,27 @@ test("private state saves layered JSON, detects conflicts and reloads without pa
   logins.configure = value => { configured = value; configure(value); };
   const state = await createServiceState(directory, logins);
   const original = state.current.revision;
-  const empty: ProviderOptions = { providers: {} };
+  const empty: ProviderOptions = { version: 1, providers: {} };
   assert.deepEqual(state.current.options, empty);
   const input = { pagePort: 37462, global: { telegramAccounts: registry }, providers: {} };
   const results = await Promise.allSettled([state.save(input, original), state.save({}, original)]);
   assert.equal(results[0].status, "fulfilled");
   assert.equal(results[1].status, "rejected");
   assert.notEqual(state.current.revision, original);
-  assert.deepEqual(JSON.parse(await readFile(join(directory, "options.json"), "utf8")), { global: { telegramAccounts: registry }, providers: {} });
+  assert.deepEqual(JSON.parse(await readFile(join(directory, "options.json"), "utf8")), { version: 1, telegramAccounts: registry, providers: {} });
   assert.deepEqual(await readOptions(directory), state.current.options);
   const revision = state.current.revision, runtime = state.current.runtime;
   await assert.rejects(state.save({ providers: { broken: {} } }, revision), /校验失败/);
   await assert.rejects(state.save({ providers: { broken: { key: "fake", baseURL: "https://example.test/v1", models: ["m"], summary: { provider: "missing" } } } }, revision), /校验失败/);
   assert.equal(state.current.revision, revision);
   assert.equal(state.current.runtime, runtime);
-  assert.deepEqual(state.current.options.global?.telegramAccounts, registry);
+  assert.deepEqual(state.current.options.telegramAccounts, registry);
   assert.deepEqual(configured, registry);
   const next = await state.save({ providers: {} }, revision);
   assert.notEqual(next.revision, revision);
   await state.close();
   const restart = await createServiceState(directory, new TelegramLogins());
-  assert.deepEqual(restart.current.options, { providers: {} });
+  assert.deepEqual(restart.current.options, empty);
   assert.notEqual(restart.current.revision, next.revision);
   await restart.close();
 });
@@ -110,7 +153,7 @@ test("runtime saves preserve registration identity while ordered public registra
   assert.equal(saved.registrationChanged, false);
   assert.equal(state.current.registrationRevision, registration);
   assert.equal(Object.hasOwn(saved, "registrationShape"), false);
-  assert.equal(Object.hasOwn(saved.options.global!, "advancedAutoCheckin"), false);
+  assert.equal(Object.hasOwn(saved.options.defaultTemplate!, "advancedAutoCheckin"), false);
   assert.equal(Object.hasOwn(saved.options.templates!.old, "advancedAutoCheckin"), false);
   assert.equal(Object.hasOwn(saved.options.providers!.a, "advancedAutoCheckin"), false);
   assert.equal(options.global!.advancedAutoCheckin, "legacy", "import does not mutate caller");

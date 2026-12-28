@@ -6,39 +6,41 @@
 {
   // 独立服务仅监听 127.0.0.1，默认 37461；pagePort 只写在 Magpie 插件 options 中。
   // 使用整数型 ID 或模板名时，配置页按需生成 pageEntryOrder，记录 providers 或 templates 的显示顺序。
-  // 可选：所有供应商共用的设置。单个供应商中的同名选项优先于此处；未设置时使用插件默认值。
-  // 适合放置压缩策略、超时、诊断等通用选项；不要在此配置 baseURL、key/apiKey、models 或 name。
-  "global": {
-    // 仅限全局：个人账号共用来自 my.telegram.org 的应用凭据。账号 ID 不是手机号，API Hash 会写入配置。
-    // "telegramAccounts": { "apiId": 12345, "apiHash": "0123456789abcdef0123456789abcdef", "accounts": ["personal", "work"] },
-    // 保存后，在侧栏 Telegram Accounts 页面点击扫码登录，用 Telegram → 设置 → 设备 → 连接桌面设备扫码。
-    // 明文 HTTP 会暴露配置、二维码和两步验证密码；仅在可信网络使用，建议 HTTPS。不要把会话或密码写进配置。
-    // 会话明文保存在宿主 $XDG_STATE_HOME/magpie-autocompact/_telegram/（默认 ~/.local/state 下），迁移后重新扫码。
-    // 删除或改名前可先清除本机登录；撤销授权请到 Telegram 设备管理。改名后更新 Keyruo 或 iOSAI 的 telegramAccount 或自定义签到的 cred。
+  // 配置迁移版本。服务启动时自动迁移无版本的旧配置。
+  "version": 1,
+  // 仅限顶层：个人账号共用来自 my.telegram.org 的应用凭据。账号 ID 不是手机号，API Hash 会写入配置。
+  // "telegramAccounts": { "apiId": 12345, "apiHash": "0123456789abcdef0123456789abcdef", "accounts": ["personal", "work"] },
+  // 保存后，在侧栏 Telegram Accounts 页面点击扫码登录，用 Telegram → 设置 → 设备 → 连接桌面设备扫码。
+  // 明文 HTTP 会暴露配置、二维码和两步验证密码；仅在可信网络使用，建议 HTTPS。不要把会话或密码写进配置。
+  // 会话明文保存在宿主 $XDG_STATE_HOME/magpie-autocompact/_telegram/（默认 ~/.local/state 下），迁移后重新扫码。
+  // 删除或改名前可先清除本机登录；撤销授权请到 Telegram 设备管理。改名后更新 Keyruo 或 iOSAI 的 telegramAccount 或自定义签到的 cred。
+
+  // 可选：接管路由，只向 Magpie 注册固定 ID 为 advanced-provider 的一个供应商。
+  // 默认合并同名模型。perProvider 开启后公开 responses-main/coder 等完整 ID，metadata 也按完整 ID 匹配。
+  // 分供应商模式保留并忽略 order，只在指定供应商内尝试账号和 key。
+  // order 是启用供应商的偏好顺序；未列出或未知的条目忽略，其余按 providers 定义顺序追加。
+  // metadata 按公开模型别名覆盖向 Magpie 声明的字段；未覆盖字段取优先级最高的候选声明。
+  // 同一别名的不同供应商可以协议和实际模型 ID 不同，服务会转换协议并替换 model。
+  // 转换仅支持消息推理与函数工具；原生压缩/搜索/生图接口或无法无损表示的字段会跳过该候选或明确报错。
+  // 会话优先绑定到上次成功的具体 key（即使后续调整顺序），失败时尝试其他候选并在成功后改绑。
+  // 切换候选可能重复执行上游请求；任一候选返回 2xx 或打开流后不会切换。
+  // "takeoverRouting": {
+  //   "enabled": true,
+  //   "perProvider": false,
+  //   "provider": { "name": "高级供应商" },
+  //   "order": ["responses-main"],
+  //   "metadata": {
+  //     "coder": { "protocol": "responses", "name": "统一编程模型", "tool_call": true }
+  //   }
+  // },
+
+  // 模板页首项为默认模板，所有供应商固定继承，随后按顺序应用引用模板和供应商自身配置。
+  "defaultTemplate": {
     // "maxMessages": 80,
     // "compactionTargetRatio": 0.5,
     // "timeoutMs": 120000,
     // "catalogCacheHours": 24, // Pi catalog 缓存时长，默认 24 小时；0 表示每次请求时刷新
     // "enablePack": true,
-
-    // 可选：接管路由，只向 Magpie 注册固定 ID 为 advanced-provider 的一个供应商。
-    // 默认合并同名模型。perProvider 开启后公开 responses-main/coder 等完整 ID，metadata 也按完整 ID 匹配。
-    // 分供应商模式保留并忽略 order，只在指定供应商内尝试账号和 key。
-    // order 是启用供应商的偏好顺序；未列出或未知的条目忽略，其余按 providers 定义顺序追加。
-    // metadata 按公开模型别名覆盖向 Magpie 声明的字段；未覆盖字段取优先级最高的候选声明。
-    // 同一别名的不同供应商可以协议和实际模型 ID 不同，服务会转换协议并替换 model。
-    // 转换仅支持消息推理与函数工具；原生压缩/搜索/生图接口或无法无损表示的字段会跳过该候选或明确报错。
-    // 会话优先绑定到上次成功的具体 key（即使后续调整顺序），失败时尝试其他候选并在成功后改绑。
-    // 切换候选可能重复执行上游请求；任一候选返回 2xx 或打开流后不会切换。
-    // "takeoverRouting": {
-    //   "enabled": true,
-    //   "perProvider": false,
-    //   "provider": { "name": "高级供应商" },
-    //   "order": ["responses-main"],
-    //   "metadata": {
-    //     "coder": { "protocol": "responses", "name": "统一编程模型", "tool_call": true }
-    //   }
-    // }
   },
   // 可选：按用途复用配置片段。provider.templates 中从左到右依次覆盖；provider 自身配置优先级最高。
   "templates": {
@@ -73,7 +75,7 @@
       //   "balance_key": "{\"key\":\"replace-with-system-token\",\"user_id\":12345}" },
       // JSON 内 user_id 可省略；填写时为正安全整数或数字字符串。NewAPI / AnyRouter 不回退模型 key。
       // 池级 balance_key 优先于池内绑定；留空或省略时逐 key 使用池内绑定的 balance_key 或 API key。
-      // 供应商、全局和模板不配置独立 balance_key；多个余额令牌分别绑定对应账号或池内密钥。
+      // 供应商、默认模板和引用模板不配置独立 balance_key；多个余额令牌分别绑定对应账号或池内密钥。
       // 启用签到时用对象绑定凭据，例如 { "id": "primary", "key": "replace-with-key", "cred": "replace-with-web-token-or-cookie" }。
       // 自定义签到把单账号或池外层 cred 去首尾空白后精确匹配全局账号 ID；不使用池内 cred，不默认选择账号。
       // "key": { "key": "example-key", "cred": "personal" },
@@ -186,7 +188,7 @@
       "enableWebSocket": false,
 
       // Magpie 原生余额获取方式："openai"（默认）/ "sub2api" / "newapi" / "anyrouter" / "none"（不获取，返回空余额窗口）。
-      // 兼容旧布尔配置：true = "openai"，false = "none"；支持全局、模板及供应商覆盖。
+      // 兼容旧布尔配置：true = "openai"，false = "none"；支持默认模板、引用模板及供应商覆盖。
       // OpenAI style：查询 /v1/dashboard/billing/subscription 与 usage，兼容根路径 /dashboard/billing/...。
       // 余额 = hard_limit_usd - total_usage / 100；单位与范围由上游决定。
       // Sub2API style：查询 API 根地址下的 GET usage（通常 /v1/usage），使用 API key Bearer 认证，读取 remaining，不除以 100。

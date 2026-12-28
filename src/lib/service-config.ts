@@ -1,3 +1,4 @@
+import { ConfigMigrationError, configVersion, migrateOptions } from "./config-migration.ts";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -18,15 +19,24 @@ export class ConfigurationError extends Error {
 function importedOptions(value: unknown): ProviderOptions {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new ConfigurationError(422, "配置校验失败，请检查配置");
   const { pagePort: _port, ...input } = value as ProviderOptions;
-  const options = structuredClone(input);
+  const options = structuredClone(migrateOptions(input)) as ProviderOptions;
   const strip = (layer: unknown) => {
     if (layer && typeof layer === "object" && !Array.isArray(layer)) delete (layer as Record<string, unknown>).advancedAutoCheckin;
   };
-  strip(options.global);
+  strip(options.defaultTemplate);
   for (const layers of [options.templates, options.providers]) {
     if (layers && typeof layers === "object" && !Array.isArray(layers)) for (const layer of Object.values(layers)) strip(layer);
   }
   return options;
+}
+
+async function persistOptions(path: string, options: ProviderOptions): Promise<void> {
+  try {
+    await writePrivateFile(path, JSON.stringify(options, null, 2) + "\n");
+  } catch (error) {
+    if (!(error instanceof PrivateWriteError && error.committed)) throw error;
+    console.warn("[advanced-provider] 配置已提交，目录同步失败");
+  }
 }
 
 export async function readOptions(directory: string): Promise<ProviderOptions> {
@@ -34,13 +44,15 @@ export async function readOptions(directory: string): Promise<ProviderOptions> {
   try {
     await ensurePrivateDirectory(directory);
     try { await securePrivateFile(path); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return { providers: {} }; throw error; }
-    const options = importedOptions(JSON.parse(await readFile(path, "utf8")));
+    catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return { version: configVersion, providers: {} }; throw error; }
+    const raw = JSON.parse(await readFile(path, "utf8"));
+    const options = importedOptions(raw);
     // Preparation is side-effect free; callers receive the layered JSON.
     prepareRuntime(options);
+    if (raw.version !== configVersion) await persistOptions(path, options);
     return options;
   } catch (error) {
-    const category = error instanceof SyntaxError ? "JSON 无效" : error instanceof ConfigurationError ? "配置无效"
+    const category = error instanceof ConfigMigrationError ? error.message : error instanceof SyntaxError ? "JSON 无效" : error instanceof ConfigurationError ? "配置无效"
       : ["EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "") ? "权限错误" : "读取或校验失败";
     throw new Error(`${path}：${category}`);
   }
@@ -68,7 +80,7 @@ export async function createServiceState(directory: string, logins: TelegramLogi
   let pending = Promise.resolve();
   let closing = false, activated = false;
   const retired = new Set<Promise<void>>();
-  logins.configure(options.global?.telegramAccounts);
+  logins.configure(options.telegramAccounts);
   return {
     get current() { return current; },
     async exportOptions() {
@@ -85,18 +97,15 @@ export async function createServiceState(directory: string, logins: TelegramLogi
         try { options = importedOptions(input); runtime = makeRuntime(options); }
         catch { throw new ConfigurationError(422, "配置校验失败，请检查配置"); }
         try {
-          await writePrivateFile(join(directory, "options.json"), JSON.stringify(options, null, 2) + "\n");
-        } catch (error) {
-          if (!(error instanceof PrivateWriteError && error.committed)) {
-            await runtime.retire();
-            throw new ConfigurationError(500, "私有配置保存失败");
-          }
-          console.warn("[advanced-provider] 配置已提交，目录同步失败");
+          await persistOptions(join(directory, "options.json"), options);
+        } catch {
+          await runtime.retire();
+          throw new ConfigurationError(500, "私有配置保存失败");
         }
         const old = current.runtime;
         const registrationChanged = old.registrationShape !== runtime.registrationShape;
         current = { options, revision: randomUUID(), registrationRevision: registrationChanged ? randomUUID() : current.registrationRevision, runtime };
-        logins.configure(options.global?.telegramAccounts);
+        logins.configure(options.telegramAccounts);
         const retiring = old.retire();
         retired.add(retiring);
         retiring.finally(() => retired.delete(retiring)).catch(() => {});

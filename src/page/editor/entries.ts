@@ -16,7 +16,7 @@ export default defineComponent({
   name: "EntryList",
   props: {
     kind: { type: String as PropType<EntryKind>, required: true },
-    selection: Object as PropType<Exclude<FormSelection, { kind: "global" }>>,
+    selection: Object as PropType<FormSelection>,
     saveDisabled: Boolean,
     saveLabel: String,
   },
@@ -102,9 +102,17 @@ export default defineComponent({
       const providers = Object.values(state.options.providers ?? {}) as PageObject[];
       const intro = provider ? `已配置 ${entries.length} / ${L.MAX_PROVIDERS} 个供应商` : "在供应商的基本设置中选择模板，按引用顺序应用。";
       const create = h(Button, { size: "sm", onClick: provider ? addProvider : addTemplate }, h(Icon, { name: "plus" }), "新建" + title);
+      const defaults = { kind: "defaultTemplate" } as const;
+      const errors = navCount(defaults);
+      const fixed = provider ? null : h("div", { class: "entry-item" },
+        h("button", { type: "button", class: "entry-row", "aria-label": "编辑模板 默认模板", onClick: () => select(defaults) },
+          h("span", { class: "entry-name" }, h("strong", {}, "默认模板")),
+          h("span", { class: "entry-detail" }, "所有供应商固定继承"),
+          errors ? h(Badge, { variant: "destructive" }, errors + " 个问题") : null,
+          h(Icon, { name: "chevron-right" })));
       return h("div", null,
         h(PageHead, { title, intro, actions: [layouts, create] }),
-        entries.length ? h("div", { class: cards ? "entry-cards" : "entry-list" }, entries.map((name, index) => {
+        fixed || entries.length ? h("div", { class: cards ? "entry-cards" : "entry-list" }, fixed, ...entries.map((name, index) => {
           const value = bucket[name];
           const cfg = isObj(value) ? value : {};
           const label = provider ? String(cfg.name || name) : name;

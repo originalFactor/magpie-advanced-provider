@@ -115,7 +115,7 @@ Get-Content -Raw -Encoding utf8 examples/options.jsonc |
 | `protocol` | `responses`、`chat` 或 `anthropic` |
 | `baseURL` | API 根地址，可为单个或数组 |
 | `key` | 密钥、多账号或密钥池 |
-| `headers` | 按全局、模板声明顺序、供应商依次覆盖同名请求头，名称忽略大小写。经过 wafer-ts 时忽略此配置 |
+| `headers` | 按默认模板、引用模板声明顺序、供应商依次覆盖同名请求头，名称忽略大小写。经过 wafer-ts 时忽略此配置 |
 | `models` | 模型列表与别名；省略时从上游获取 |
 | `enableImageReadTool` | 将用户粘贴或上传的图片作为 `view_image` 工具结果发送，默认关闭。上游需支持在工具结果中接收图片 |
 | `maxMessages` | 消息数上限，`0` 或省略时关闭 |
@@ -135,13 +135,15 @@ Get-Content -Raw -Encoding utf8 examples/options.jsonc |
 | `checkinCron` | 服务自动签到时间，默认每天 00:05 |
 | `enablePack` | 省略 `compactionMode` 时启用最后的打包阶段，默认 `true` |
 
-`global` 设公共项，`templates` 定义模板，`provider` 按 `templates` 引用。完整选项见[配置示例](examples/options.jsonc)与[开发文档](docs/development.md)。
+“模板”页首项是固定的默认模板（`defaultTemplate`），所有供应商自动继承。随后按 `providers.<id>.templates` 的顺序应用命名模板，最后应用供应商自身配置。
+
+配置文件顶层的 `version` 当前为 `1`。服务启动时将无版本配置视为版本 0，把 `global` 中的 `telegramAccounts` 和 `takeoverRouting` 移到顶层，其余设置移入 `defaultTemplate`。校验通过后自动写回。导入旧文件时先迁移为草稿，点击“保存”后生效。完整选项见[配置示例](examples/options.jsonc)与[开发文档](docs/development.md)。
 
 ## 余额
 
 通过 Magpie 侧栏按账号显示余额。余额仅用于展示。
 
-在配置页的“余额查询”中开启“通过 wafer-ts 查询余额”，或在全局、模板、供应商配置中设置 `balanceUseWafer: true`。开启后，AnyRouter 会先访问首页获取动态 Cookie。签到脚本和预设的 `ctx.fetch` 默认使用 wafer-ts，忽略 `headers` 和 `checkin.headers`，保留脚本显式传入的请求头。模型列表和推理请求始终跳过 wafer-ts。
+在配置页的“余额查询”中开启“通过 wafer-ts 查询余额”，或在默认模板、引用模板、供应商配置中设置 `balanceUseWafer: true`。开启后，AnyRouter 会先访问首页获取动态 Cookie。签到脚本和预设的 `ctx.fetch` 默认使用 wafer-ts，忽略 `headers` 和 `checkin.headers`，保留脚本显式传入的请求头。模型列表和推理请求始终跳过 wafer-ts。
 
 | `balance` | 说明 |
 | --- | --- |
@@ -185,7 +187,8 @@ NewAPI / AnyRouter 必须填写 `balance_key`。填用户 ID 时写成 JSON：
 开启后只向 Magpie 注册一个供应商 `advanced-provider`，默认按优先级调度上游。
 
 ```jsonc
-"global": {
+{
+  "version": 1,
   "takeoverRouting": {
     "enabled": true,
     "perProvider": false,
