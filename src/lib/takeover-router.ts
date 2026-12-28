@@ -8,7 +8,7 @@ import { stripNoticeParts } from "./compaction-notice.ts";
 import { FAILURE_BODY_LIMIT } from "./request-history.ts";
 import { SessionStore, hash } from "./session-store.ts";
 import { failureMessage } from "./diagnostics.ts";
-import { TAKEOVER_PROVIDER_ID, TAKEOVER_SYNTHETIC_KEY_ID, type TakeoverModelMetadata, type TakeoverRoutingConfig } from "./takeover-config.ts";
+import { TAKEOVER_PROVIDER_ID, TAKEOVER_SYNTHETIC_KEY_ID, publicModelId, type TakeoverModelMetadata, type TakeoverRoutingConfig } from "./takeover-config.ts";
 import {
   TranslationError, collectStreamResponse, encodeInferenceRequest, encodeInferenceResponse, encodeStream, opaqueSource, parseInferenceRequest,
   parseInferenceResponse, streamEvents, type CanonicalMessage, type CanonicalPart, type CanonicalRequest, type CanonicalResponse,
@@ -33,6 +33,7 @@ export interface TakeoverProviderView {
 }
 
 interface CatalogProvider {
+  sourceAlias: string;
   provider: TakeoverProviderView;
   accounts: { account: TakeoverProviderView["accounts"][number]; model: ModelConfig }[];
 }
@@ -351,7 +352,8 @@ export class TakeoverRouter {
             entries.push({ account, model });
           }
         }
-        for (const [alias, accounts] of byAlias) {
+        for (const [sourceAlias, accounts] of byAlias) {
+          const alias = publicModelId(this.config, provider.id, sourceAlias);
           let entry = result.get(alias);
           if (!entry) {
             const base = accounts[0].model;
@@ -361,7 +363,7 @@ export class TakeoverRouter {
             entry = { alias, protocol: publicProtocol, model: publicTakeoverModel(alias, override, base, publicProtocol), providers: [] };
             result.set(alias, entry);
           }
-          entry.providers.push({ provider, accounts });
+          entry.providers.push({ provider, sourceAlias, accounts });
         }
       }
       return result;
@@ -398,7 +400,7 @@ export class TakeoverRouter {
       const retry = retrySettings(provider.config, pool);
       for (const { account, model } of providerEntry.accounts) {
         if (!account.keys.length) continue;
-        const targetId = model.id ?? entry.alias;
+        const targetId = model.id ?? providerEntry.sourceAlias;
         const fingerprint = modelFingerprint(model);
         for (const key of account.keys) {
           const keyHash = hash(JSON.stringify([provider.id, account.keyId, key]));
@@ -806,6 +808,7 @@ export class TakeoverRouter {
   async catalogSummary() {
     const catalog = await this.catalog(undefined, true);
     return Object.fromEntries([...catalog.entries()].map(([alias, entry]) => [alias, {
+      sourceAlias: entry.providers[0].sourceAlias,
       providers: entry.providers.map((item) => item.provider.id),
       protocols: [...new Set(entry.providers.map((item) => item.provider.protocol))],
       protocol: entry.protocol,

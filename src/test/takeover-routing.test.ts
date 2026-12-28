@@ -63,6 +63,52 @@ test("接管只注册一个供应商，公开模型从所有上游推导并应�
   await retireRuntime(runtimeOptions);
 });
 
+test("分供应商路由隔离同名模型、保留上游别名并限制失败回退范围", async (t) => {
+  const calls: string[][] = [];
+  await withMock(t, async (input, init) => {
+    const url = new URL(String(input));
+    if (url.pathname === "/v1/models") return Response.json({ data: [{ id: "coder" }, { id: "org/model" }] });
+    const body = JSON.parse(String(init?.body));
+    const key = new Headers(init?.headers).get("authorization")!;
+    calls.push([url.host, key, body.model]);
+    if (url.host === "a.example" || key === "Bearer b1") return Response.json({ error: { message: "down" } }, { status: 503 });
+    return Response.json({ id: "r", object: "response", status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: "ok" }] }] });
+  });
+  const runtimeOptions = options({
+    global: { takeoverRouting: { enabled: true, perProvider: true, order: ["b", "a"],
+      metadata: { coder: { name: "共享" }, "b/coder": { name: "乙模型" } } } },
+    providers: {
+      a: { protocol: "responses", baseURL: "https://a.example/v1", key: "ka", models: { coder: { id: "a-real" } } },
+      b: { protocol: "responses", baseURL: "https://b.example/v1", key: { id: "pool", keys: ["b1", "b2"] } },
+    },
+  });
+  t.after(() => retireRuntime(runtimeOptions));
+  const { cfg, loader } = await host(runtimeOptions);
+  const models = cfg.provider["advanced-provider"].models;
+  assert.deepEqual(Object.keys(models), ["a/coder", "b/coder", "b/org/model"]);
+  assert.notEqual(models["a/coder"].name, "共享");
+  assert.equal(models["b/coder"].name, "乙模型");
+  const send = (model: string, stream = false, previous_response_id?: string) => loader.fetch(loader.baseURL + "/responses", {
+    method: "POST", headers: { "content-type": "application/json", "session-id": "per-provider" },
+    body: JSON.stringify({ model, input: "hello", stream, previous_response_id }),
+  });
+  const unknown = await send("coder");
+  assert.equal((await unknown.json()).error.code, "model_not_found");
+  const failed = await send("a/coder");
+  assert.equal((await failed.json()).error.code, "upstream_failed");
+  assert.deepEqual(calls, [["a.example", "Bearer ka", "a-real"]]);
+  calls.length = 0;
+  const result = await (await send("b/coder")).json();
+  assert.equal(result.model, "b/coder");
+  const mismatch = await send("a/coder", false, result.id);
+  assert.equal((await mismatch.json()).error.code, "previous_response_model_mismatch");
+  assert.match(await (await send("b/coder", true)).text(), /"model":"b\/coder"/);
+  assert.deepEqual(calls, [["b.example", "Bearer b1", "coder"], ["b.example", "Bearer b2", "coder"], ["b.example", "Bearer b2", "coder"]]);
+  const nested = await send("b/org/model");
+  assert.equal((await nested.json()).model, "b/org/model");
+  assert.equal(calls.at(-1)?.[2], "org/model");
+});
+
 test("首选 key 精确到池中的单把密钥，失败后回退并在成功后改绑", async (t) => {
   const calls: string[] = [];
   let failFirst = true;

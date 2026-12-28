@@ -21,7 +21,8 @@
     // "enablePack": true,
 
     // 可选：接管路由，只向 Magpie 注册固定 ID 为 advanced-provider 的一个供应商。
-    // 公开模型清单从所有启用供应商的模型别名推导（取并集），不在此处声明模型。
+    // 默认合并同名模型。perProvider 开启后公开 responses-main/coder 等完整 ID，metadata 也按完整 ID 匹配。
+    // 分供应商模式保留并忽略 order，只在指定供应商内尝试账号和 key。
     // order 是启用供应商的偏好顺序；未列出或未知的条目忽略，其余按 providers 定义顺序追加。
     // metadata 按公开模型别名覆盖向 Magpie 声明的字段；未覆盖字段取优先级最高的候选声明。
     // 同一别名的不同供应商可以协议和实际模型 ID 不同，服务会转换协议并替换 model。
@@ -30,6 +31,7 @@
     // 切换候选可能重复执行上游请求；任一候选返回 2xx 或打开流后不会切换。
     // "takeoverRouting": {
     //   "enabled": true,
+    //   "perProvider": false,
     //   "provider": { "name": "高级供应商" },
     //   "order": ["responses-main"],
     //   "metadata": {

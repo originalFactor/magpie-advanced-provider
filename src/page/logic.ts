@@ -68,7 +68,7 @@ interface PageLogic {
   validateAll(options: PageObject): PageError[];
   takeoverProblems(value: unknown, providers?: PageObject): PageProblem[];
   effectiveRouteOrder(order: unknown, providerIds: string[]): string[];
-  takeoverDerived(options: PageObject): Record<string, { providers: string[]; protocols: string[] }>;
+  takeoverDerived(options: PageObject, discovered?: Record<string, string[]>): Record<string, { providers: string[]; protocols: string[] }>;
 }
 declare var AutocompactLogic: PageLogic;
 
@@ -501,7 +501,8 @@ declare var AutocompactLogic: PageLogic;
     const add = (field: string, message: string) => { problems.push({ field, message }); };
     if (value === undefined) return problems;
     if (!isObj(value)) { add("takeoverRouting", "必须是对象"); return problems; }
-    for (const key of Object.keys(value)) if (!["enabled", "provider", "order", "metadata"].includes(key)) add(`takeoverRouting.${key}`, "不是支持的配置字段");
+    for (const key of Object.keys(value)) if (!["enabled", "perProvider", "provider", "order", "metadata"].includes(key)) add(`takeoverRouting.${key}`, "不是支持的配置字段");
+    if (value.perProvider !== undefined && typeof value.perProvider !== "boolean") add("takeoverRouting.perProvider", "必须是布尔值");
     if (value.enabled !== undefined && typeof value.enabled !== "boolean") add("takeoverRouting.enabled", "必须是布尔值");
     if (value.provider !== undefined) {
       if (!isObj(value.provider)) add("takeoverRouting.provider", "必须是对象");
@@ -564,10 +565,11 @@ declare var AutocompactLogic: PageLogic;
     return result;
   }
 
-  function takeoverDerived(options: PageObject) {
+  function takeoverDerived(options: PageObject, discovered: Record<string, string[]> = {}) {
     const providers = isObj(options.providers) ? options.providers : {};
     const enabled = Object.entries(providers).filter(([, cfg]) => isObj(cfg) && cfg.enabled !== false);
-    const order = effectiveRouteOrder(isObj(options.global?.takeoverRouting) ? options.global.takeoverRouting.order : undefined, enabled.map(([id]) => id));
+    const routing = isObj(options.global?.takeoverRouting) ? options.global.takeoverRouting : {};
+    const order = effectiveRouteOrder(routing.perProvider === true ? undefined : routing.order, enabled.map(([id]) => id));
     const result: Record<string, { providers: string[]; protocols: string[] }> = {};
     for (const id of order) {
       const cfg = providers[id];
@@ -575,8 +577,9 @@ declare var AutocompactLogic: PageLogic;
       const protocol = typeof cfg.protocol === "string" ? cfg.protocol : "responses";
       const models = cfg.models;
       const aliases = Array.isArray(models) ? models.filter((entry): entry is string => typeof entry === "string")
-        : isObj(models) ? Object.keys(models) : [];
-      for (const alias of aliases) {
+        : isObj(models) ? Object.keys(models) : discovered[id] ?? [];
+      for (const sourceAlias of aliases) {
+        const alias = routing.perProvider === true ? `${id}/${sourceAlias}` : sourceAlias;
         const entry = result[alias] ?? (result[alias] = { providers: [], protocols: [] });
         if (!entry.providers.includes(id)) entry.providers.push(id);
         if (!entry.protocols.includes(protocol)) entry.protocols.push(protocol);

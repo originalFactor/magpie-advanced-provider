@@ -153,7 +153,7 @@ export const chrome = reactive({
   saving: false,
   pendingSync: false,
   renderVersion: 0,
-  discoveredCatalog: {} as Record<string, { providers: string[]; protocols: string[] }>,
+  discoveredCatalog: {} as Record<string, string[]>,
 });
 
 export const portWarning = "pagePort 仅用于启动服务和连接插件，未写入私有配置。";
@@ -232,13 +232,13 @@ export async function refreshDiscovered(): Promise<void> {
     if (!response.ok) return;
     const reply = await response.json();
     if (!isObj(reply) || !isObj(reply.models)) return;
-    const next: typeof chrome.discoveredCatalog = {};
+    const next: typeof chrome.discoveredCatalog = Object.create(null);
     for (const [alias, info] of Object.entries(reply.models)) {
-      if (!isObj(info) || !Array.isArray(info.providers) || !Array.isArray(info.protocols)) continue;
-      next[alias] = {
-        providers: info.providers.filter((id: unknown): id is string => typeof id === "string"),
-        protocols: info.protocols.filter((protocol: unknown): protocol is string => typeof protocol === "string"),
-      };
+      if (!isObj(info) || !Array.isArray(info.providers)) continue;
+      const sourceAlias = typeof info.sourceAlias === "string" ? info.sourceAlias : alias;
+      for (const id of info.providers) {
+        if (typeof id === "string") (next[id] ??= []).push(sourceAlias);
+      }
     }
     if (JSON.stringify(next) !== JSON.stringify(chrome.discoveredCatalog)) {
       chrome.discoveredCatalog = next;

@@ -2186,6 +2186,7 @@ test("接管配置校验、顺序规则和派生模型与运行时一致", async
 
   const invalid: TestOptions[] = [
     { ...valid, global: { takeoverRouting: { enabled: "yes" } } },
+    { ...valid, global: { takeoverRouting: { perProvider: "true" } } },
     { ...valid, global: { takeoverRouting: { enabled: true, metadata: { coder: { protocol: "bad" } } } } },
     { ...valid, global: { takeoverRouting: { enabled: true, metadata: { coder: { keys: ["x"] } } } } },
     { ...valid, global: { takeoverRouting: { enabled: true, order: "a" } } },
@@ -2227,6 +2228,15 @@ test("路由管理页始终显示，顶部开关启用接管并写回草稿", as
   assert.ok(nameInput);
   nameInput.fire("input", "Coder UI 2");
   assert.equal(page.byLabel("coder 显示名称").value, "Coder UI 2");
+  page.byLabel("分供应商路由").fire("change", "true");
+  assert.doesNotMatch(page.roots.main.textContent, /路由优先级/);
+  assert.equal(page.byLabel("a/coder 显示名称").value, "");
+  page.byLabel("b/coder 显示名称").fire("input", "乙模型");
+  page.byLabel("分供应商路由").fire("change", "false");
+  assert.match(page.roots.main.textContent, /路由优先级/);
+  assert.match(page.roots.main.textContent, /由 b → a 提供/);
+  assert.equal(page.byLabel("coder 显示名称").value, "Coder UI 2");
+  assert.equal(page.byLabel("b/coder 显示名称").value, "乙模型");
 
   const disabled = L.clone(modelOptions);
   (disabled.global!.takeoverRouting as PageObject).enabled = false;

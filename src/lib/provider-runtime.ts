@@ -20,7 +20,7 @@ import { failureCode } from "./diagnostics.ts";
 import { RequestHistoryStore, type FailureHistoryRecord, type RequestHistoryBucket } from "./request-history.ts";
 import type { CheckinResult } from "./checkin/types.ts";
 import type { JsonObject, Protocol } from "./types.ts";
-import { TAKEOVER_PROVIDER_ID, TAKEOVER_SYNTHETIC_KEY_ID, parseTakeoverRouting, effectiveRouteOrder, takeoverStateDir } from "./takeover-config.ts";
+import { TAKEOVER_PROVIDER_ID, TAKEOVER_SYNTHETIC_KEY_ID, parseTakeoverRouting, effectiveRouteOrder, publicModelId, takeoverStateDir } from "./takeover-config.ts";
 import { TakeoverRouter, publicTakeoverModel, type TakeoverProviderView } from "./takeover-router.ts";
 
 const checkinCron = globalThis.AutocompactCheckinCron;
@@ -226,7 +226,7 @@ export interface ProviderRuntime {
   overview(): Promise<{ providerId: string; providerName: string; keyId: string; accountName: string; history: RequestHistoryBucket[]; checkin: { enabled: boolean; eligible: boolean; result?: CheckinResult } ; usage: ProviderUsage }[]>;
   failures?(): Promise<FailureHistoryRecord[]>;
   forward(id: string, keyId: string, request: Request): Promise<Response>;
-  takeoverCatalog?(): Promise<Record<string, { providers: string[]; protocols: string[]; protocol: Protocol }>>;
+  takeoverCatalog?(): Promise<Record<string, { sourceAlias: string; providers: string[]; protocols: string[]; protocol: Protocol }>>;
 }
 
 interface RuntimeProvider {
@@ -338,7 +338,7 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: { reque
   let slots: (ProviderDescriptor | null)[] = runtimeProviders.map((provider) => provider?.descriptor ?? null);
   if (takeoverConfig.enabled) {
     const entries = prepared.filter((entry): entry is NonNullable<typeof entry> => entry !== null);
-    const order = effectiveRouteOrder(takeoverConfig.order, entries.map((entry) => entry.id));
+    const order = effectiveRouteOrder(takeoverConfig, entries.map((entry) => entry.id));
     const views: TakeoverProviderView[] = order.map((id) => {
       const index = prepared.findIndex((entry) => entry?.id === id);
       const entry = prepared[index]!;
@@ -691,16 +691,17 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: { reque
   let registrationShape: string;
   if (takeoverRouter) {
     const entries = prepared.filter((entry): entry is NonNullable<typeof entry> => entry !== null);
-    const order = effectiveRouteOrder(takeoverConfig.order, entries.map((entry) => entry.id));
+    const order = effectiveRouteOrder(takeoverConfig, entries.map((entry) => entry.id));
     const automatic = entries.some((entry) => entry.config.models === undefined);
     if (automatic) {
-      registrationShape = JSON.stringify({ takeover: true, provider: takeoverConfig.provider, order, metadata: Object.fromEntries(takeoverConfig.metadata), providers: providerShape });
+      registrationShape = JSON.stringify({ takeover: true, perProvider: takeoverConfig.perProvider, provider: takeoverConfig.provider, order, metadata: Object.fromEntries(takeoverConfig.metadata), providers: providerShape });
     } else {
       const publicCatalog: Record<string, ModelConfig> = {};
       for (const id of order) {
         const entry = entries.find((item) => item.id === id)!;
         const protocol = entry.accounts[0].settings.protocol;
-        for (const [alias, model] of Object.entries(entry.accounts[0].settings.models)) {
+        for (const [sourceAlias, model] of Object.entries(entry.accounts[0].settings.models)) {
+          const alias = publicModelId(takeoverConfig, id, sourceAlias);
           if (Object.hasOwn(publicCatalog, alias)) continue;
           const override = takeoverConfig.metadata.get(alias);
           publicCatalog[alias] = publicTakeoverModel(alias, override, model, override?.protocol ?? protocol);

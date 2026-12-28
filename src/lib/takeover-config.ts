@@ -22,6 +22,7 @@ export interface TakeoverModelMetadata extends JsonObject {
 
 export interface TakeoverRoutingConfig {
   enabled: boolean;
+  perProvider: boolean;
   provider: { name?: string };
   order: string[];
   metadata: Map<string, TakeoverModelMetadata>;
@@ -112,15 +113,16 @@ function parseMetadata(value: unknown, alias: string): TakeoverModelMetadata {
   return result;
 }
 
-const disabled = (): TakeoverRoutingConfig => ({ enabled: false, provider: {}, order: [], metadata: new Map() });
+const disabled = (): TakeoverRoutingConfig => ({ enabled: false, perProvider: false, provider: {}, order: [], metadata: new Map() });
 
 export function parseTakeoverRouting(value: unknown): TakeoverRoutingConfig {
   if (value === undefined) return disabled();
   const source = object(value, "global.takeoverRouting");
   for (const key of Object.keys(source)) {
-    if (!["enabled", "provider", "order", "metadata"].includes(key)) throw new Error(`global.takeoverRouting.${key} 不是支持的配置字段`);
+    if (!["enabled", "perProvider", "provider", "order", "metadata"].includes(key)) throw new Error(`global.takeoverRouting.${key} 不是支持的配置字段`);
   }
   const enabled = source.enabled === undefined ? false : boolean(source.enabled, "global.takeoverRouting.enabled");
+  const perProvider = source.perProvider === undefined ? false : boolean(source.perProvider, "global.takeoverRouting.perProvider");
   const provider: TakeoverRoutingConfig["provider"] = {};
   if (source.provider !== undefined) {
     const entry = object(source.provider, "global.takeoverRouting.provider");
@@ -141,10 +143,15 @@ export function parseTakeoverRouting(value: unknown): TakeoverRoutingConfig {
       metadata.set(alias, parseMetadata(entry, alias));
     }
   }
-  return { enabled, provider, order, metadata };
+  return { enabled, perProvider, provider, order, metadata };
 }
 
-export function effectiveRouteOrder(order: string[], providerIds: string[]): string[] {
+export function publicModelId(config: TakeoverRoutingConfig, providerId: string, alias: string): string {
+  return config.perProvider ? `${providerId}/${alias}` : alias;
+}
+
+export function effectiveRouteOrder({ perProvider, order }: TakeoverRoutingConfig, providerIds: string[]): string[] {
+  if (perProvider) return providerIds;
   const available = new Set(providerIds);
   const result = order.filter((id, index) => available.has(id) && order.indexOf(id) === index);
   for (const id of providerIds) if (!result.includes(id)) result.push(id);

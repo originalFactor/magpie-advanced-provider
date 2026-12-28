@@ -180,18 +180,20 @@ NewAPI / AnyRouter 必须填写 `balance_key`。填用户 ID 时写成 JSON：
 
 ## 接管路由
 
-开启后只向 Magpie 注册一个供应商，由服务按优先级调度上游：
+开启后只向 Magpie 注册一个供应商 `advanced-provider`，默认按优先级调度上游。
 
 ```jsonc
 "global": {
   "takeoverRouting": {
     "enabled": true,
+    "perProvider": false,
     "order": ["main", "backup"]
   }
 }
 ```
 
-- 模型清单从所有启用供应商的别名取并集。
+- 默认合并同名模型。开启「路由管理 → 分供应商路由」（`perProvider: true`）后，分别提供 `main/coder`、`backup/coder` 等模型，只在指定供应商内尝试账号和 key。页面隐藏路由优先级，关闭后恢复原顺序。
+- `metadata` 按完整公开模型 ID 匹配，例如 `main/coder`。
 - 同一会话优先使用上次成功的 key。
 - 协议不同时会转换请求，常见文本、图像与函数工具调用支持。
 - 失败时按顺序尝试下一候选。
