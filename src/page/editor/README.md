@@ -13,14 +13,15 @@
 | --- | --- |
 | `main.ts` | 入口：注册 ECharts 组件、挂载 `#app` |
 | `app.ts` | 外壳：顶栏、移动端导航开关、状态提示条、侧边栏与主视图切换 |
-| `runtime.ts` | 状态（`state` / `chrome`）、API 请求与令牌、校验、保存/还原/重启、侧边栏操作 |
+| `runtime.ts` | 状态（`state` / `chrome`）、API 请求与令牌、校验、保存/还原/重启、供应商与模板操作 |
 | `styles.css` | Tailwind CSS v4 入口、shadcn 主题 token、宿主 `--magpie-*` 主题兼容与页面样式 |
 | `components/ui/` | shadcn-vue 组件配方（render 函数版本）：`button`、`badge`、`input`、`textarea`、`native-select`、`alert` |
 | `components/page-shell.ts` | 页面标题与空状态版式 |
 | `lib/utils.ts` | `cn()`（`clsx` + `tailwind-merge`） |
 | `icons.ts` | Lucide 图标适配组件 |
 | `fields.ts` | 基础字段控件：`FieldFrame`、`SecretInput`、`ListEditor`、`KvList`、`CronEditor` 与 `BasicField` |
-| `form.ts` | 全局/模板/供应商表单（分区折叠卡片、继承与错误展示） |
+| `entries.ts` | 供应商与模板列表、编辑弹窗和保存状态 |
+| `form.ts` | 全局折叠表单、模板与供应商标签页、继承与错误展示 |
 | `accounts.ts` | API key / 账号池、`cred` 与 `balance_key` 绑定、立即签到 |
 | `models.ts` | 模型字段：自动获取 / ID 列表 / 手动声明与 catalog 补全 |
 | `telegram.ts` | Telegram 账号：应用凭据、账号行与扫码登录 |

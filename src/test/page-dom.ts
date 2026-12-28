@@ -233,8 +233,12 @@ export async function loadPage(options: TestOptions, runtime: Runtime = {}): Pro
     el.children[0]?.className.includes("field-head") && el.children[0].children[0]?.textContent === label);
   const nav = (name: string): Shim => {
     const found = all(rootsEl.sidebar).find((el) => el.tag === "button" && el.children.some((child) => child.className === "nav-label" && child.textContent === name));
-    assert.ok(found, `未找到导航 ${name}`);
-    return found;
+    if (found) return found;
+    const template = Object.hasOwn((options.templates ?? {}) as object, name);
+    nav(template ? "模板" : "供应商").fire("click");
+    const row = byLabel((template ? "编辑模板 " : "编辑供应商 ") + name);
+    assert.ok(row, "未找到配置项 " + name);
+    return row;
   };
   const json = (): any => JSON.parse(JSON.stringify(saved ?? options));
   const importFile = async (text: string, size = new TextEncoder().encode(text).length) => {

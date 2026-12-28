@@ -2,7 +2,7 @@
 import { defineComponent, ref, type PropType, type VNode } from "vue";
 import { h } from "./vnode.ts";
 import { buildSections, type Section, type SectionField } from "./sections.ts";
-import { state, touch, refreshMain, layerOf, errorsFor, scopeOf, isObj, cardOpen, setCardOpen, type Selection } from "./runtime.ts";
+import { state, touch, refreshMain, layerOf, errorsFor, scopeOf, isObj, cardOpen, setCardOpen, renameEntry, duplicateProvider, removeEntry, type FormSelection } from "./runtime.ts";
 import { FieldFrame, ListEditor, KvList, CronEditor, resetField } from "./fields.ts";
 import { CredentialBinding, BalanceBinding, KeyConfigField, CheckinAction } from "./accounts.ts";
 import { ModelsField } from "./models.ts";
@@ -108,13 +108,11 @@ function BasicControl(ctx: FormCtx, def: SectionField): VNode | null {
 export default defineComponent({
   name: "FormView",
   props: {
-    selection: { type: Object as PropType<Selection>, required: true },
-    onRename: { type: Function as PropType<(kind: "provider" | "template", from: string, to: string) => boolean>, required: true },
-    onDuplicate: { type: Function as PropType<(name: string) => void>, required: true },
-    onRemove: { type: Function as PropType<(kind: "provider" | "template", name: string) => void>, required: true },
+    selection: { type: Object as PropType<FormSelection>, required: true },
   },
   setup(props) {
     const armed = ref("");
+    let initialTab: string | undefined;
 
     function arm(key: string) {
       if (armed.value === key) { armed.value = ""; return true; }
@@ -153,7 +151,6 @@ export default defineComponent({
 
     return () => {
       const sel = props.selection;
-      if (sel.kind === "overview" || sel.kind === "failures" || sel.kind === "routes" || sel.kind === "telegram" || sel.kind === "transfer") return null;
       const layer = layerOf(sel);
       if (!layer) return h("p", { class: "hint" }, "未找到配置项。");
       const kind = sel.kind;
@@ -192,7 +189,7 @@ export default defineComponent({
       }
       function rename(to: string): boolean {
         if (!name || to.trim() === name) return true;
-        return props.onRename(kind === "provider" ? "provider" : "template", name, to) !== false;
+        return renameEntry(kind === "provider" ? "provider" : "template", name, to) !== false;
       }
 
       const identityField = kind === "global" ? null : FieldFrame({
@@ -209,18 +206,51 @@ export default defineComponent({
       const deleteButton = h(Button, {
         variant: armed.value === removeKey ? "destructive" : "outline", size: "sm", class: "delete-button",
         "data-armed": armed.value === removeKey ? "1" : undefined,
-        onClick: () => { if (arm(removeKey)) props.onRemove(kind === "provider" ? "provider" : "template", name!); },
+        onClick: () => { if (arm(removeKey)) removeEntry(kind === "provider" ? "provider" : "template", name!); },
       }, armed.value === removeKey ? "再点一次确认" : "删除");
       const actions = kind === "provider" ? [
-        h(Button, { variant: "outline", size: "sm", onClick: () => props.onDuplicate(name!) }, h(Icon, { name: "copy" }), "复制"),
+        h(Button, { variant: "outline", size: "sm", disabled: Object.keys(state.options.providers!).length >= L.MAX_PROVIDERS, onClick: () => duplicateProvider(name!) }, h(Icon, { name: "copy" }), "复制"),
         deleteButton,
       ] : kind === "template" ? [deleteButton] : [];
 
+      initialTab ??= firstErrorTitle ?? sections[0].title;
+      const active = state.activeSection.get(scope) ?? initialTab;
+      function activate(index: number) {
+        state.activeSection.set(scope, sections[index].title);
+        document.getElementById("tab-" + ids[index])?.focus();
+      }
+      const tabs: VNode[] = [];
       const cards = sections.map((section, index) => {
         const sectionErrors = scopeErrors.filter((e) => section.fields.some((f) => {
           const key = f.path.join(".");
           return e.field === key || e.field.startsWith(`${key}.`);
         }));
+        const badge = sectionErrors.length ? h(Badge, { variant: "destructive", class: "section-error-count", title: sectionErrors.length + " 个问题" }, String(sectionErrors.length)) : null;
+        if (kind !== "global") {
+          const selected = section.title === active;
+          const tabId = "tab-" + ids[index];
+          tabs.push(h("button", {
+            type: "button", role: "tab", id: tabId, key: section.title, tabindex: selected ? 0 : -1,
+            autofocus: selected, "aria-selected": selected, "aria-controls": ids[index], onClick: () => activate(index),
+            onKeydown: (event: KeyboardEvent) => {
+              const count = sections.length;
+              const next: Record<string, number> = {
+                ArrowLeft: (index + count - 1) % count, ArrowUp: (index + count - 1) % count,
+                ArrowRight: (index + 1) % count, ArrowDown: (index + 1) % count, Home: 0, End: count - 1,
+              };
+              if (Object.hasOwn(next, event.key)) {
+                event.preventDefault();
+                activate(next[event.key]);
+              }
+            },
+          }, section.title, badge));
+          return h("section", {
+            role: "tabpanel", key: section.title, id: ids[index], "aria-labelledby": tabId, hidden: !selected, tabindex: 0,
+          },
+            section.desc ? h("p", { class: "card-desc" }, section.desc) : null,
+            section.note ? h("p", { class: "hint warn" }, section.note) : null,
+            h("div", { class: "grid" }, index === 0 ? identityField : null, ...section.fields.map((f) => renderField(ctx, f, scopeErrors))));
+        }
         const openKey = `${scope}:${section.title}`;
         return h("details", {
           key: openKey,
@@ -232,11 +262,19 @@ export default defineComponent({
             h("div", { class: "card-title-block" },
               h("h3", {}, section.title),
               section.desc ? h("p", { class: "card-desc" }, section.desc) : null),
-            sectionErrors.length ? h(Badge, { variant: "destructive", class: "section-error-count", title: `${sectionErrors.length} 个问题` }, String(sectionErrors.length)) : null),
+            badge),
           h("div", { class: "card-body" },
             section.note ? h("p", { class: "hint warn" }, section.note) : null,
             h("div", { class: "grid" }, section.fields.map((f) => renderField(ctx, f, scopeErrors)))));
       });
+
+      if (kind !== "global") {
+        return h("div", { class: "editor-form" },
+          h(PageHead, { title, intro, actions }),
+          h("div", { class: "editor-sections" },
+            h("div", { role: "tablist", "aria-label": "配置分区" }, tabs),
+            ...cards));
+      }
 
       const notices = [
         Object.hasOwn(state.options, "pagePort") ? globalThis.AutocompactEditor?.portWarning ?? "" : "",
@@ -244,17 +282,8 @@ export default defineComponent({
         "旧 Magpie 配置和凭据需自行清理。",
       ].filter(Boolean);
 
-      const identityTitle = kind === "provider" ? "标识" : "名称";
       return h("div", null,
         h(PageHead, { title, intro, actions }),
-        identityField ? h("details", {
-          class: "card collapsible", open: cardOpen(scope, identityTitle),
-          onToggle: (e: Event) => setCardOpen(scope, identityTitle, (e.target as HTMLDetailsElement).open),
-        },
-          h("summary", {},
-            h("span", { class: "section-chevron", "aria-hidden": "true" }, h(Icon, { name: "chevron-right", size: 15 })),
-            h("div", { class: "card-title-block" }, h("h3", {}, identityTitle))),
-          h("div", { class: "card-body" }, h("div", { class: "grid" }, identityField))) : null,
         h("div", { class: "stack config-notices" },
           notices.map((text) => h("p", { class: "notice muted" }, text))),
         h("nav", { class: "jump", "aria-label": "页内导航" }, sections.map((section, index) => h("button", { type: "button", class: "chip-link", onClick: () => jump(index) }, section.title))),
@@ -313,7 +342,7 @@ const TemplatesField = defineComponent({
           h(Button, { variant: "ghost", size: "icon-xs", class: "ghost-icon", title: "移除", "aria-label": "移除", onClick: () => { const n = read(); n.splice(i, 1); write(n); refreshMain(); touch(); } }, h(Icon, { name: "close" })))),
         free.length ? h(NativeSelect, { onChange: (e: Event) => { const v = (e.target as HTMLSelectElement).value; if (!v) return; write([...read(), v]); refreshMain(); touch(); } },
           h("option", { value: "" }, chosen.length ? "追加模板…" : "选择模板…"), free.map((n) => h("option", { value: n }, n))) : null,
-        !chosen.length && !free.length ? h("p", { class: "hint" }, "暂无模板，可在侧边栏新建。") : null);
+        !chosen.length && !free.length ? h("p", { class: "hint" }, "暂无模板，可在模板页新建。") : null);
     };
   },
 });

@@ -693,7 +693,6 @@ test("全局和模板显示公共配置并正确呈现继承值，供应商保�
   checkFields(false);
   assert.equal(page.field("消息数上限").children.find((el) => el.tag === "input").value, 40);
   assert.equal(page.field("压缩目标比例").children.find((el) => el.tag === "input").attrs.placeholder, "继承：0.7");
-  assert.ok(page.all().filter((el) => el.tag === "details" && el.className === "card collapsible").length >= 7, "全局设置每张卡片可折叠");
   assert.equal(selected("诊断日志").textContent, "继承（开启）");
   assert.equal(selected(imageTool).textContent, "继承（开启）");
   assert.equal(selected("启用原生压缩").textContent, "继承（关闭）");
@@ -713,31 +712,23 @@ test("全局和模板显示公共配置并正确呈现继承值，供应商保�
 });
 
 
-test("设置卡片默认收起且同一表单只展开一张", async () => {
-  const page = await loadPage(wrap({ ...base, protocol: "responses" }));
-  const cards = () => page.all().filter((el) => el.tag === "details" && el.className === "card collapsible");
-  const card = (title: string) => cards().find((el) => el.el.querySelector("summary h3")?.textContent === title)!;
-
-  assert.ok(cards().length >= 8);
-  assert.ok(cards().every((el) => !el.open), "有配置值的卡片也应默认收起");
-  const open = async (title: string) => {
-    const details = card(title).el as HTMLDetailsElement;
-    details.open = true;
-    dispatchSync(details, "toggle");
-    await page.settle();
-  };
-
-  await open("标识");
-  assert.equal(card("标识").open, true);
-  assert.ok(cards().filter((el) => el.open).every((el) => el === card("标识")));
-
-  await open("基本");
-  assert.equal(card("基本").open, true);
-  assert.ok(cards().filter((el) => el.open).every((el) => el === card("基本")), "展开新卡片应收起旧卡片");
-
-  await open("连接");
-  assert.equal(card("连接").open, true);
-  assert.ok(cards().filter((el) => el.open).every((el) => el === card("连接")));
+test("从列表打开编辑器，切换标签并关闭后保留草稿", async () => {
+  const page = await loadPage(wrap({ ...base }), { overviewPage: true });
+  page.nav("供应商").fire("click");
+  assert.equal(page.document.querySelector("dialog"), null);
+  page.byLabel("编辑供应商 main")!.fire("click");
+  const panel = () => page.document.querySelector('dialog[open] [role="tabpanel"]:not([hidden])')!;
+  assert.match(panel().textContent!, /供应商 ID/);
+  const tab = page.all().find((el) => el.attrs.role === "tab" && el.textContent === "连接")!;
+  tab.fire("click");
+  assert.equal(panel().id, tab.attrs["aria-controls"]);
+  dispatchSync(page.document.querySelector("dialog")!, "cancel");
+  assert.equal(page.document.querySelector("dialog"), null);
+  page.nav("模板").fire("click");
+  clickButton(page, "新建模板");
+  assert.match(panel().textContent!, /模板名称/);
+  clickButton(page, "关闭");
+  assert.ok(page.byLabel("编辑模板 template"));
 });
 test("WebSocket 传输开关仅对 responses 供应商可用，保存后不再提示已停用", async () => {
   const page = await loadPage(wrap({ ...base, enableWebSocket: true }));

@@ -105,6 +105,8 @@ export async function configRequest(
 const L = globalThis.AutocompactLogic;
 
 export type Selection =
+  | { kind: "providers" }
+  | { kind: "templates" }
   | { kind: "overview" }
   | { kind: "failures" }
   | { kind: "global" }
@@ -187,8 +189,8 @@ export function errorsFor(scope: Scope): ValidationError[] {
 }
 
 export function ensureSelection(): void {
-  if (state.sel.kind !== "transfer" && state.sel.kind !== "routes" && state.sel.kind !== "telegram"
-    && state.sel.kind !== "overview" && state.sel.kind !== "failures" && !layerOf(state.sel)) state.sel = { kind: "global" };
+  const { kind } = state.sel;
+  if ((kind === "provider" || kind === "template") && !layerOf(state.sel)) state.sel = listFor(kind);
 }
 
 export function touch(): void {
@@ -214,13 +216,14 @@ export function refreshMain(): void {
   touch();
 }
 
-export function select(sel: Selection): void {
+export function select(sel: Selection, focusError = false): void {
+  const closingEditor = "name" in state.sel && listFor(state.sel.kind).kind === sel.kind;
   state.sel = sel;
-  // 切换页面后卡片默认收起，由各页面的跳转链接或错误按需展开。
   state.activeSection.clear();
+  if ("name" in sel && !focusError) state.activeSection.set(scopeOf(sel), "基本");
   refreshMain();
   if (sel.kind === "routes") void refreshDiscovered();
-  window.scrollTo(0, 0);
+  if (!("name" in sel) && !closingEditor) window.scrollTo(0, 0);
 }
 
 
@@ -247,19 +250,16 @@ export async function refreshDiscovered(): Promise<void> {
   } catch { /* 页面仍可使用静态模型声明编辑覆盖。 */ }
 }
 
-// ---------- 侧边栏条目 ----------
-export function sidebarTemplates(): string[] {
-  const templates = state.options.templates;
-  return Object.keys(isObj(templates) ? templates : {});
+export function listFor(kind: EntryKind) {
+  return { kind: kind === "provider" ? "providers" : "templates" } as const;
 }
 
-export function sidebarProviders(): [string, PageObject][] {
-  const providers = state.options.providers;
-  return Object.entries(isObj(providers) ? providers : {}) as [string, PageObject][];
-}
-
-export function navCount(sel: Selection, scope?: Scope): number {
-  return sel.kind === "transfer" ? 0 : errorsFor(scope ?? scopeOf(sel)).length;
+export function navCount(sel: Selection): number {
+  if (sel.kind === "providers" || sel.kind === "templates") {
+    const prefix = sel.kind === "providers" ? "provider:" : "template:";
+    return state.errors.filter((error) => error.scope.startsWith(prefix)).length;
+  }
+  return sel.kind === "transfer" ? 0 : errorsFor(scopeOf(sel)).length;
 }
 
 // ---------- 新建 / 重命名 / 删除 ----------
@@ -307,7 +307,7 @@ export function removeEntry(kind: EntryKind, name: string): void {
       }
     }
   }
-  select({ kind: "global" });
+  select(listFor(kind));
 }
 
 export function renameEntry(kind: EntryKind, from: string, to: string): boolean {
@@ -324,8 +324,10 @@ export function renameEntry(kind: EntryKind, from: string, to: string): boolean 
     if (Array.isArray(cfg?.templates)) cfg.templates = cfg.templates.map((t) => (t === from ? to : t));
   }
   state.sel = { kind, name: to };
+  state.activeSection.clear();
+  state.activeSection.set(scopeOf(state.sel), "基本");
   showStatus("");
-  refreshMain();
+  touch();
   return true;
 }
 
@@ -355,8 +357,8 @@ export async function save(): Promise<void> {
     const first = state.errors[0];
     showStatus(`有 ${state.errors.length} 个问题，无法保存：${first.scope === "root" ? "" : first.scope.replace(/^[a-z]+:?/, "") + " · "}${first.field ? first.field + " " : ""}${first.message}`, "error");
     const cut = first.scope.indexOf(":"), kind = cut < 0 ? first.scope : first.scope.slice(0, cut), name = cut < 0 ? "" : first.scope.slice(cut + 1);
-    if (kind !== "root" && scopeOf(state.sel) !== first.scope) {
-      select(kind === "global" ? { kind: "global" } : kind === "template" ? { kind: "template", name } : { kind: "provider", name });
+    if (kind !== "root" && (scopeOf(state.sel) !== first.scope || "name" in state.sel)) {
+      select(kind === "global" ? { kind: "global" } : kind === "template" ? { kind: "template", name } : { kind: "provider", name }, true);
     }
     return;
   }

@@ -4,7 +4,7 @@ import { computed, defineComponent, onBeforeUnmount, onMounted, ref, type VNode 
 import { h } from "./vnode.ts";
 import {
   chrome, state, select, dirtyNow, refreshMain, save, revert, migrateAndSave, restartService,
-  initialize, addTemplate, addProvider, duplicateProvider, removeEntry, renameEntry, sidebarTemplates, sidebarProviders, navCount,
+  initialize, listFor, navCount, isObj,
   type Selection,
 } from "./runtime.ts";
 import Overview from "./overview.ts";
@@ -12,6 +12,7 @@ import Failures from "./failures.ts";
 import Routes from "./routes.ts";
 import Telegram from "./telegram.ts";
 import Transfer from "./json.ts";
+import EntryList from "./entries.ts";
 import FormView from "./form.ts";
 import Icon, { type IconName } from "./icons.ts";
 import { cn } from "./lib/utils.ts";
@@ -60,15 +61,12 @@ export default defineComponent({
     const migrateDisabled = computed(() => !chrome.revision || chrome.saving || migrateHidden.value);
     const restartDisabled = computed(() => !chrome.revision || chrome.saving);
     const saveLabel = computed(() => (chrome.pendingSync ? "重试宿主同步" : "保存"));
-    const templateNames = computed(() => sidebarTemplates());
-    const providers = computed(() => sidebarProviders());
     const saveState = computed<{ text: string; cls: string } | null>(() => {
       if (!chrome.revision) return null;
       if (chrome.saving) return { text: "保存中", cls: "saving" };
       if (chrome.pendingSync) return { text: "待同步", cls: "pending" };
       return dirtyNow() ? { text: "未保存", cls: "" } : null;
     });
-    const selected = (sel: Selection) => state.sel.kind === sel.kind && ("name" in state.sel ? state.sel.name : undefined) === ("name" in sel ? sel.name : undefined);
 
     function onKeydown(event: KeyboardEvent) {
       if ((event.ctrlKey || event.metaKey) && event.key === "s") {
@@ -123,32 +121,25 @@ export default defineComponent({
           initError.value ? h(Alert, { variant: "destructive" }, h(Icon, { name: "alert" }), h(AlertTitle, {}, "读取配置失败"), h(AlertDescription, {}, initError.value))
             : h("div", { class: "loading-state" }, h("span", { class: "spinner", "aria-hidden": "true" }), "正在读取配置…")))];
       }
-      const navItem = (sel: Selection, label: string, extra: { dot?: boolean; off?: boolean; tag?: string; scope?: string; icon?: IconName; zh?: string } = {}) => {
-        const count = navCount(sel, extra.scope as never);
+      const page = "name" in state.sel ? listFor(state.sel.kind) : state.sel;
+      const navItem = (sel: Selection, label: string, extra: { icon: IconName; tag?: string }) => {
+        const count = navCount(sel);
         return h(Button, {
-          variant: "ghost", size: "sm", class: cn("nav-item", selected(sel) && "active", extra.off && "off"), onClick: () => go(sel),
+          variant: "ghost", size: "sm", class: cn("nav-item", page.kind === sel.kind && "active"), onClick: () => go(sel),
         },
-          extra.icon ? h(Icon, { name: extra.icon, size: 15 }) : null,
-          extra.dot !== undefined ? h("span", { class: `dot${extra.dot ? " on" : ""}`, "aria-hidden": "true" }) : null,
+          h(Icon, { name: extra.icon, size: 15 }),
           h("span", { class: "nav-label" }, label),
           extra.tag ? h(Badge, { variant: "secondary", class: "nav-tag" }, extra.tag) : null,
-          count ? h(Badge, { variant: "destructive", class: "nav-count", title: `${count} 个问题` }, String(count)) : null,
-          extra.zh ? h("span", { class: "nav-label-zh" }, extra.zh) : null);
+          count ? h(Badge, { variant: "destructive", class: "nav-count", title: `${count} 个问题` }, String(count)) : null);
       };
       const sidebar = h("nav", { class: cn("sidebar", navOpen.value && "open"), "aria-label": "配置导航" },
         navItem({ kind: "overview" }, "概览", { icon: "dashboard" }),
         navItem({ kind: "failures" }, "失败记录", { icon: "activity" }),
         navItem({ kind: "global" }, "全局设置", { icon: "settings" }),
+        navItem({ kind: "providers" }, "供应商", { icon: "server" }),
+        navItem({ kind: "templates" }, "模板", { icon: "copy" }),
         navItem({ kind: "routes" }, "路由管理", { icon: "route" }),
-        navItem({ kind: "telegram" }, "Telegram 账号", { scope: "global", icon: "send", tag: isObj(state.options.global?.telegramAccounts) ? "已配置" : undefined }),
-        h("div", { class: "nav-head" }, h("span", {}, "模板"), h(Button, { variant: "ghost", size: "icon-xs", class: "nav-add", title: "新建模板", "aria-label": "新建模板", onClick: addTemplate }, h(Icon, { name: "plus" }))),
-        ...templateNames.value.map((name) => navItem({ kind: "template", name }, name, { icon: "copy" })),
-        templateNames.value.length ? null : h("p", { class: "nav-empty" }, "暂无模板"),
-        h("div", { class: "nav-head" }, h("span", {}, `供应商 ${providers.value.length}/${globalThis.AutocompactLogic.MAX_PROVIDERS}`), h(Button, { variant: "ghost", size: "icon-xs", class: "nav-add", title: "新建供应商", "aria-label": "新建供应商", onClick: addProvider }, h(Icon, { name: "plus" }))),
-        ...providers.value.map(([id, cfg]) => navItem({ kind: "provider", name: id }, String((isObj(cfg) && cfg.name) || id),
-          { dot: isObj(cfg) && cfg.enabled !== false, off: isObj(cfg) && cfg.enabled === false, tag: isObj(cfg) && typeof cfg.protocol === "string" ? cfg.protocol : undefined })),
-        providers.value.length ? null : h("p", { class: "nav-empty" }, "暂无供应商，点击 ＋ 新建"),
-        h("div", { class: "nav-head" }, h("span", {}, "高级")),
+        navItem({ kind: "telegram" }, "Telegram 账号", { icon: "send", tag: isObj(state.options.global?.telegramAccounts) ? "已配置" : undefined }),
         navItem({ kind: "transfer" }, "导入/导出", { icon: "braces" }));
       let main: VNode;
       if (!chrome.revision) {
@@ -169,20 +160,16 @@ export default defineComponent({
         main = h(Telegram);
       } else if (state.sel.kind === "transfer") {
         main = h(Transfer);
+      } else if (state.sel.kind === "global") {
+        main = h(FormView, { key: chrome.renderVersion, selection: state.sel });
       } else {
-        main = h(FormView, {
-          key: `${state.sel.kind}:${"name" in state.sel ? state.sel.name ?? "" : ""}:${chrome.renderVersion}`,
-          selection: state.sel,
-          onRename: (kind: "provider" | "template", from: string, to: string) => renameEntry(kind, from, to),
-          onDuplicate: (name: string) => duplicateProvider(name),
-          onRemove: (kind: "provider" | "template", name: string) => removeEntry(kind, name),
+        main = h(EntryList, {
+          kind: page.kind === "providers" ? "provider" : "template",
+          selection: "name" in state.sel ? state.sel : undefined,
+          saveDisabled: saveDisabled.value, saveLabel: saveLabel.value,
         });
       }
       return [topbar, status, h("div", { class: "layout" }, sidebar, h("main", { class: "content" }, [main]))];
     };
   },
 });
-
-function isObj(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
