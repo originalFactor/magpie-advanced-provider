@@ -32,7 +32,7 @@ function assertAuth(request: Request, expected: string | null) {
   assert.equal(request.headers.get("authorization"), expected);
   assert.equal(request.headers.get("cookie"), null);
   assert.equal(request.headers.get("x-api-key"), null);
-  assert.equal(request.headers.get("user-agent"), "configured-agent");
+  assert.notEqual(request.headers.get("user-agent"), "configured-agent");
 }
 
 const posts = (requests: RecordedRequest[]) =>

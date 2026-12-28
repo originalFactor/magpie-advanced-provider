@@ -102,9 +102,15 @@ declare var AutocompactLogic: PageLogic;
   }
 
   // 与 provider-plugin.js 的 mergeConfig 相同：对象递归合并，数组整项替换。
-  function mergeConfig(target: PageObject, source: PageObject): PageObject {
+  function mergeConfig(target: PageObject, source: PageObject, root = true): PageObject {
     for (const [key, value] of Object.entries(source)) {
-      if (isObj(value) && isObj(target[key])) target[key] = mergeConfig({ ...target[key] }, value);
+      if (root && key === "headers" && isObj(value)) {
+        const headers = { ...target.headers };
+        for (const [name, entry] of Object.entries(value)) headers[name.toLowerCase()] = entry;
+        target.headers = headers;
+        continue;
+      }
+      if (isObj(value) && isObj(target[key])) target[key] = mergeConfig({ ...target[key] }, value, false);
       else target[key] = clone(value);
     }
     return target;
@@ -154,7 +160,7 @@ declare var AutocompactLogic: PageLogic;
   }
 
   const checkinCron = globalThis.AutocompactCheckinCron;
-  const BOOLEANS = ["http1Only", "rejectUnauthorized", "diagnostics", "compactionNotice", "sessionRotationNotice", "enablePack", "enableAlphaSearch", "enableSearch", "enableWebSocket", "enableImageReadTool"];
+  const BOOLEANS = ["balanceUseWafer", "http1Only", "rejectUnauthorized", "diagnostics", "compactionNotice", "sessionRotationNotice", "enablePack", "enableAlphaSearch", "enableSearch", "enableWebSocket", "enableImageReadTool"];
   const BALANCE_STYLES = ["openai", "sub2api", "newapi", "anyrouter", "none"];
   const BALANCE_ERROR = `必须是 ${BALANCE_STYLES.join("、")} 或布尔值`;
   const TEXTS = ["stateDir", "name"];
@@ -750,7 +756,7 @@ declare var AutocompactLogic: PageLogic;
     openai: { name: "OpenAI style", tag: "可选", summary: "balance_key 可选，留空使用账号 API key 查询。", hint: "留空时使用该账号的 API key 查询余额；仅在余额接口需要专用令牌时填写。" },
     sub2api: { name: "Sub2API style", tag: "可选", summary: "balance_key 可选，留空使用账号 API key 查询。", hint: "留空时使用该账号的 API key（Bearer）查询 usage；仅在需要专用令牌时填写。" },
     newapi: { name: "NewAPI style", tag: "必填", summary: "balance_key 必填系统访问令牌，用户 ID 可选。", hint: "填写系统访问令牌，不要使用模型 key。站点提示 New-Api-User 错误时再填写用户 ID，保存为 JSON 字符串。" },
-    anyrouter: { name: "AnyRouter", tag: "必填", summary: "balance_key 必填系统访问令牌，用户 ID 可选。", hint: "填写系统访问令牌，不要使用模型 key。查询时自动获取动态 Cookie，无需填写登录凭据。" },
+    anyrouter: { name: "AnyRouter", tag: "必填", summary: "balance_key 必填系统访问令牌，用户 ID 可选。", hint: "填写系统访问令牌，不要使用模型 key。启用 wafer-ts 后自动获取动态 Cookie，无需填写登录凭据。" },
     none: { name: "不获取", tag: "未使用", summary: "不查询余额，无需填写 balance_key。", hint: "余额查询已关闭，该值暂不使用。" },
   } as const;
   function balanceChoice(value: unknown) {

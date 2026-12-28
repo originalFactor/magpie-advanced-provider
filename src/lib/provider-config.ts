@@ -79,6 +79,7 @@ export interface ProviderConfig extends JsonObject {
   credentialBindings?: CredentialBinding[];
   accountBalanceKey?: string;
   balance?: boolean | string;
+  balanceUseWafer?: boolean;
   checkin?: false | CheckinConfig;
   checkinCron?: string;
   models?: string[] | Record<string, ModelConfig>;
@@ -411,6 +412,7 @@ export function providerSettings(raw: JsonObject, id: string) {
   if (config.diagnostics !== undefined && typeof config.diagnostics !== "boolean") throw new Error("diagnostics must be a boolean");
   if (config.http1Only !== undefined && typeof config.http1Only !== "boolean") throw new Error("http1Only 必须是布尔值");
   if (config.catalogCacheHours !== undefined && (!Number.isSafeInteger(config.catalogCacheHours) || config.catalogCacheHours < 0 || config.catalogCacheHours > 8760)) throw new Error("catalogCacheHours 必须是 0–8760 的整数");
+  if (config.balanceUseWafer !== undefined && typeof config.balanceUseWafer !== "boolean") throw new Error("balanceUseWafer 必须是布尔值");
   balanceStyle(config);
   rejectProviderBalanceKey(config, id);
   if (config.credentialBindings === undefined && (config.key ?? config.apiKey) !== undefined) providerAccounts(config, id);

@@ -26,7 +26,7 @@ async function setup(t: TestContext, checkin: CheckinOptions = {}, responder?: R
     assert.match(new URL(req.url).pathname, /^\/deploy\/api\/v1\//);
     assert.equal(req.headers.get("cookie"), null);
     assert.equal(req.headers.get("x-api-key"), null);
-    assert.equal(req.headers.get("user-agent"), "test-ua");
+    assert.notEqual(req.headers.get("user-agent"), "test-ua");
     assert.equal(init.redirect, "error");
     const path = new URL(req.url).pathname.split("/api/v1/")[1];
     const row = { path, method: req.method, token: req.headers.get("authorization"),

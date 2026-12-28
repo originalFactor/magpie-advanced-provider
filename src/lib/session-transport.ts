@@ -8,7 +8,6 @@ import { WebSocketUnavailableError, type UpstreamWebSocket } from "./upstream-we
 import type { StreamOutput } from "./session-http.ts";
 import type { IdleTimeout, Progress, TransportFetch } from "./session-request.ts";
 import type { ProgressPrefix, StreamPrefix } from "./session-stream-prefix.ts";
-import { createWafState, withWaf } from "wafer-ts";
 import { hasPendingTools, policies, rotationCompactionFormat, within } from "./core.ts";
 import { appendUserInput, hasCurrentUserInput, postCompactionItem, compactSession, CompactionError, COMPACTED_CURRENT_INPUT, COMPACTION_KIND, REUSABLE_INPUT } from "./session-compaction.ts";
 import { compactMessages } from "./message-compaction.ts";
@@ -145,7 +144,6 @@ export async function createSessionTransport(options: PolicyOptions,
   const upstreams = supplied ?? new Map(Object.entries(summaryProviders).filter(([, config]) => config.enabled !== false)
     .map(([id, config]) => [id, createUpstreamFallback(config, id)]));
   const store = new SessionStore(stateDir), locks = new SessionLocks(stateDir);
-  const wafState = createWafState();
   const configured = new Map<string, Route>();
   for (const [id, policy] of policies(options)) {
     if (policy.stateful?.enabled !== true) continue;
@@ -515,10 +513,7 @@ export async function createSessionTransport(options: PolicyOptions,
         const attemptInfo = failureAttempt(failureProvider, outgoing.method ?? "GET", String(target), outgoing.headers,
           recorded ?? outgoing.body, incomingAccountId);
         try {
-          const response = await fetchProgress(
-            (input, init) => withWaf(input, init, { fetchImpl: send, state: wafState }),
-            target, outgoing, requestTimeout, timeoutMs, onProgress,
-          );
+          const response = await fetchProgress(send, target, outgoing, requestTimeout, timeoutMs, onProgress);
           if (!response.ok) {
             const contentType = response.headers.get("content-type") ?? "";
             const body = contentType.includes("text/event-stream") ? "" : await readBodyPrefix(response.clone().body, FAILURE_BODY_LIMIT);

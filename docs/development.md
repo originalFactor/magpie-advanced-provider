@@ -3,7 +3,7 @@
 ## 环境要求
 
 - Node.js 22.13+ 与 npm。
-- WAF 处理使用同级仓库 `../wafer-ts`（0.2.0）。`package.json` 将 `wafer-ts` 声明为 v0.2.0 的 GitHub Release 压缩包地址，`pnpm-workspace.yaml` 通过 `overrides` 在本地与 CI 安装中链接同级源码，并允许 `esbuild` 与 `@parcel/watcher` 的构建脚本。
+- 从 npm 安装 `wafer-ts`（0.2.0）。`pnpm-workspace.yaml` 允许 `esbuild` 与 `@parcel/watcher` 的构建脚本。
 - Magpie 使用 Bun 宿主直接加载 `src/autocompact.provider.ts`。
 - 配置页前端是用 Vue 3 + shadcn-vue（`new-york-v4` 配方的 render 函数移植）+ Tailwind CSS v4 + vue-echarts 编写的单页应用，源码在 `src/page/editor/`，纯逻辑在 `src/page/logic.ts`。仓库不提交 `page/editor/` 构建产物：发布包在 CI 中执行 `build:page` 生成预构建产物并内置，页面服务在源哈希一致时直接使用；从仓库/GitHub 或本地源码安装没有预构建时，在首次请求时运行时构建（Magpie 的 Bun 宿主用 `Bun.build`，Node 宿主回退到 `esbuild`），`logic.js`、`checkin-cron.js`、`service-bridge.js` 由 `src/page/*.ts` 去类型；运行时构建失败则回退已有预构建。构建依赖 `@lucide/vue`、`class-variance-authority`、`clsx`、`echarts`、`esbuild`、`reka-ui`、`tailwind-merge`、`vue`、`vue-echarts` 声明在 `dependencies` 中供源码安装使用，发布打包前由 `strip:page-build-deps` 剥离；`tailwindcss` 与 `@tailwindcss/cli` 在 `devDependencies` 中，供 `build:page` 将 `src/page/editor/styles.css` 编译为已提交的 `page/style.css`。
 - 配置页编辑器打包为经典脚本 IIFE（`<script src="editor/app.js" defer>`），不使用 `type="module"`：Magpie 在沙箱 iframe（不透明源）中加载配置页，而静态资源不返回 CORS 头，模块脚本会被拦截。
@@ -37,7 +37,7 @@ npm pack
   - `--images-only`：同一供应商的生图与文本模型。
   - `--fallback-only`：多地址与密钥 fallback。
   - `--checkin-only`：供应商签到。
-- 推送代码时，[Build & Deploy](https://github.com/originalFactor/magpie-advanced-provider/actions/workflows/build-deploy.yml) 检出并构建固定提交的 `wafer-ts`，创建同级目录链接后安装 pnpm 依赖、检查类型、测试、执行 `build:page` 生成预构建产物、`strip:page-build-deps` 剥离构建依赖后打包。发布包中的 `wafer-ts` 依赖使用 v0.2.0 的 GitHub Release 压缩包地址。推送与 `package.json` 版本一致的标签后发布到 npm。
+- 推送代码时，[Build & Deploy](https://github.com/originalFactor/magpie-advanced-provider/actions/workflows/build-deploy.yml) 安装 pnpm 依赖、检查类型、测试、执行 `build:page` 生成预构建产物、`strip:page-build-deps` 剥离构建依赖后打包。推送与 `package.json` 版本一致的标签后发布到 npm。
 
 ## 配置文件
 
@@ -120,9 +120,9 @@ npm run service -- --stop           # 停止当前用户服务
   - 重试与回退：在任何响应事件之前到达的 `error` 事件按其 `status`（缺省时按 `error.code`/`type`）映射为 HTTP 状态，与 HTTP 错误一样参与 `retry` 的原地重试和 key 池切换；握手失败（超时 30 秒、非 101、代理或 TLS 错误）时同一次尝试改走 HTTP，并记录 `WEBSOCKET_UNAVAILABLE` 失败，该连接组随后 60 秒内直接走 HTTP。复用的连接在首个事件前断开时自动换新连接重发一次。
   - 握手遵循 `rejectUnauthorized`，并像 HTTP 请求一样读取 `HTTPS_PROXY`/`HTTP_PROXY`/`NO_PROXY`（仅支持 HTTP CONNECT 代理）。`stream: false` 请求读到终止事件后返回其中的 response JSON。
   - 宿主侧下游 WebSocket 经 `auth.loader.webSocket` 暴露，服务端在 `/internal/providers/<id>/accounts/<keyId>/v1/responses` 接受升级。
-- 推理、模型发现、余额和签到请求通过 `wafer-ts` 的 `withWaf` 自动处理 ACW、阿里云 WAF、Baxia 与 Cloudflare 挑战。阿里云 WAF 验证码由纯 JavaScript 求解器在本地 `happy-dom` 仿真环境中处理，无需浏览器；完成后缓存同源 WAF Cookie 并重放原请求。求解请求使用内置的 Windows 桌面 Chrome UA 随机列表，读取服务启动环境中的 `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`，并按 `NO_PROXY` 跳过直连地址。Cloudflare 求解需要可选依赖 `patchright` 与 Chromium。
+- 模型列表和推理请求始终跳过 wafer-ts。余额查询默认关闭 wafer-ts，可在全局、模板或供应商中设置 `balanceUseWafer: true` 开启。开启后的余额查询和默认的签到请求通过 `wafer-ts` 的 `withWaf` 自动处理 ACW、阿里云 WAF、Baxia 与 Cloudflare 挑战。阿里云 WAF 验证码由纯 JavaScript 求解器在本地 `happy-dom` 仿真环境中处理，无需浏览器；完成后缓存同源 WAF Cookie 并重放原请求。求解请求使用内置的 Windows 桌面 Chrome UA 随机列表，读取服务启动环境中的 `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`，并按 `NO_PROXY` 跳过直连地址。Cloudflare 求解需要可选依赖 `patchright` 与 Chromium。
 - `retry` 字段：`maxRetries`、`pool.sameKeyRetries`、`pool.switchKeyRetries`、`initialDelayMs`（默认 `500`）、`maxDelayMs`（默认 `30000`）。
-- `headers` 随推理、同供应商摘要、原生压缩、alpha 搜索、模型发现（`GET /models`）、余额查询和签到请求发送；`global` < 模板 < 供应商按名称逐项覆盖，认证仍由 `key` 提供。`checkin.headers` 仅作用于签到请求，并覆盖合并后的固定 `headers`；配置页“生成 UA”按钮调用配置页服务 `POST /api/checkin/user-agent`，复用同一 Windows 桌面 Chrome UA 生成函数。
+- 直接请求按全局、模板声明顺序和供应商逐层应用 `headers`，同名请求头忽略大小写，后者覆盖前者。经过 wafer-ts 时忽略固定请求头和 `checkin.headers`，保留协议要求的请求头、认证、会话 Cookie 和脚本或预设显式传入的请求头。
 
 ## 余额查询
 
@@ -137,7 +137,7 @@ npm run service -- --stop           # 停止当前用户服务
 - 旧配置 `true` 等同 `"openai"`，`false` 等同 `"none"`。
 - NewAPI / AnyRouter 必须填写 `balance_key`，不回退到模型 API key。
 - `balance_key` 中的 `user_id` 可省略；原先写在 `headers.New-Api-User` 的 ID 请移入 `user_id`。
-- 余额查询沿用该供应商合并后的固定请求头；`New-Api-User` 由 `balance_key.user_id` 提供，不读取 `headers` 中的同名请求头。
+- 余额查询仅在关闭 `balanceUseWafer` 时沿用该供应商合并后的固定请求头；`New-Api-User` 由 `balance_key.user_id` 提供，不读取 `headers` 中的同名请求头。
 - 余额查询只使用首个 `baseURL`，超时 60 秒。
 - 池账号配置池级 `balance_key` 时只查询一次；否则按池内凭据去重查询并求和，最多 4 个并发。
 - 池内部分成功时显示部分余额；全部失败时不显示余额。不同凭据可能指向同一钱包，请确保单位相同且额度可相加。
@@ -250,7 +250,7 @@ npm run service -- --stop           # 停止当前用户服务
 
 ## 签到实现
 
-签到配置、自定义代码、Telegram 账号与 HTTP 请求处理见[自定义签到](checkin.md)。签到与余额请求通过 `wafer-ts` 使用宿主 `fetch` 检测并求解 WAF 挑战，会话间 Cookie 相互隔离；推理、模型发现、余额和签到请求都会自动处理 ACW、阿里云 WAF、Baxia 与 Cloudflare 挑战。Cloudflare 浏览器求解需要可选依赖 `patchright` 和 Chromium。
+签到配置、自定义代码、Telegram 账号与 HTTP 请求处理见[自定义签到](checkin.md)。
 
 ### 签到预设安装
 

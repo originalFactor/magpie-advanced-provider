@@ -166,7 +166,7 @@ export const CheckinField = defineComponent({
           }
         };
         parts.push(FieldFrame({
-          label: "签到请求头", wide: true, hint: "覆盖固定请求头；认证与 Cookie 由密钥和签到会话处理。",
+          label: "签到请求头", wide: true, hint: "签到默认经过 wafer-ts，忽略此处配置和固定请求头。脚本可在 ctx.fetch 中显式传入请求头。",
           own: own !== undefined && isObj(own) && Object.hasOwn(own, "headers"),
           reset: () => { ctx.set(["checkin", "headers"], undefined); refreshMain(); },
           actions: h(Button, { variant: "outline", size: "xs", disabled: generatingUserAgent.value, onClick: () => { void generateUserAgent(); } }, "生成 UA"),

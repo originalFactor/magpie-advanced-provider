@@ -33,7 +33,7 @@ async function setup(t: TestContext, respond: Responder, overrides: Overrides = 
     assert.equal(req.headers.get("authorization"), "Bearer panel-jwt");
     assert.equal(req.headers.get("x-api-key"), null);
     assert.equal(req.headers.get("cookie"), null);
-    assert.equal(req.headers.get("user-agent"), "custom-ua");
+    assert.notEqual(req.headers.get("user-agent"), "custom-ua");
     return respond(path, req.method, req, init);
   };
   t.after(async () => { globalThis.fetch = original; await rm(stateDir, { recursive: true, force: true }); });

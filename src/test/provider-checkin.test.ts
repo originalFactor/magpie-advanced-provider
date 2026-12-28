@@ -405,7 +405,7 @@ test("inline code awaits fetch with configured credentials, never host saved aut
     assert.equal(req.method, "POST");
     assert.equal(req.headers.get("authorization"), "Bearer configured-key");
     assert.equal(req.headers.get("x-api-key"), null);
-    assert.equal(req.headers.get("x-extra"), "custom-header");
+    assert.equal(req.headers.get("x-extra"), null);
     assert.equal(init.redirect, "error");
     assert.equal(init.protocol, "http1.1");
     assert.deepEqual(init.tls, { rejectUnauthorized: false });
@@ -452,37 +452,7 @@ test("fetch helper rejects cancelled requests before transport and adds no impli
   assert.equal(requests, 1);
 });
 
-test("check-in fetch sends merged fixed headers by default and request headers override them", async (t) => {
-  const requests: { url: string; headers: Headers }[] = [];
-  mockFetch(t, async (req) => {
-    requests.push({ url: req.url, headers: req.headers });
-    return Response.json({});
-  });
-  const hooks = prepareRuntime({
-    global: { headers: { "x-layer": "global", "x-global": "global" } },
-    templates: { base: { headers: { "x-layer": "template", "x-template": "template" } } },
-    providers: { checkin: { ...base, templates: ["base"], headers: { "x-layer": "provider", "x-provider": "provider" }, checkin: code(`
-      await ctx.fetch("daily", { headers: { "x-global": "request", "x-request": "request" } });
-      await ctx.fetch("daily", { headers: ctx.headers });
-      return { outcome: "done" };
-    `) } },
-  });
-  assert.deepEqual(await hooks.checkin("checkin", "key-1"), { outcome: "done" });
-  assert.equal(requests.length, 2);
-  for (const request of requests) {
-    assert.equal(request.url, "https://checkin.example/v1/daily");
-    assert.equal(request.headers.get("x-template"), "template");
-    assert.equal(request.headers.get("x-provider"), "provider");
-    assert.equal(request.headers.get("x-layer"), "provider");
-  }
-  assert.equal(requests[0].headers.get("x-global"), "request");
-  assert.equal(requests[0].headers.get("x-request"), "request");
-  assert.equal(requests[0].headers.get("authorization"), null);
-  assert.equal(requests[1].headers.get("x-global"), "global");
-  assert.equal(requests[1].headers.get("authorization"), "Bearer configured-key");
-});
-
-test("checkin.headers overrides fixed headers, merges across layers, and appears in ctx.headers", async (t) => {
+test("wafer check-ins ignore configured headers and preserve explicit request headers and account auth", async (t) => {
   const requests: Headers[] = [];
   mockFetch(t, async (req) => {
     requests.push(req.headers);
@@ -506,8 +476,6 @@ test("checkin.headers overrides fixed headers, merges across layers, and appears
         headers: { "x-fixed": "provider" },
         checkin: {
           ...code(`
-            if (ctx.headers.get("user-agent") !== "checkin-provider") throw new Error("bad ctx user-agent");
-            if (ctx.headers.get("x-checkin-layer") !== "provider") throw new Error("bad merged checkin headers");
             if (ctx.headers.get("authorization") !== "Bearer configured-key") throw new Error("missing ctx auth");
             await ctx.fetch("daily");
             await ctx.fetch("daily", { headers: { "user-agent": "request-agent", "x-request": "request" } });
@@ -522,14 +490,14 @@ test("checkin.headers overrides fixed headers, merges across layers, and appears
   assert.deepEqual(await hooks.checkin("checkin", "key-1"), { outcome: "done" });
   assert.equal(requests.length, 3);
   for (const headers of requests) {
-    assert.equal(headers.get("x-fixed"), "provider");
-    assert.equal(headers.get("x-checkin-layer"), "provider");
+    assert.equal(headers.get("x-fixed"), null);
+    assert.equal(headers.get("x-checkin-layer"), null);
   }
-  assert.equal(requests[0].get("user-agent"), "checkin-provider");
+  assert.notEqual(requests[0].get("user-agent"), "checkin-provider");
   assert.equal(requests[0].get("authorization"), null);
   assert.equal(requests[1].get("user-agent"), "request-agent");
   assert.equal(requests[1].get("x-request"), "request");
-  assert.equal(requests[2].get("user-agent"), "checkin-provider");
+  assert.notEqual(requests[2].get("user-agent"), "checkin-provider");
   assert.equal(requests[2].get("authorization"), "Bearer configured-key");
 });
 

@@ -63,11 +63,7 @@ export function createProviderCheckin(config: ProviderConfig & { id: string }, b
     let wafer: WaferClient | undefined;
     try {
       const baseURLs = providerBaseURLs(config), keys = providerCredentials(config, config.id), protocol = protocolOf(config);
-      const fixedHeaders = new Headers(config.headers ?? {});
-      for (const [name, value] of Object.entries(checkin.headers ?? {})) fixedHeaders.set(name, value);
-      fixedHeaders.delete("authorization"); fixedHeaders.delete("x-api-key"); fixedHeaders.delete("api-key");
-      fixedHeaders.delete("cookie"); fixedHeaders.delete("proxy-authorization");
-      const headers = accountHeaders(fixedHeaders, keys[0], protocol);
+      const headers = accountHeaders({}, keys[0], protocol);
       const credential = typeof config.cred === "string" ? config.cred : "";
       const refreshToken = checkin.refreshToken ?? "";
       const secrets = [...keys, ...Object.values(config.headers ?? {}), ...Object.values(checkin.headers ?? {}),
@@ -95,13 +91,11 @@ export function createProviderCheckin(config: ProviderConfig & { id: string }, b
         const request: CheckinContext["fetch"] = async (input, init) => {
           const target = input instanceof Request ? input : new URL(String(input), baseURLs[0]);
           const req = new Request(target, init);
-          const requestHeaders = new Headers(fixedHeaders);
-          for (const [name, value] of req.headers) requestHeaders.set(name, value);
           const body = init?.body != null && !(init.body instanceof ReadableStream) && !(init.body instanceof FormData)
             ? init.body : req.body ? await req.arrayBuffer() : undefined;
           const result = await http.fetch(req.url, {
             method: req.method,
-            headers: requestHeaders,
+            headers: req.headers,
             ...(body === undefined ? {} : { body }),
             signal: AbortSignal.any([controller.signal, req.signal]),
             redirect: "error",

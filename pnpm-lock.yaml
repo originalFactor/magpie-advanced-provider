@@ -181,9 +181,6 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
-overrides:
-  wafer-ts: file:../wafer-ts
-
 importers:
 
   .:
@@ -225,8 +222,8 @@ importers:
         specifier: ^8.4.0
         version: 8.4.0(echarts@6.1.0)(vue@3.5.48(typescript@5.9.3))
       wafer-ts:
-        specifier: file:../wafer-ts
-        version: file:../wafer-ts(happy-dom@21.0.4)
+        specifier: 0.2.0
+        version: 0.2.0(happy-dom@21.0.4)
     devDependencies:
       '@tailwindcss/cli':
         specifier: ^4.3.5
@@ -1098,8 +1095,8 @@ packages:
       typescript:
         optional: true
 
-  wafer-ts@file:../wafer-ts:
-    resolution: {directory: ../wafer-ts, type: directory}
+  wafer-ts@0.2.0:
+    resolution: {integrity: sha512-0tKunnQ1RTKW8H30NGxZeZoH/hi5xXY2JB9frdgva6mrs3nROT7lQSn+W3dXq7JnklGpyDy6SPM+uDjKQZDjaQ==}
     engines: {node: '>=18'}
     peerDependencies:
       happy-dom: '>=15'
@@ -1869,7 +1866,7 @@ snapshots:
     optionalDependencies:
       typescript: 5.9.3
 
-  wafer-ts@file:../wafer-ts(happy-dom@21.0.4):
+  wafer-ts@0.2.0(happy-dom@21.0.4):
     optionalDependencies:
       happy-dom: 21.0.4
 

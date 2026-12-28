@@ -29,8 +29,8 @@ test("AgentRouter account login posts only the configured credential and reports
   assert.equal(login.request.method, "POST");
   assert.equal(login.request.headers.get("content-type"), "application/json");
   assert.equal(login.request.headers.get("authorization"), null);
-  assert.equal(login.request.headers.get("user-agent"), "codex_cli_rs/0.179.0 (Windows; x86_64) WindowsTerminal");
-  assert.equal(login.request.headers.get("x-global"), "global");
+  assert.notEqual(login.request.headers.get("user-agent"), "codex_cli_rs/0.179.0 (Windows; x86_64) WindowsTerminal");
+  assert.equal(login.request.headers.get("x-global"), null);
   assert.equal(login.init.redirect, "error");
   const body = await login.request.json();
   assert.deepEqual(Object.keys(body).sort(), [["pass", "word"].join(""), "username"].sort());
@@ -73,7 +73,7 @@ test("AgentRouter account login rejects malformed credentials without requests",
   assert.equal(calls, 0);
 });
 
-test("AgentRouter account login completes the legacy WAF challenge with the configured user agent", async (t) => {
+test("AgentRouter account login completes the legacy WAF challenge without the configured user agent", async (t) => {
   const challenge = "<script>var arg1 = '0123456789ABCD3F0123456789abcdef01234567'; acw_sc__v2();</script>";
   const cookie = "acw_sc__v2=02c7186598ab1a508a4f6064e4fa746323ab17c6";
   const { requests, run } = await runWith(t, (url, request) => {
@@ -88,5 +88,5 @@ test("AgentRouter account login completes the legacy WAF challenge with the conf
   assert.deepEqual(await run, { outcome: "claimed", message: "AgentRouter：站点确认本次登录签到成功，新增额度已到账" });
   assert.deepEqual(requests.map(({ url }) => url.pathname), ["/api/status", "/api/status", "/api/user/login"]);
   assert.equal(requests[1].request.headers.get("cookie"), cookie);
-  assert.equal(requests[1].request.headers.get("user-agent"), "codex_cli_rs/0.179.0 (Windows; x86_64) WindowsTerminal");
+  assert.notEqual(requests[1].request.headers.get("user-agent"), "codex_cli_rs/0.179.0 (Windows; x86_64) WindowsTerminal");
 });

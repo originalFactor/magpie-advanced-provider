@@ -65,7 +65,8 @@ function amount(value: unknown, allowNegative = false) {
   if (Number.isFinite(number) && (allowNegative || number >= 0)) return number;
 }
 
-async function waferFetch(url: URL, options: UpstreamRequestInit, headers?: Headers, state?: WafState) {
+async function balanceFetch(url: URL, options: UpstreamRequestInit, headers: Headers, state?: WafState) {
+  if (!state) return fetch(url, { ...options, headers });
   const fetchImpl: WafFetchHandler = (input, init) => fetch(input, { ...init,
     ...(options.protocol === undefined ? {} : { protocol: options.protocol }),
     ...(options.tls === undefined ? {} : { tls: options.tls }),
@@ -76,12 +77,12 @@ async function waferFetch(url: URL, options: UpstreamRequestInit, headers?: Head
     signal: options.signal,
     redirect: options.redirect,
     cache: options.cache,
-    headers: headers ?? options.headers,
-  }, { fetchImpl, ...(state ? { state } : {}) });
+    headers,
+  }, { fetchImpl, state });
 }
 
 async function newapiBalance(base: string, headers: Headers, options: RequestInit, state?: WafState) {
-  const response = await waferFetch(new URL("api/user/self", base), { ...options, redirect: "error" }, headers, state);
+  const response = await balanceFetch(new URL("api/user/self", base), { ...options, redirect: "error" }, headers, state);
   const { body, content } = await responseBody(response);
   if (!response.ok && response.status !== 401) throw httpFailure(response, body, content);
   const userId = headers.get("new-api-user");
@@ -103,7 +104,7 @@ async function newapiBalance(base: string, headers: Headers, options: RequestIni
 }
 
 async function sub2apiBalance(base: string, headers: Headers, options: RequestInit, state?: WafState) {
-  const response = await waferFetch(new URL("usage", base), { ...options, redirect: "error" }, headers, state);
+  const response = await balanceFetch(new URL("usage", base), { ...options, redirect: "error" }, headers, state);
   const { body, content } = await responseBody(response);
   if (!response.ok) throw httpFailure(response, body, content);
   if (!body || body.error || body.success === false || body.isValid === false) throw new UpstreamBalanceError(bodyError(body)?.trim() || "上游返回无效余额数据", content);
@@ -124,7 +125,7 @@ async function billingBalance(base: string, headers: Headers, options: RequestIn
   usageURL.searchParams.set("start_date", "1970-01-01");
   usageURL.searchParams.set("end_date", new Date(Date.now() + 86400000).toISOString().slice(0, 10));
   const read = async (url: URL) => {
-    const response = await waferFetch(url, { ...options, redirect: "error" }, headers, state);
+    const response = await balanceFetch(url, { ...options, redirect: "error" }, headers, state);
     const { body, content } = await responseBody(response);
     if (!response.ok) throw httpFailure(response, body, content);
     return { body, content };
@@ -156,8 +157,8 @@ export async function providerUsage(config: ProviderConfig & { id: string }): Pr
   if (!keys.length) return { windows: [] };
   const base = new URL(providerBaseURLs(config)[0]);
   const signal = AbortSignal.timeout(TIMEOUT_MS);
-  const wafState = createWafState();
   const newapi = style === "newapi" || style === "anyrouter";
+  const fixedHeaders = config.balanceUseWafer ? {} : config.headers ?? {};
   const options = { signal,
     ...(style === "anyrouter" ? { cache: "no-store" as const } : {}),
     ...(config.http1Only === true ? { protocol: "http1.1" } : {}),
@@ -182,8 +183,9 @@ export async function providerUsage(config: ProviderConfig & { id: string }): Pr
       const { key, user_id } = keys[index];
       try {
         if (signal.aborted) throw signal.reason ?? new Error("余额查询超时：共享请求时限已到");
-        const headers = style === "anyrouter" ? await anyRouterHeaders(options, true)
-          : newapi ? new Headers(config.headers) : accountHeaders(config.headers ?? {}, key, "chat");
+        const wafState = config.balanceUseWafer ? createWafState() : undefined;
+        const headers = style === "anyrouter" && wafState ? await anyRouterHeaders(options, true)
+          : newapi ? new Headers(fixedHeaders) : accountHeaders(fixedHeaders, key, "chat");
         if ("outcome" in headers) throw new UpstreamBalanceError(headers.message, headers.responseContent);
         if (newapi) {
           headers.delete("x-api-key"); headers.delete("api-key"); headers.delete("new-api-user");

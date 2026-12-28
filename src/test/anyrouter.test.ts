@@ -68,7 +68,7 @@ test("AnyRouter registers and selects balance and check-in credentials independe
 test("AnyRouter pairs each system token with a fresh cookie and only reads user/self", async (t) => {
   const pages = [challenge, `<script>var arg1 = "0123456789abcdef0123456789ABCDEF01234567"; acw_sc__v2();</script>`];
   const calls = panel(t, (_, { headers }) => ok({ quota: headers.get("authorization") === "system-a" ? "625000" : -250000 }), () => pages.shift());
-  const config = options({ checkin: false, headers: { cookie: "stale", "new-api-user": "99", "x-api-key": "model-key" },
+  const config = options({ checkin: false, balanceUseWafer: true, headers: { cookie: "stale", "new-api-user": "99", "x-api-key": "model-key" },
     key: [provider.key, { keys: ["b", "c"], balance_key: "system-b" }] });
   const { auth } = await plugin({}, config);
   assert.equal(calls.length, 0);
@@ -131,7 +131,7 @@ test("AnyRouter checks today before claiming once and converts the actual award"
 
 test("AnyRouter withholds account credentials and API keys when the homepage challenge is invalid", async (t) => {
   const calls = panel(t, () => assert.fail(), () => "<script>var arg1 = 'private';</script>");
-  const hooks = prepareRuntime(options());
+  const hooks = prepareRuntime(options({ balanceUseWafer: true }));
   assert.equal((await hooks.checkin("anyrouter", "key-1")).outcome, "captcha");
   const result = await hooks.usage("anyrouter", "key-1");
   assert.deepEqual(result.windows, []);
@@ -186,7 +186,7 @@ test("AnyRouter never falls back to login or model billing on additional verific
   assert.match(unavailable.error, /JSON 解析失败/);
   assert.equal(unavailable.results?.[0].error?.responseContent, "private");
   assert.doesNotMatch(JSON.stringify(unavailable), /fixture|system-a|model-key/);
-  assert.deepEqual(calls.map(({ url }) => url.pathname), ["/", "/", "/api/status", "/", "/", "/api/user/self"]);
+  assert.deepEqual(calls.map(({ url }) => url.pathname), ["/", "/", "/api/status", "/api/user/self"]);
 });
 
 test("AnyRouter pools only query distinct explicit system credentials", async (t) => {

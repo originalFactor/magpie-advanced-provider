@@ -840,7 +840,7 @@ test("balance queries send the merged global-template-provider headers", async (
     return Response.json(url.pathname.endsWith("subscription") ? { hard_limit_usd: 10 } : { total_usage: 100 });
   });
   const options = { global: { headers: { "x-layer": "global", "x-global": "global" } },
-    templates: { shared: { headers: { "x-layer": "template", "x-template": "template" } } },
+    templates: { shared: { headers: { "X-Layer": "template", "x-template": "template" } } },
     providers: { billing: { ...base, templates: ["shared"], headers: { "x-layer": "provider", "x-provider": "provider" } } } };
   const hooks = await plugin(client, options);
   assert.deepEqual((await hooks.auth.usage()).windows, windowFor(9).windows);
@@ -852,6 +852,18 @@ test("balance queries send the merged global-template-provider headers", async (
     assert.equal(headers.get("x-layer"), "provider", path);
     assert.equal(headers.get("authorization"), "Bearer configured-key", path);
   }
+});
+
+test("wafer balance requests use only account auth and protocol headers", async (t) => {
+  mockFetch(t, async (_, init) => {
+    assert.equal(init.headers.get("x-custom"), null);
+    assert.equal(init.headers.get("cookie"), null);
+    assert.equal(init.headers.get("authorization"), "Bearer configured-key");
+    return Response.json({ remaining: 9 });
+  });
+  const hooks = await plugin(client, { providers: { billing: { ...base, balance: "sub2api", balanceUseWafer: true,
+    headers: { "x-custom": "private", cookie: "private" } } } });
+  assert.deepEqual((await hooks.auth.usage()).windows, windowFor(9).windows);
 });
 
 test("native usage remains isolated across provider slots", async (t) => {
