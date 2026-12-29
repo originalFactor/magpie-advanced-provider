@@ -1564,13 +1564,13 @@ async function testFallback() {
   await restartService();
   fallbackStart = fallbackAttempts.length;
   await startGateway();
-  // Startup discovery exhausts the candidates, then reads each key's list once.
-  // Every later refresh starts with the winning pair and re-reads each key.
+  // Startup discovery exhausts the candidates, then queries the remaining key.
+  // Every later refresh reuses the winning response and tries both bases for the remaining key.
   const discovered = fallbackAttempts.slice(fallbackStart);
   const expectedAttempts = (pairs: string[]) => pairs.map((pair) => ({ pair, method: "GET", path: "/v1/models" }));
-  const startup = [...initialPairs, ...initialPairs];
+  const startup = [...initialPairs, ...initialPairs.slice(0, 2)];
   assert.deepEqual(discovered.slice(0, startup.length), expectedAttempts(startup));
-  const rest = discovered.slice(startup.length), perRefresh = [initialPairs[3], ...initialPairs];
+  const rest = discovered.slice(startup.length), perRefresh = [initialPairs[3], ...initialPairs.slice(0, 2)];
   assert.equal(rest.length % perRefresh.length, 0, "model refresh must start with the winning pair and re-read every key");
   for (let i = 0; i < rest.length; i += perRefresh.length)
     assert.deepEqual(rest.slice(i, i + perRefresh.length), expectedAttempts(perRefresh));

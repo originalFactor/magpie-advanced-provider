@@ -93,7 +93,9 @@ export interface ProviderConfig extends JsonObject {
   diagnostics?: boolean;
   http1Only?: boolean;
   rejectUnauthorized?: boolean;
+  modelCacheHours?: number;
   catalogCacheHours?: number;
+  balanceCacheMinutes?: number;
   enableWebSocket?: boolean;
   enableSearch?: boolean;
   enableAlphaSearch?: boolean;
@@ -423,7 +425,10 @@ export function providerSettings(raw: JsonObject, id: string) {
   if (config.responses?.enabled !== undefined && typeof config.responses.enabled !== "boolean") throw new Error("responses.enabled 必须是布尔值");
   if (config.diagnostics !== undefined && typeof config.diagnostics !== "boolean") throw new Error("diagnostics must be a boolean");
   if (config.http1Only !== undefined && typeof config.http1Only !== "boolean") throw new Error("http1Only 必须是布尔值");
-  if (config.catalogCacheHours !== undefined && (!Number.isSafeInteger(config.catalogCacheHours) || config.catalogCacheHours < 0 || config.catalogCacheHours > 8760)) throw new Error("catalogCacheHours 必须是 0–8760 的整数");
+  for (const [key, max] of [["modelCacheHours", 8760], ["catalogCacheHours", 8760], ["balanceCacheMinutes", 525600]] as const) {
+    const value = config[key];
+    if (value !== undefined && (!Number.isSafeInteger(value) || value < 0 || value > max)) throw new Error(`${key} 必须是 0–${max} 的整数`);
+  }
   if (config.balanceUseWafer !== undefined && typeof config.balanceUseWafer !== "boolean") throw new Error("balanceUseWafer 必须是布尔值");
   const balance = balanceStyle(config);
   rejectProviderBalanceKey(config, id);

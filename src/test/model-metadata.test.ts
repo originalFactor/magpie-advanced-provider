@@ -123,5 +123,5 @@ test("array and discovered models expose the same native metadata while object c
   assert.equal(cfg.provider.custom.models.alias.reasoning, false);
   const given = { alias: { sentinel: true } };
   assert.equal(await hooks.provider.models({ models: given }), given);
-  assert.equal(publicCalls, 1); assert.equal(upstreamCalls, 6);
+  assert.equal(publicCalls, 1); assert.equal(upstreamCalls, 3, "registration reuses the lists returned by the model hooks");
 });

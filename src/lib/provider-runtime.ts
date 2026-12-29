@@ -1,3 +1,4 @@
+import { RefreshCache } from "./refresh-cache.ts";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -222,9 +223,10 @@ export interface ProviderRuntime {
   retire(): Promise<void>;
   registration(id: string, signal: AbortSignal): Promise<{ models: ModelMap }>;
   models(id: string, keyId: string, signal: AbortSignal): Promise<ModelMap>;
-  usage(id: string, keyId: string): Promise<ProviderUsage>;
+  hasAccount(id: string, keyId: string): boolean;
+  usage(id: string, keyId: string, force?: boolean): Promise<ProviderUsage>;
   checkin(id: string, keyId: string, provider?: unknown): Promise<CheckinResult>;
-  overview(): Promise<{ providerId: string; providerName: string; keyId: string; accountName: string; history: RequestHistoryBucket[]; checkin: { enabled: boolean; eligible: boolean; result?: CheckinResult } ; usage: ProviderUsage }[]>;
+  overview(): Promise<{ providerId: string; providerName: string; keyId: string; accountName: string; history: RequestHistoryBucket[]; checkin: { enabled: boolean; eligible: boolean; result?: CheckinResult } ; usage: ProviderUsage; balanceEnabled?: boolean }[]>;
   failures?(): Promise<FailureHistoryRecord[]>;
   forward(id: string, keyId: string, request: Request): Promise<Response>;
   takeoverCatalog?(): Promise<Record<string, { sourceAlias: string; providers: string[]; protocols: string[]; protocol: Protocol }>>;
@@ -234,10 +236,11 @@ interface RuntimeProvider {
   descriptor: ProviderDescriptor;
   registration(signal: AbortSignal): Promise<{ models: ModelMap }>;
   models(keyId: string, signal: AbortSignal): Promise<ModelMap>;
-  rawModels(keyId: string, signal?: AbortSignal): Promise<ModelMap>;
-  usage(keyId: string): Promise<ProviderUsage>;
+  rawModels(keyId: string, signal?: AbortSignal, force?: boolean, refreshCatalog?: boolean): Promise<ModelMap>;
+  hasAccount(keyId: string): boolean;
+  usage(keyId: string, force?: boolean): Promise<ProviderUsage>;
   checkin(keyId: string, provider?: unknown): Promise<CheckinResult>;
-  overview(): Promise<{ keyId: string; accountName: string; history: RequestHistoryBucket[]; checkin: { enabled: boolean; eligible: boolean; result?: CheckinResult }; usage: ProviderUsage }[]>;
+  overview(): Promise<{ keyId: string; accountName: string; history: RequestHistoryBucket[]; checkin: { enabled: boolean; eligible: boolean; result?: CheckinResult }; usage: ProviderUsage; balanceEnabled?: boolean }[]>;
   failures?(): Promise<FailureHistoryRecord[]>;
   forward(keyId: string, request: Request): Promise<Response>;
   forwardWithKey(keyId: string, key: string, request: Request): Promise<Response>;
@@ -355,6 +358,11 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
     if (entry?.config.enableWebSocket === true && protocolOf(entry.config) === "responses") webSockets.set(entry.id, createUpstreamWebSocket());
   }
   const providers = new Map<string, RuntimeProvider>();
+  const stop = new AbortController();
+  const caches = new Set<{ subscribe(listener: () => void): () => void }>();
+  const balanceCaches = new Set<RefreshCache<ProviderUsage>>();
+  const unsubscribe: (() => void)[] = [];
+  let activated = false;
   const usageLimit = createLimiter(OVERVIEW_USAGE_CONCURRENCY);
   const runtimeProviders = prepared.map((entry) => entry ? prepareProvider(entry, scheduledCheckinResults.get(entry.id) ?? new Map()) : null);
   runtimeProviders.forEach((provider) => { if (provider) providers.set(provider.descriptor.id, provider); });
@@ -375,7 +383,7 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
           const keys: string[] = Array.isArray(raw) ? raw.filter((value): value is string => typeof value === "string") : typeof raw === "string" ? [raw] : [];
           return {
             keyId: account.keyId, authKey: account.authKey, keys,
-            models: (signal?: AbortSignal) => runtime.rawModels(account.keyId, signal),
+            models: (signal, force, refreshCatalog) => runtime.rawModels(account.keyId, signal, force, refreshCatalog),
             forward: (key: string, request: Request) => runtime.forwardWithKey(account.keyId, key, request),
           };
         }),
@@ -388,6 +396,7 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
       registration: (signal) => router.registration(signal),
       models: (_keyId, signal) => router.models(signal),
       rawModels: () => router.models(),
+      hasAccount: () => false,
       usage: async () => ({ windows: [] }),
       checkin: async () => ({ outcome: "inactive", message: "接管路由模式不提供供应商签到" }),
       overview: async () => [],
@@ -414,18 +423,15 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
     // each account's provider.models hook narrows it to its own key/pool.
     const declaredModels: ModelMap = discoverModels ? {} : registerModels(first.settings.models, first.settings.protocol);
     const hasPrivateModelHeaders = Object.values(declaredModels).some(model => model.headers && Object.keys(model.headers).length > 0);
-    // Share concurrent lookups, but don't retain completed lists: Magpie's model
-    // refresh must observe the current upstream list on every request.
-    const discovering = new Map<string, Promise<ModelMap>>();
-    const discover = (held: typeof first, signal?: AbortSignal) => {
-      const { account } = held;
-      if (!discovering.has(account.authKey)) {
-        const pending = fetchModels(account.config, held.upstream, signal);
-        discovering.set(account.authKey, pending);
-        pending.finally(() => { if (discovering.get(account.authKey) === pending) discovering.delete(account.authKey); }).catch(() => {});
-      }
-      return discovering.get(account.authKey)!;
-    };
+    const catalog = enrichMetadata ? loadModelCatalog.entry((config.catalogCacheHours ?? 24) * 3600000) : undefined;
+    if (catalog) caches.add(catalog);
+    const lists = new Map<string, RefreshCache<ModelMap>>();
+    if (discoverModels) for (const held of accounts) {
+      const list = new RefreshCache((config.modelCacheHours ?? 24) * 3600000, signal =>
+        fetchModels(held.account.config, held.upstream, signal ? AbortSignal.any([stop.signal, signal]) : stop.signal));
+      lists.set(held.account.keyId, list);
+      caches.add(list);
+    }
     const availableModels = (models: ModelMap, account: ProviderAccount) => {
       let filtered: ModelMap | undefined;
       for (const [name, model] of Object.entries(models)) {
@@ -437,11 +443,14 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
       }
       return filtered ?? models;
     };
-    async function registeredModels(held: typeof first, signal?: AbortSignal) {
-      const models = discoverModels ? registerModels(await discover(held, signal), held.settings.protocol) : declaredModels;
-      if (!enrichMetadata) return models;
-      const catalog = await loadModelCatalog((config.catalogCacheHours ?? 24) * 3600000);
-      return enrichModels(models, config, catalog);
+    async function registeredModels(held: typeof first, signal?: AbortSignal, force = false, refreshCatalog = false) {
+      if (!catalog) return declaredModels;
+      const list = lists.get(held.account.keyId);
+      const [discovered, metadata] = await Promise.all([
+        list?.read(force, signal),
+        catalog.read(refreshCatalog),
+      ]);
+      return enrichModels(discovered ? registerModels(discovered, held.settings.protocol) : declaredModels, config, metadata);
     }
     const history = new Map<string, Map<number, RequestHistoryBucket>>();
     let historyWarningShown = false;
@@ -466,6 +475,18 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
     };
     const checkinResults = scheduledCheckinResults;
     const overviewAccounts = accounts.flatMap(({ account }) => Array.isArray(account.config.key) ? poolMembers(account) : [account]);
+    const balances = new Map<string, RefreshCache<ProviderUsage>>();
+    for (const item of new Set([...overviewAccounts, ...accounts.map(held => held.account)])) {
+      if (!descriptor.usage || !providerBalanceCredentials(item.config, id).length) continue;
+      const balance = new RefreshCache((config.balanceCacheMinutes ?? 30) * 60_000, () =>
+        usageLimit(() => {
+          stop.signal.throwIfAborted();
+          return providerUsage(item.config, stop.signal);
+        }), result => !result.error);
+      balances.set(item.keyId, balance);
+      // Pool totals are used only by the host. Start polling them on demand.
+      if (!Array.isArray(item.config.key)) balanceCaches.add(balance);
+    }
     const overviewById = new Map(overviewAccounts.map(account => [account.keyId, account]));
     const historyId = (account: ProviderAccount) => {
       const pool = parseVirtualPoolKeyId(account.keyId);
@@ -606,11 +627,17 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
       },
       async models(keyId: string, signal: AbortSignal) {
         const held = byKeyId.get(keyId)!;
-        return publicModels(availableModels(await registeredModels(held, signal), held.account));
+        return publicModels(availableModels(await registeredModels(held, signal, true), held.account));
       },
-      async usage(keyId: string) {
-        const account = overviewById.get(keyId) ?? byKeyId.get(keyId)!.account;
-        return providerUsage(account.config);
+      hasAccount: keyId => overviewById.has(keyId) || byKeyId.has(keyId),
+      async usage(keyId: string, force = false) {
+        const balance = balances.get(keyId);
+        if (!balance) return { windows: [] };
+        if (!balanceCaches.has(balance)) {
+          balanceCaches.add(balance);
+          if (activated) unsubscribe.push(balance.subscribe(() => {}));
+        }
+        return balance.read(force);
       },
       async checkin(keyId: string, provider?: unknown): Promise<CheckinResult> {
         const account = overviewById.get(keyId) ?? byKeyId.get(keyId)!.account;
@@ -641,13 +668,20 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
             keyId: item.keyId, accountName: item.config.name ?? item.keyId,
             history: await readHistory(historyId(item)),
             checkin: { enabled: !!item.config.checkin, eligible: !!item.config.checkin && hasCheckinCredential(item.config), ...(result === undefined ? {} : { result }) },
-            usage: await usageLimit(() => providerUsage(item.config)),
+            usage: balances.get(item.keyId)?.peek() ?? { windows: [] },
+            balanceEnabled: balances.has(item.keyId),
           };
         }));
       },
-      async rawModels(keyId: string, signal?: AbortSignal) {
+      async rawModels(keyId: string, signal?: AbortSignal, force = false, refreshCatalog = false) {
         const held = byKeyId.get(keyId)!;
-        return availableModels(await registeredModels(held, signal), held.account);
+        try {
+          return availableModels(await registeredModels(held, signal, force, refreshCatalog), held.account);
+        } catch (error) {
+          // A failed forced discovery must not remove a working takeover route.
+          if (!force || signal?.aborted || !lists.get(keyId)?.peek()) throw error;
+          return availableModels(await registeredModels(held, signal), held.account);
+        }
       },
       forward: (keyId, request) => forwardTracked(keyId, request),
       forwardWithKey: (keyId, key, request) => forwardTracked(keyId, request, key),
@@ -729,12 +763,18 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
     registrationShape,
     slots,
     activate() {
-      if (retirement || scheduler || !jobs.length) return;
+      if (retirement || activated) return;
+      activated = true;
+      for (const balance of balanceCaches) unsubscribe.push(balance.subscribe(() => {}));
+      for (const cache of caches) unsubscribe.push(cache.subscribe(() => takeoverRouter?.invalidateCatalog()));
+      if (!jobs.length) return;
       scheduler = new CheckinScheduler(jobs);
       scheduler.start();
     },
     retire() {
       scheduler?.stop();
+      for (const cancel of unsubscribe.splice(0)) cancel();
+      stop.abort();
       return retirement ??= (async () => {
         if (active) await drained.promise;
         try { await scheduler?.close(); } catch {}
@@ -759,7 +799,8 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
     },
     registration: (id, signal) => run(id, p => p.registration(signal)),
     models: (id, keyId, signal) => run(id, p => p.models(keyId, signal)),
-    usage: (id, keyId) => run(id, p => p.usage(keyId)),
+    hasAccount: (id, keyId) => providers.get(id)?.hasAccount(keyId) ?? false,
+    usage: (id, keyId, force) => run(id, p => p.usage(keyId, force)),
     checkin: (id, keyId, provider) => run(id, p => p.checkin(keyId, provider)),
     overview: async () => (await Promise.all([...providers.entries()].filter(([id]) => id !== TAKEOVER_PROVIDER_ID).map(async ([providerId, runtime]) =>
       (await runtime.overview()).map((account) => ({ providerId, providerName: runtime.descriptor.name, ...account }))))).flat(),
@@ -796,54 +837,43 @@ function collectModels(models: Map<string, ModelConfig>, body: JsonObject) {
 // A bounded startup request; failures leave registration intact and can be
 // retried by Magpie's model refresh. Never include upstream bodies or keys in errors.
 async function fetchModels(config: ProviderAccount["config"], upstream: UpstreamFallback, signal?: AbortSignal) {
-  const timeout = AbortSignal.timeout(60000);
+  const timeout = AbortSignal.timeout(12_000);
+  const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
   const headers = new Headers(config.headers ?? {});
   const isPool = Array.isArray(config.key) && config.key.length > 1;
   const models = new Map<string, ModelConfig>();
 
-  // 账号池：首先通过 upstream.fetch 获取第一个成功的 key（更新 fallback 队列），
-  // 然后为其他 keys 单独尝试，聚合所有成功的 models
   if (isPool) {
     const keys = providerCredentials(config, config.id);
     const bases = providerBaseURLs(config);
     const protocol = protocolOf(config);
-
-    // 第一步：使用 upstream.fetch 获取任意成功的 models（更新 fallback 队列）
+    const options = {
+      redirect: "error" as const, signal: deadline,
+      ...(config.http1Only === true ? { protocol: "http1.1" as const } : {}),
+      ...(config.rejectUnauthorized === false ? { tls: { rejectUnauthorized: false } } : {}),
+    };
+    // Only the primary lookup mutates the shared fallback order.
+    let primary: string | undefined;
     try {
-      const response = await upstream.fetch(new URL("models", bases[0]), {
-        headers, redirect: "error", signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-        ...(config.http1Only === true ? { protocol: "http1.1" } : {}),
-        ...(config.rejectUnauthorized === false ? { tls: { rejectUnauthorized: false } } : {}),
-      });
+      const response = await upstream.fetch(new URL("models", bases[0]), { ...options, headers },
+        undefined, undefined, key => { primary = key; });
       if (response.ok) collectModels(models, await response.json());
-    } catch {
-      // Primary fetch 失败，继续尝试其他 keys
-    }
+      else void response.body?.cancel().catch(() => {});
+    } catch { /* The other keys may still be available. */ }
 
-    // 第二步：为其他 keys 单独尝试，聚合 models（不影响 fallback 队列）
-    // 只有当 keys 多于 1 个时才需要聚合其他 keys 的 models
-    if (keys.length > 1) {
-      for (const key of keys) {
-        for (const base of bases) {
-          try {
-            const keyHeaders = accountHeaders(headers, key, protocol);
-            const response = await fetch(new URL("models", base), {
-              headers: keyHeaders, redirect: "error", signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-              ...(config.http1Only === true ? { protocol: "http1.1" } : {}),
-              ...(config.rejectUnauthorized === false ? { tls: { rejectUnauthorized: false } } : {}),
-            });
-            if (response.ok) {
-              collectModels(models, await response.json());
-              break; // 该 key 成功后停止尝试其他 baseURLs
-            } else {
-              await response.body?.cancel().catch(() => {});
-            }
-          } catch {
-            // 该 baseURL 失败，尝试下一个
-          }
-        }
+    const limit = createLimiter(8);
+    const results = await Promise.all(keys.filter(key => !models.size || key !== primary).map(key => limit(async () => {
+      for (const base of bases) {
+        if (deadline.aborted) break;
+        try {
+          const response = await fetch(new URL("models", base), { ...options, headers: accountHeaders(headers, key, protocol) });
+          if (response.ok) return await response.json();
+          void response.body?.cancel().catch(() => {});
+        } catch { /* Try the next address for this key. */ }
       }
-    }
+    })));
+    // Merge in configuration order, independent of network completion order.
+    for (const body of results) if (body) collectModels(models, body);
 
     if (models.size === 0) throw new DiscoveryError(`${config.id}: 账号池所有 keys 获取 /models 均失败，请检查上游连接或手动配置 models`);
     return modelMap(Object.fromEntries(models));
@@ -853,7 +883,7 @@ async function fetchModels(config: ProviderAccount["config"], upstream: Upstream
   let response;
   try {
     response = await upstream.fetch(new URL("models", providerBaseURLs(config)[0]), {
-      headers, redirect: "error", signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      headers, redirect: "error", signal: deadline,
       ...(config.http1Only === true ? { protocol: "http1.1" } : {}),
       ...(config.rejectUnauthorized === false ? { tls: { rejectUnauthorized: false } } : {}),
     });
@@ -862,7 +892,7 @@ async function fetchModels(config: ProviderAccount["config"], upstream: Upstream
     throw new DiscoveryError(`${config.id}: 获取 /models 失败（${reason}），请检查上游连接或手动配置 models`);
   }
   if (!response.ok) {
-    await response.body?.cancel();
+    void response.body?.cancel().catch(() => {});
     throw new DiscoveryError(`${config.id}: 获取 /models 失败（HTTP ${response.status}）`);
   }
   let body: JsonObject;

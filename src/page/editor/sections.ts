@@ -64,6 +64,11 @@ export function buildSections(provider: boolean, protocol: PageProtocol | undefi
       bool(["rejectUnauthorized"], "校验 HTTPS 证书", "关闭会跳过证书校验，仅用于自签名的开发环境。", { def: true }),
       { type: "int", path: ["timeoutMs"], label: "静默超时（ms）", min: 0, def: 120000, hint: "两个事件之间的最长等待，0 为不限。" },
     ] },
+    { title: "缓存", desc: "服务按设定周期在后台刷新。填 0 关闭定时刷新，每次查询时更新。", fields: [
+      { type: "int", path: ["modelCacheHours"], label: "模型列表（小时）", min: 0, max: 8760, def: 24 },
+      { type: "int", path: ["catalogCacheHours"], label: "Pi 模型目录（小时）", min: 0, max: 8760, def: 24 },
+      { type: "int", path: ["balanceCacheMinutes"], label: "余额（分钟）", min: 0, max: 525600, def: 30, hint: "概览页活跃时每 30 秒直接查询余额，手动刷新也会即时查询。" },
+    ] },
     { title: "重试", desc: "上游瞬时失败时按指数退避重试；网络异常、408、429 和 5xx 触发，2xx 后不重试。", fields: [
       { type: "int", path: ["retry", "maxRetries"], label: "单账号重试次数", min: 0, max: 20, def: 0, hint: "单个账号（非账号池）额外重试次数；0 关闭。" },
       { type: "int", path: ["retry", "pool", "sameKeyRetries"], label: "池内原地重试次数", min: 0, max: 20, def: 0, hint: "账号池每个 key 先按此次数原地退避重试，再换 key。" },

@@ -2331,3 +2331,46 @@ test("失败记录页按当天记录展示请求响应详情并支持筛选", as
   assert.doesNotMatch(text, /secret-key/);
   assert.match(text, /授权|请求体|上游原始响应/);
 });
+
+test("概览先展示缓存，慢账号不阻塞其他余额，活跃轮询直接刷新且切换范围不请求", async () => {
+  const slow = Promise.withResolvers<Response>();
+  let tick!: () => void;
+  let snapshots = 0, queries = 0;
+  const page = await loadPage(wrap(base), { overviewPage: true,
+    setInterval(fn, ms) { if (ms === 30000) tick = fn; return 1; },
+    fetch(url, init) {
+      if (url === "api/overview") {
+        snapshots++;
+        return Response.json({ accounts: ["slow", "fast"].map(keyId => ({
+          providerId: "main", keyId, accountName: keyId, balanceEnabled: true,
+          usage: { windows: [{ name: "缓存", balance: 9 }] },
+        })) });
+      }
+      if (url === "api/usage/refresh") {
+        queries++;
+        if (JSON.parse(String(init.body)).keyId === "slow") return slow.promise;
+        return Response.json({ windows: [{ name: "更新", balance: queries }] });
+      }
+      throw new Error(url);
+    },
+  });
+  await nextTurn();
+  assert.match(page.roots.main.textContent, /缓存: 9/);
+  assert.match(page.roots.main.textContent, /更新: 2/);
+  await page.all().find(el => el.attrs["aria-label"] === "请求统计时间范围")?.children[0].fire("click");
+  assert.equal(snapshots, 1);
+  tick();
+  await nextTurn();
+  assert.equal(queries, 3);
+  assert.match(page.roots.main.textContent, /更新: 3/);
+  slow.resolve(Response.json({ windows: [{ name: "迟到", balance: 4 }] }));
+  await nextTurn();
+  assert.match(page.roots.main.textContent, /迟到: 4/);
+  page.window.dispatchEvent(new page.window.Event("magpie-hide"));
+  tick();
+  await nextTurn();
+  assert.equal(snapshots, 2);
+  page.window.dispatchEvent(new page.window.Event("magpie-show"));
+  await nextTurn();
+  assert.equal(queries, 5);
+});

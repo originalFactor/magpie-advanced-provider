@@ -117,6 +117,9 @@ Get-Content -Raw -Encoding utf8 examples/options.jsonc |
 | `key` | 密钥、多账号或密钥池 |
 | `headers` | 按默认模板、引用模板声明顺序、供应商依次覆盖同名请求头，名称忽略大小写。经过 wafer-ts 时忽略此配置 |
 | `models` | 模型列表与别名；省略时从上游获取 |
+| `modelCacheHours` | 上游模型列表缓存及后台刷新间隔，默认 24 小时 |
+| `catalogCacheHours` | Pi 模型目录缓存及后台刷新间隔，默认 24 小时 |
+| `balanceCacheMinutes` | 余额缓存及后台刷新间隔，默认 30 分钟 |
 | `enableImageReadTool` | 将用户粘贴或上传的图片作为 `view_image` 工具结果发送，默认关闭。上游需支持在工具结果中接收图片 |
 | `maxMessages` | 消息数上限，`0` 或省略时关闭 |
 | `compactionMode` | 消息超限后使用 Responses 原生压缩（`responses`）、模型压缩（`model`）或本地打包（`pack`）。省略时按顺序尝试，`off` 关闭消息超限压缩 |
@@ -141,9 +144,11 @@ Get-Content -Raw -Encoding utf8 examples/options.jsonc |
 
 配置文件顶层的 `version` 当前为 `1`。服务启动时将无版本配置视为版本 0，把 `global` 中的 `telegramAccounts` 和 `takeoverRouting` 移到顶层，其余设置移入 `defaultTemplate`。校验通过后自动写回。导入旧文件时先迁移为草稿，点击“保存”后生效。完整选项见[配置示例](examples/options.jsonc)与[开发文档](docs/development.md)。
 
+在默认模板、命名模板或供应商的“缓存”区域调整刷新间隔。填 0 可关闭对应缓存和定时刷新。服务在内存中保存最近成功的结果，刷新期间继续提供旧值。Magpie 主动刷新模型列表时直接查询上游，接管路由页刷新还会更新 Pi 目录。
+
 ## 余额
 
-通过 Magpie 侧栏按账号显示余额。余额仅用于展示。
+通过 Magpie 侧栏按账号显示余额。余额仅用于展示。概览先显示本地统计、签到状态和已有余额，再逐账号更新。打开或回到概览、页面可见时每 30 秒、手动刷新余额时均直接查询上游。切换统计范围只更新图表。
 
 在配置页的“余额查询”中开启“通过 wafer-ts 查询余额”，或在默认模板、引用模板、供应商配置中设置 `balanceUseWafer: true`。开启后，AnyRouter 会先访问首页获取动态 Cookie。签到脚本和预设的 `ctx.fetch` 默认使用 wafer-ts，忽略 `headers` 和 `checkin.headers`，保留脚本显式传入的请求头。模型列表和推理请求始终跳过 wafer-ts。
 

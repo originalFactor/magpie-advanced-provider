@@ -125,10 +125,8 @@ async function usageRequest(req: IncomingMessage, res: ServerResponse, state: Se
     || typeof keyId !== "string" || !keyId.trim()) return fail(res, 400);
   const current = state.current;
   if (revision !== current.revision) return fail(res, 409, "配置已被修改，请刷新页面后刷新余额");
-  const provider = configurations(current.options).find((entry) => entry.id === providerId);
-  if (!provider || provider.enabled === false) return fail(res, 404, "供应商不存在或未启用");
-  if (!providerAccounts(provider, providerId).some((entry) => entry.keyId === keyId) && !resolveVirtualPoolAccount(provider, providerId, keyId)) return fail(res, 404, "账号不存在");
-  try { json(res, 200, await current.runtime.usage(providerId, keyId)); }
+  if (!current.runtime.hasAccount(providerId, keyId)) return fail(res, 404, "供应商或账号不存在");
+  try { json(res, 200, await current.runtime.usage(providerId, keyId, true)); }
   catch { fail(res, 502, "余额查询失败，请检查上游服务"); }
 }
 

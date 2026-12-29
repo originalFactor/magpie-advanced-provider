@@ -89,7 +89,7 @@
       return;
     }
     if (msg.event === "theme" && object(msg.data)) paint(msg.data);
-    if (msg.event === "visibility" && !msg.data?.visible) dispatchEvent(new Event("magpie-hide"));
+    if (msg.event === "visibility") dispatchEvent(new Event(msg.data?.visible ? "magpie-show" : "magpie-hide"));
   });
   void handshake();
 })();

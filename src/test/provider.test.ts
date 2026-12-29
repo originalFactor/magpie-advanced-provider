@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { before, after, test } from "node:test";
 import plugin, { Provider02, Provider03 } from "./runtime-fixture.ts";
-import { configurations } from "../lib/provider-runtime.ts";
+import { configurations, prepareRuntime } from "../lib/provider-runtime.ts";
 import { apiBase, providerAccounts, providerSettings, accountHeaders } from "../lib/provider-config.ts";
 import { type HostConfig, type HostInput } from "../lib/provider-plugin.ts";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -144,7 +144,7 @@ test("pool model discovery sends the merged headers with every key", async (t) =
       headers: { "x-provider": "provider" } } } });
   assert.deepEqual(Object.keys(await hooks.provider.models({})), ["model-a"]);
   const upstream = requests.filter((request) => request.url.startsWith("https://a.example"));
-  assert.deepEqual(upstream.map((request) => request.headers.get("authorization")), ["Bearer key-a", "Bearer key-a", "Bearer key-b"]);
+  assert.deepEqual(upstream.map((request) => request.headers.get("authorization")), ["Bearer key-a", "Bearer key-b"]);
   for (const { url, headers } of upstream) {
     assert.equal(headers.get("x-global"), "global", url);
     assert.equal(headers.get("x-template"), "template", url);
@@ -555,4 +555,59 @@ test("the registered provider loader relays native alpha search with configured 
   assert.equal(seen[0].init.headers.get("openai-project"), "configured-project");
   assert.equal(seen[0].init.headers.get("x-openai-actor-authorization"), null);
   assert.equal(seen[0].init.headers.get("x-oai-attestation"), "gateway-attestation");
+});
+
+test("模型和目录独立定时刷新，注册使用上次成功的模型，显式刷新绕过缓存", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  const original = globalThis.fetch;
+  const slow = Promise.withResolvers<Response>();
+  let lists = 0, catalogs = 0;
+  globalThis.fetch = async url => {
+    if (String(url).startsWith("https://pi.dev/")) {
+      catalogs++;
+      return Response.json({});
+    }
+    if (++lists === 2) return slow.promise;
+    return Response.json({ data: [{ id: "model-" + lists }] });
+  };
+  const runtime = prepareRuntime({ defaultTemplate: { modelCacheHours: 1, catalogCacheHours: 2, balance: false },
+    providers: { test: { ...inputs, key: "mock" } } });
+  t.after(async () => { globalThis.fetch = original; await runtime.retire(); });
+  runtime.activate();
+  const signal = new AbortController().signal;
+  const models = async () => Object.keys((await runtime.registration("test", signal)).models);
+  assert.deepEqual(await models(), ["model-1"]);
+  t.mock.timers.tick(3600000);
+  assert.equal(lists, 2);
+  assert.deepEqual(await models(), ["model-1"]);
+  slow.resolve(Response.json({ data: [{ id: "model-2" }] }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(await models(), ["model-2"]);
+  assert.equal(catalogs, 1);
+  t.mock.timers.tick(3600000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(catalogs, 2);
+  assert.deepEqual(await models(), ["model-3"]);
+  assert.deepEqual(Object.keys(await runtime.models("test", "key-1", signal)), ["model-4"]);
+  assert.deepEqual(await models(), ["model-4"]);
+});
+
+test("池内成功 key 只请求一次，其他 key 并行发现并按配置顺序合并", async t => {
+  const original = globalThis.fetch;
+  const calls: string[] = [];
+  const slow = Promise.withResolvers<Response>();
+  globalThis.fetch = async (url, init) => {
+    if (String(url).startsWith("https://pi.dev/")) return Response.json({});
+    const key = new Headers(init?.headers).get("authorization")!;
+    calls.push(key);
+    if (key === "Bearer second") return slow.promise;
+    return Response.json({ data: [{ id: key === "Bearer first" ? "a" : "c" }] });
+  };
+  const runtime = prepareRuntime({ providers: { test: { ...inputs, key: { keys: ["first", "second", "third"] } } } });
+  t.after(async () => { globalThis.fetch = original; await runtime.retire(); });
+  const registration = runtime.registration("test", new AbortController().signal);
+  await new Promise(resolve => setImmediate(resolve));
+  slow.resolve(Response.json({ data: [{ id: "b" }] }));
+  assert.deepEqual(calls, ["Bearer first", "Bearer second", "Bearer third"]);
+  assert.deepEqual(Object.keys((await registration).models), ["a", "b", "c"]);
 });

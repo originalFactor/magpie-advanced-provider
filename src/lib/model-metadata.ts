@@ -1,3 +1,4 @@
+import { RefreshCache } from "./refresh-cache.ts";
 import type { ModelMap, ProviderConfig } from "./provider-config.ts";
 import type { FetchImpl } from "./types.ts";
 
@@ -25,40 +26,24 @@ const MAX_CACHE_ENTRIES = 4;
 // Share the public catalog across provider slots, including concurrent startup.
 // Failed lookups are briefly cached so an offline catalog cannot stall every slot.
 export function createCatalogLoader(fetcher: FetchImpl = (...args) => fetch(...args)) {
-  const cache = new Map<number, { expires: number; pending?: Promise<Catalog> }>();
-  return (ttlMs = 86400000) => {
-    const now = Date.now();
-    let entry = cache.get(ttlMs);
-    if (!entry || now >= entry.expires) {
-      if (cache.size >= MAX_CACHE_ENTRIES) {
-        for (const [key, value] of cache) if (now >= value.expires) cache.delete(key);
-        while (cache.size >= MAX_CACHE_ENTRIES) {
-          const oldest = cache.keys().next().value;
-          if (oldest === undefined) break;
-          cache.delete(oldest);
-        }
-      }
-      entry = { expires: Infinity };
-      entry.pending = (async (): Promise<Catalog> => {
-        try {
-          const response = await fetcher(CATALOG_URL, { redirect: "error", signal: AbortSignal.timeout(4000) });
-          if (!response.ok) throw new Error("catalog unavailable");
-          const catalog: Catalog = await response.json();
-          if (!catalog || typeof catalog !== "object" || Array.isArray(catalog)) throw new Error("invalid catalog");
-          entry.expires = Date.now() + ttlMs;
-          return catalog;
-        } catch {
-          entry.expires = Date.now() + 60000;
-          return {};
-        }
-      })();
-      cache.set(ttlMs, entry);
-    } else {
-      cache.delete(ttlMs);
-      cache.set(ttlMs, entry);
+  const cache = new Map<number, RefreshCache<Catalog>>();
+  function entry(ttlMs: number) {
+    let item = cache.get(ttlMs);
+    cache.delete(ttlMs);
+    if (!item) {
+      item = new RefreshCache<Catalog>(ttlMs, async () => {
+        const response = await fetcher(CATALOG_URL, { redirect: "error", signal: AbortSignal.timeout(4000) });
+        if (!response.ok) throw new Error("catalog unavailable");
+        const catalog: Catalog = await response.json();
+        if (!catalog || typeof catalog !== "object" || Array.isArray(catalog)) throw new Error("invalid catalog");
+        return catalog;
+      }, undefined, {});
     }
-    return entry.pending!;
-  };
+    cache.set(ttlMs, item);
+    if (cache.size > MAX_CACHE_ENTRIES) cache.delete(cache.keys().next().value!);
+    return item;
+  }
+  return Object.assign((ttlMs = 86400000) => entry(ttlMs).read(), { entry });
 }
 
 export const loadModelCatalog = createCatalogLoader();

@@ -167,18 +167,24 @@ export function createHooks(slot: number, input: HostInput, client: ServiceClien
       // Check the captured revision before touching host credentials or config.
       let registration: { models: ModelMap } = { models: {} };
       let discoveryError: ControlError | undefined;
-      try { registration = await control(prefix + "/registration"); }
+      try { registration = await control(prefix + "/registration", { signal: AbortSignal.timeout(15_000) }); }
       catch (error) {
         if (!(error instanceof ControlError) || error.code !== "discovery_failed") throw error;
         discoveryError = error;
       }
       if (typeof input?.client?.auth?.set !== "function") throw new Error("Magpie client.auth.set is required for configured keys");
-      for (const account of accounts) {
-        await input.client.auth.set({ path: { id: account.authKey }, body: {
-          type: "api", key: reference(account.keyId), ...(account.name ? { accountId: account.name } : {}),
-          metadata: { autocompact: { keyId: account.keyId } },
-        } });
-      }
+      const auth = input.client.auth;
+      let next = 0;
+      const register = async () => {
+        while (next < accounts.length) {
+          const account = accounts[next++];
+          await auth.set!({ path: { id: account.authKey }, body: {
+            type: "api", key: reference(account.keyId), ...(account.name ? { accountId: account.name } : {}),
+            metadata: { autocompact: { keyId: account.keyId } },
+          } });
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(accounts.length, 8) }, register));
       cfg.provider ??= {};
       cfg.provider[id] = { name: descriptor.name, npm, api: baseURL,
         models: registerModels(registration.models, npm), searches: descriptor.searches,

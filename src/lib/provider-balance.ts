@@ -47,14 +47,15 @@ async function queryBalance(query: Promise<unknown>, signal: AbortSignal, custom
 
 // Deliberately independent from the inference fallback queue. Query every
 // normalized key, without rotating inference credentials or backup base URLs.
-export async function providerUsage(config: ProviderConfig & { id: string }): Promise<ProviderUsage> {
+export async function providerUsage(config: ProviderConfig & { id: string }, stop?: AbortSignal): Promise<ProviderUsage> {
   const style = balanceStyle(config);
   if (style === "none") return { windows: [] };
   const keys = providerBalanceCredentials(config, config.id);
   if (!keys.length) return { windows: [] };
   const base = new URL(providerBaseURLs(config)[0]);
   const preset = balancePresets.get(style);
-  const signal = AbortSignal.timeout(TIMEOUT_MS);
+  const timeout = AbortSignal.timeout(TIMEOUT_MS);
+  const signal = stop ? AbortSignal.any([stop, timeout]) : timeout;
   const fixedHeaders = config.balanceUseWafer ? {} : config.headers ?? {};
   const options = { signal,
     ...(config.http1Only === true ? { protocol: "http1.1" } : {}),

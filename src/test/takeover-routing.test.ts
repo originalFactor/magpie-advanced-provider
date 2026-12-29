@@ -567,3 +567,31 @@ test("跨协议工具调用经公开响应引用继续到同一会话", async (t
   assert.equal((messages[2].content as Record<string, unknown>[])[0].tool_use_id, "tool-1");
   await retireRuntime(runtimeOptions);
 });
+
+test("接管目录强制刷新期间可用旧路由，失败后保留账号，下一次成功后更新", async t => {
+  const slow = Promise.withResolvers<Response>();
+  let queries = 0, catalogs = 0;
+  await withMock(t, async input => {
+    if (String(input).startsWith("https://pi.dev/")) {
+      catalogs++;
+      return Response.json({});
+    }
+    queries++;
+    if (queries === 2) return slow.promise;
+    return Response.json({ data: [{ id: queries === 1 ? "original" : "updated" }] });
+  });
+  const runtime = prepareRuntime({ takeoverRouting: { enabled: true },
+    providers: { a: { baseURL: "https://a.example/v1", key: "mock-key", catalogCacheHours: 7, balance: false } } });
+  runtime.activate();
+  t.after(() => runtime.retire());
+  const registration = async () => Object.keys((await runtime.registration("advanced-provider", new AbortController().signal)).models);
+  assert.deepEqual(await registration(), ["original"]);
+  const refreshing = runtime.takeoverCatalog!();
+  assert.deepEqual(await registration(), ["original"]);
+  slow.resolve(new Response(null, { status: 503 }));
+  assert.deepEqual(Object.keys(await refreshing), ["original"]);
+  assert.deepEqual(Object.keys(await runtime.takeoverCatalog!()), ["updated"]);
+  assert.deepEqual(await registration(), ["updated"]);
+  assert.equal(queries, 3);
+  assert.equal(catalogs, 3);
+});

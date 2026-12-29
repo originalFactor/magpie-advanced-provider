@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import plugin, { Provider02, Provider03 } from "./runtime-fixture.ts";
+import { prepareRuntime } from "../lib/provider-runtime.ts";
 import { providerUsage } from "../lib/provider-balance.ts";
 import { providerAccounts, providerBalanceCredentials, providerSettings } from "../lib/provider-config.ts";
 import { createUpstreamFallback, type UpstreamFetch } from "../lib/upstream-fallback.ts";
@@ -940,4 +941,38 @@ test("native usage remains isolated across provider slots", async (t) => {
   const first = await plugin(client, options), second = await Provider02(client, options);
   assert.deepEqual((await first.auth.usage()).windows, windowFor(19).windows);
   assert.deepEqual((await second.auth.usage()).windows, windowFor(49).windows);
+});
+
+test("余额快照在后台刷新期间立即返回，强制刷新合并且失败保留旧值，停用后停止轮询", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  let calls = 0;
+  const slow = Promise.withResolvers<Response>();
+  mockFetch(t, async () => {
+    calls++;
+    if (calls === 2) return slow.promise;
+    if (calls === 3) return new Response(null, { status: 401 });
+    return Response.json({ data: { quota: 500000 } });
+  });
+  const runtime = prepareRuntime({ providers: { billing: { ...base, balance: "newapi", key: { key: base.key, balance_key: "test-wallet" } } } });
+  runtime.activate();
+  t.after(() => runtime.retire());
+  const usage = (force = false) => runtime.usage("billing", "key-1", force);
+  assert.deepEqual((await runtime.overview())[0].usage.windows, []);
+  assert.equal(calls, 0);
+  assert.equal((await usage()).windows[0].balance, 1);
+  t.mock.timers.tick(30 * 60_000 - 1);
+  assert.equal((await usage()).windows[0].balance, 1);
+  assert.equal(calls, 1);
+  t.mock.timers.tick(1);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls, 2);
+  const forced = usage(true);
+  assert.equal((await runtime.overview())[0].usage.windows[0].balance, 1);
+  slow.resolve(Response.json({ data: { quota: 1000000 } }));
+  assert.equal((await forced).windows[0].balance, 2);
+  assert.ok((await usage(true)).error);
+  assert.equal((await usage()).windows[0].balance, 2);
+  await runtime.retire();
+  t.mock.timers.tick(3600000);
+  assert.equal(calls, 3);
 });

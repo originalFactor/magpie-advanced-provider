@@ -413,6 +413,9 @@ declare var AutocompactLogic: PageLogic;
     if (cfg.messageLimitFormat !== undefined && !["line", "dialogue"].includes(cfg.messageLimitFormat)) add("messageLimitFormat", "必须是 line 或 dialogue");
     if (cfg.sessionRotationFormat !== undefined && !["off", "line", "dialogue", "newSession"].includes(cfg.sessionRotationFormat)) add("sessionRotationFormat", "必须是 off、dialogue、newSession 或 line");
     int("timeoutMs", cfg.timeoutMs, { min: 100 });
+    int("modelCacheHours", cfg.modelCacheHours, { min: 0, max: 8760 });
+    int("catalogCacheHours", cfg.catalogCacheHours, { min: 0, max: 8760 });
+    int("balanceCacheMinutes", cfg.balanceCacheMinutes, { min: 0, max: 525600 });
     if (cfg.retry !== undefined) {
       if (!isObj(cfg.retry)) add("retry", "必须是对象");
       else {

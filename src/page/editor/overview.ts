@@ -19,6 +19,7 @@ interface Account {
   history?: { at: number; successCount: number; failureCount: number }[];
   checkin?: PageObject;
   usage?: PageObject;
+  balanceEnabled?: boolean;
 }
 
 interface BalanceError { message?: string; responseContent?: unknown }
@@ -159,7 +160,23 @@ export default defineComponent({
     }
     watch(dialogOpen, syncDialog, { flush: "post" });
 
-    async function refresh(): Promise<void> {
+    const pending = ref(new Set<string>());
+    const identity = (account: Account) => account.providerId + "/" + account.keyId;
+    const queued = new Map<string, Account>();
+    let running = 0;
+    let hostHidden = false;
+    const visible = () => !hostHidden && !document.hidden;
+    function hide() {
+      hostHidden = true;
+      queued.clear();
+    }
+    function show() {
+      if (!hostHidden) return;
+      hostHidden = false;
+      refreshVisible();
+    }
+
+    async function refresh(checked?: Account): Promise<void> {
       if (refreshing.value) return;
       refreshing.value = true;
       const current = version;
@@ -170,6 +187,15 @@ export default defineComponent({
         if (state.sel.kind !== "overview" || current !== version) return;
         accounts.value = reply.accounts.filter((item): item is Account => isObj(item) && typeof item.providerId === "string" && typeof item.keyId === "string");
         failed.value = "";
+        if (checked) {
+          if (checked.balanceEnabled) void refreshBalance(checked);
+        } else if (visible()) {
+          for (const account of accounts.value) {
+            const id = identity(account);
+            if (account.balanceEnabled && !pending.value.has(id)) queued.set(id, account);
+          }
+          pollBalances();
+        }
       } catch (error) {
         if (state.sel.kind === "overview" && current === version) failed.value = `概览读取失败：${(error as Error).message}`;
       } finally {
@@ -177,20 +203,34 @@ export default defineComponent({
       }
     }
 
-    async function refreshBalance(card: AccountCard, target: HTMLButtonElement): Promise<void> {
-      if (target.disabled) return;
-      target.disabled = true;
-      target.className = "icon-button spinning";
+    function pollBalances() {
+      while (running < 4 && queued.size && visible()) {
+        const account = queued.values().next().value!;
+        running++;
+        void refreshBalance(account).finally(() => {
+          running--;
+          pollBalances();
+        });
+      }
+    }
+
+    async function refreshBalance(account: Account): Promise<void> {
+      const id = identity(account);
+      queued.delete(id);
+      if (pending.value.has(id)) return;
+      pending.value.add(id);
+      const current = version;
       try {
-        const response = await pageFetch("api/usage/refresh", { revision: chrome.revision, providerId: card.account.providerId, keyId: card.account.keyId });
+        const response = await pageFetch("api/usage/refresh", { revision: chrome.revision, providerId: account.providerId, keyId: account.keyId });
         const result = await response.json();
         if (!response.ok || !isObj(result)) throw new Error(isObj(result) && typeof result.error === "string" ? result.error : "余额刷新失败");
-        card.account.usage = result;
+        const target = accounts.value?.find(item => identity(item) === id);
+        if (current === version && target) target.usage = result;
       } catch (error) {
-        showStatus(`余额刷新失败：${(error as Error).message}`, "error");
+        const target = accounts.value?.find(item => identity(item) === id);
+        if (current === version && target) target.usage = { error: `余额刷新失败：${(error as Error).message}` };
       } finally {
-        target.disabled = false;
-        target.className = "icon-button";
+        pending.value.delete(id);
       }
     }
 
@@ -201,7 +241,9 @@ export default defineComponent({
         const response = await pageFetch("api/checkin/run", { revision: chrome.revision, providerId: card.account.providerId, keyId: card.account.keyId });
         const body = await response.json();
         if (!response.ok) throw new Error(isObj(body) && typeof body.error === "string" ? body.error : "签到失败");
-        await refresh();
+        await refresh(card.account);
+        target.disabled = !card.checkinEligible;
+        target.textContent = "立即签到";
       } catch (error) {
         target.disabled = !card.checkinEligible;
         target.textContent = "立即签到";
@@ -222,19 +264,30 @@ export default defineComponent({
           failures: chart.failures,
           option: chart.option,
           lastCheckin: checkinText(checkin),
-          balanceLines: balanceLines(account.usage),
+          get balanceLines() { return balanceLines(account.usage); },
           checkinEligible: checkin.eligible === true,
         };
       });
     });
 
+    function refreshVisible() {
+      if (!visible()) queued.clear();
+      else void refresh();
+    }
     onMounted(() => {
       version++;
       void refresh();
-      timer = setInterval(() => { void refresh(); }, 30_000);
+      addEventListener("magpie-hide", hide);
+      addEventListener("magpie-show", show);
+      document.addEventListener("visibilitychange", refreshVisible);
+      timer = setInterval(refreshVisible, 30_000);
     });
     onBeforeUnmount(() => {
       version++;
+      removeEventListener("magpie-hide", hide);
+      removeEventListener("magpie-show", show);
+      document.removeEventListener("visibilitychange", refreshVisible);
+      queued.clear();
       clearInterval(timer);
     });
 
@@ -245,7 +298,7 @@ export default defineComponent({
         actions: [h("div", { class: "overview-ranges", role: "group", "aria-label": "请求统计时间范围" },
           ranges.map(([value, label]) => h("button", {
             type: "button", class: `overview-range${range.value === value ? " active" : ""}`, "aria-pressed": String(range.value === value),
-            onClick: () => { if (range.value === value) return; range.value = value; void refresh(); },
+            onClick: () => { if (range.value === value) return; range.value = value; },
           }, label)))],
       }),
       accounts.value === null && !failed.value ? h("div", { class: "loading-state" }, h("span", { class: "spinner", "aria-hidden": "true" }), "正在读取账号状态…") : null,
@@ -266,8 +319,8 @@ export default defineComponent({
             h(Button, { variant: "outline", size: "sm", disabled: !card.checkinEligible, "aria-label": `${card.account.accountName} 立即签到`, onClick: (event: MouseEvent) => void runCheckin(card, event.currentTarget as HTMLButtonElement) }, "立即签到")),
           h("div", { class: "overview-balance" },
             h("div", { class: "overview-balance-head" }, h("strong", {}, "余额"),
-              h("button", { type: "button", class: "icon-button", title: `刷新 ${card.account.accountName} 余额`, "aria-label": `刷新 ${card.account.accountName} 余额`,
-                onClick: (event: MouseEvent) => void refreshBalance(card, event.currentTarget as HTMLButtonElement) }, h(Icon, { name: "refresh", size: 14 }))),
+              h("button", { type: "button", class: pending.value.has(identity(card.account)) ? "icon-button spinning" : "icon-button", disabled: pending.value.has(identity(card.account)), title: `刷新 ${card.account.accountName} 余额`, "aria-label": `刷新 ${card.account.accountName} 余额`,
+                onClick: () => refreshBalance(card.account) }, h(Icon, { name: "refresh", size: 14 }))),
             h("div", { class: "overview-balance-values" }, card.balanceLines.map((line) => line.kind === "window"
               ? h("p", { class: "hint" }, line.text)
               : line.kind === "error" ? h("div", { class: "overview-balance-error" },

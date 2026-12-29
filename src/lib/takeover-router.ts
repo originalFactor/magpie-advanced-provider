@@ -27,7 +27,7 @@ export interface TakeoverProviderView {
     keyId: string;
     authKey: string;
     keys: string[];
-    models(signal?: AbortSignal): Promise<ModelMap>;
+    models(signal?: AbortSignal, force?: boolean, refreshCatalog?: boolean): Promise<ModelMap>;
     forward(key: string, request: Request): Promise<Response>;
   }[];
 }
@@ -288,7 +288,6 @@ export class TakeoverRouter {
   private readonly providers: TakeoverProviderView[];
   private readonly store: SessionStore;
   private readonly started: Promise<void>;
-  private readonly providerModels = new Map<string, { promise: Promise<Map<string, ModelMap>>; expires: number }>();
   private readonly failureSink?: TakeoverFailureSink;
   private catalogCache?: Promise<Map<string, CatalogEntry>>;
   private readonly queues = new Map<string, Promise<void>>();
@@ -311,35 +310,22 @@ export class TakeoverRouter {
     };
   }
 
-  private loadProviderModels(provider: TakeoverProviderView, refresh = false) {
-    const cached = refresh ? undefined : this.providerModels.get(provider.id);
-    let pending = cached && cached.expires > Date.now() ? cached.promise : undefined;
-    if (!pending) {
-      pending = (async () => {
-        const accounts = new Map<string, ModelMap>();
-        await Promise.all(provider.accounts.map(async (account) => {
-          try { accounts.set(account.keyId, await account.models()); }
-          catch { /* Discovery failures only remove that account's automatic models. */ }
-        }));
-        return accounts;
-      })();
-      this.providerModels.delete(provider.id);
-      this.providerModels.set(provider.id, { promise: pending, expires: Date.now() + 10 * 60_000 });
-      while (this.providerModels.size > 128) {
-        const oldest = this.providerModels.keys().next().value;
-        if (oldest === undefined) break;
-        this.providerModels.delete(oldest);
-      }
-    }
-    return pending;
+  invalidateCatalog() {
+    this.catalogCache = undefined;
   }
 
-  private buildCatalog(signal?: AbortSignal, refresh = false) {
-    if (refresh) this.providerModels.clear();
+  private buildCatalog(signal?: AbortSignal, refresh = false, refreshCatalog = false) {
     const build = (async () => {
       const result = new Map<string, CatalogEntry>();
       const providerOrder = [...this.providers];
-      const loaded = await Promise.all(providerOrder.map(async (provider) => ({ provider, models: await this.loadProviderModels(provider, refresh) })));
+      const loaded = await Promise.all(providerOrder.map(async provider => {
+        const models = new Map<string, ModelMap>();
+        await Promise.all(provider.accounts.map(async account => {
+          try { models.set(account.keyId, await account.models(signal, refresh, refreshCatalog)); }
+          catch { /* Skip unavailable accounts for this build. */ }
+        }));
+        return { provider, models };
+      }));
       for (const { provider, models } of loaded) {
         signal?.throwIfAborted();
         const byAlias = new Map<string, CatalogProvider["accounts"]>();
@@ -371,23 +357,30 @@ export class TakeoverRouter {
     return build;
   }
 
-  private catalog(signal?: AbortSignal, refresh = false) {
-    if (refresh || !this.catalogCache) {
-      const pending = this.buildCatalog(signal, refresh);
+  private catalog(signal?: AbortSignal) {
+    if (!this.catalogCache) {
+      const pending = this.buildCatalog(signal);
       this.catalogCache = pending;
       pending.catch(() => { if (this.catalogCache === pending) this.catalogCache = undefined; });
     }
     return this.catalogCache;
   }
 
+  // An explicit refresh must not stall inference using the current routes.
+  private async refreshRoutes(signal?: AbortSignal, refreshCatalog = false) {
+    const catalog = await this.buildCatalog(signal, true, refreshCatalog);
+    this.catalogCache = Promise.resolve(catalog);
+    return catalog;
+  }
+
   async registration(signal: AbortSignal) {
-    const catalog = await this.catalog(signal, true);
+    const catalog = await this.buildCatalog(signal);
     const models = Object.fromEntries([...catalog.entries()].map(([alias, entry]) => [alias, entry.model])) as ModelMap;
     return { models };
   }
 
   async models(signal?: AbortSignal) {
-    const catalog = await this.catalog(signal, true);
+    const catalog = await this.refreshRoutes(signal);
     return Object.fromEntries([...catalog.entries()].map(([alias, entry]) => [alias, entry.model])) as ModelMap;
   }
 
@@ -806,7 +799,7 @@ export class TakeoverRouter {
   }
 
   async catalogSummary() {
-    const catalog = await this.catalog(undefined, true);
+    const catalog = await this.refreshRoutes(undefined, true);
     return Object.fromEntries([...catalog.entries()].map(([alias, entry]) => [alias, {
       sourceAlias: entry.providers[0].sourceAlias,
       providers: entry.providers.map((item) => item.provider.id),
