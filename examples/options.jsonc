@@ -24,12 +24,13 @@
   // 同一别名的不同供应商可以协议和实际模型 ID 不同，服务会转换协议并替换 model。
   // 转换仅支持消息推理与函数工具；原生压缩/搜索/生图接口或无法无损表示的字段会跳过该候选或明确报错。
   // 会话优先绑定到上次成功的具体 key（即使后续调整顺序），失败时尝试其他候选并在成功后改绑。
-  // 切换候选可能重复执行上游请求；任一候选返回 2xx 或打开流后不会切换。
+  // 切换候选可能重复执行上游请求；收到成功终态后提交会话，终态前中断可继续重试。
   // "takeoverRouting": {
   //   "enabled": true,
   //   "perProvider": false,
   //   "provider": { "name": "高级供应商" },
   //   "order": ["responses-main"],
+  //   // protocol 只选择注册主协议。所有公开模型都可使用三个推理入口。
   //   "metadata": {
   //     "coder": { "protocol": "responses", "name": "统一编程模型", "tool_call": true }
   //   }
@@ -54,10 +55,15 @@
     // 对象键就是供应商 ID；仅使用小写字母、数字、下划线或连字符。
     // 最多 64 个条目。即使只配置一个供应商，也保留 providers 这一层。
     "responses-main": {
+      // 独立供应商与接管候选共用 gateway，可在默认模板和命名模板中继承。
+      // headers 和 body 默认均为空白名单。名单仅用于同协议，permissive 跨协议透传扩展字段。
+      // "gateway": {
+      //   "headers": { "mode": "whitelist", "fields": ["X-Trace-Id"] },
+      //   "body": { "mode": "blacklist", "fields": ["debug"] }
+      // },
       "enabled": true, // 可省略，默认启用；false 只停止注册，不删除账号或历史。
       // 可选："templates": ["compact-conservatively", "short-timeouts"]；多个模板按数组顺序覆盖。
       "name": "Responses 上游 · 自动压缩", // 可省略，默认使用供应商 ID。
-      "protocol": "responses", // 可省略，默认 responses；另支持 chat、anthropic。
       "baseURL": "https://your-upstream.example/v1", // API 根地址，不带 /responses；也可使用非空数组。
       // "baseURL": ["https://primary.example/v1", "https://backup.example/v1"],
       // fallback：同一 key 先尝试所有 URL，再换 key；失败项移到队尾，成功项保持优先。
@@ -69,7 +75,14 @@
       // 数组中的地址和密钥必须可互换，能访问相同模型、服务端会话及加密上下文。
       "http1Only": false, // true 强制本供应商的上游请求使用 HTTP/1.1；false / 省略沿用运行时默认。
       "rejectUnauthorized": true, // false 跳过 HTTPS 证书校验；默认 true 验证证书；仅用于自签名证书的开发环境。
-      "key": "replace-with-provider-key", // 单个 API key 账号；数组中的每项是同一 Magpie 供应商下的独立 auth 账号。
+      // 账号协议可多选，优先匹配入站协议，未匹配时按 responses > anthropic > chat 选择。
+      // 字符串简写沿用旧版供应商或模板 protocol，缺省为 responses。
+      "key": { "key": "replace-with-provider-key", "protocols": ["responses"] },
+      // 同一供应商内可混用单账号和密钥池，协议由池外层统一选择。
+      // "key": [
+      //   { "id": "primary", "key": "replace-with-key", "protocols": ["responses", "anthropic", "chat"] },
+      //   { "id": "pool", "keys": ["example-a", "example-b"], "protocols": ["anthropic", "chat"] }
+      // ],
       // 数组首项使用供应商 ID，其余使用 "供应商ID#<key ID>"；账号之间的路由和故障切换由 Magpie 完成。
       // 需要在同一次请求内按顺序轮换多个密钥时，使用一个池账号：{ "id": "pool", "keys": ["key-a", "key-b"] }。
       // balance_key 与 cred 同级，放在 API key 账号、池或池内逐 key 对象中；OpenAI / Sub2API / DeepSeek 留空或省略时使用账号 API key 查询余额，NewAPI / AnyRouter 缺失系统令牌时不查询。
@@ -311,7 +324,7 @@
       },
 
       // model 模式直接使用以下摘要设置。分阶段策略在两种原生方法失败后进入摘要。
-      // 默认沿用当前供应商的协议、账号和模型，不要求独立摘要服务。
+      // 默认沿用当前请求选中的协议、账号和模型，不要求独立摘要服务。
       // 图片、音频、文件等按原生内容块发送，摘要模型须支持对应输入模态。
       // 跨协议支持图片及可转换的文件；其他无法转换的内容会令摘要失败。
       // 同供应商摘要遇到加密/签名项时，以原生历史发送；摘要模型须支持这些输入。
@@ -341,9 +354,8 @@
     "summary-example": {
       "enabled": false,
       "name": "独立摘要服务",
-      "protocol": "chat",
       "baseURL": "https://summary.example/v1",
-      "key": "replace-with-summary-provider-key",
+      "key": { "key": "replace-with-summary-provider-key", "protocols": ["chat"] },
       "models": { "small": { "id": "your-summary-model-id" } },
       "timeoutMs": 30000
       // 摘要请求直接使用此处的地址、协议、密钥和模型/供应商 headers。
@@ -354,9 +366,8 @@
     "chat-example": {
       "enabled": false,
       "name": "Chat Completions 上游",
-      "protocol": "chat", // 使用 /chat/completions；不调用原生 Responses 压缩。
       "baseURL": "https://chat-upstream.example/v1",
-      "apiKey": "replace-with-chat-provider-key",
+      "apiKey": { "key": "replace-with-chat-provider-key", "protocols": ["chat"] },
       "models": ["your-chat-model-id"], // 演示模型列表的简写格式。
       "maxMessages": 40,
       "maxRequests": 20,
@@ -372,9 +383,8 @@
     "anthropic-example": {
       "enabled": false,
       "name": "Anthropic Messages 上游",
-      "protocol": "anthropic", // 使用 /messages；压缩顺序为 summary > pack。
       "baseURL": "https://api.anthropic.com/v1",
-      "key": "replace-with-anthropic-provider-key",
+      "key": { "key": "replace-with-anthropic-provider-key", "protocols": ["anthropic"] },
       // 自动使用 x-api-key 认证，默认 anthropic-version 为 2023-06-01。
       // "headers": { "anthropic-version": "2023-06-01" },
       "models": ["your-anthropic-model-id"],
@@ -386,11 +396,11 @@
     "anyrouter": {
       "enabled": false,
       "name": "AnyRouter",
-      "protocol": "anthropic",
       "baseURL": "https://anyrouter.top/v1",
       // 省略 models，使用 API key 请求 /v1/models。
       "key": {
         "key": "replace-with-model-api-key",
+        "protocols": ["anthropic"],
         "balance_key": "{\"key\":\"replace-with-system-token\",\"user_id\":12345}",
         "cred": "{\"username\":\"example-user\",\"secret\":\"replace-with-login-secret\"}"
       },
@@ -405,7 +415,7 @@
       "name": "直通上游",
       "baseURL": "https://passthrough-upstream.example/v1",
       "key": "replace-with-passthrough-provider-key"
-      // 省略 protocol：默认为 Responses。
+      // 账号省略 protocols 时默认为 Responses。
       // 省略 models：启用并加载时从 /models 自动获取。
       // 省略 maxMessages：不压缩；省略 maxRequests：永不更换 session ID。
     }

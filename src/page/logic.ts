@@ -40,6 +40,8 @@ interface PageLogic {
   ID_RE: RegExp;
   MAX_PROVIDERS: number;
   PROTOCOLS: PageProtocol[];
+  accountProtocols(entry: unknown, fallback?: PageProtocol): PageProtocol[];
+  providerProtocols(config: PageObject, keys?: string | string[]): PageProtocol[];
   PRESETS: ReadonlyMap<string, PagePreset>;
   checkinCron: typeof AutocompactCheckinCron;
   CATALOG_URL: string;
@@ -75,7 +77,7 @@ declare var AutocompactLogic: PageLogic;
 (() => {
   const ID_RE = /^[a-z0-9][a-z0-9_-]*$/;
   const MAX_PROVIDERS = 64;
-  const PROTOCOLS: PageProtocol[] = ["responses", "chat", "anthropic"];
+  const PROTOCOLS: PageProtocol[] = ["responses", "anthropic", "chat"];
   const catalog = globalThis.CheckinPresets ?? [];
   const PRESETS = new Map(catalog.map(preset => [preset.id, preset]));
   const defaultPreset = (catalog.find(preset => preset.default) ?? catalog[0])?.id;
@@ -188,13 +190,34 @@ declare var AutocompactLogic: PageLogic;
     return null;
   }
 
+  function accountProtocols(entry: unknown, fallback: PageProtocol = "responses"): PageProtocol[] {
+    const value = isObj(entry) ? entry.protocols ?? entry.protocol : undefined;
+    return value === undefined ? [fallback] : PROTOCOLS.filter((p) => asList(value).includes(p));
+  }
+
+  function providerProtocols(config: PageObject, keys?: string | string[]): PageProtocol[] {
+    const entries = asList(config.key ?? config.apiKey);
+    if (!entries.length) return [config.protocol ?? "responses"];
+    const selected = entries.flatMap((entry, index) => {
+      const id = isObj(entry) ? entry.id ?? `key-${index + 1}` : `key-${index + 1}`;
+      return keys !== undefined && !asList(keys).includes(id) ? [] : accountProtocols(entry, config.protocol);
+    });
+    return [...new Set(selected)];
+  }
+
   function accountKeyError(value: unknown) {
     if (typeof value === "string") return value.trim() ? null : "密钥不能为空";
     if (!isObj(value)) return "必须是密钥字符串、密钥对象或密钥池对象";
+    if (value.protocols !== undefined && value.protocol !== undefined) return "不能同时配置 protocol 和 protocols";
+    const protocols = value.protocols !== undefined ? value.protocols : typeof value.protocol === "string" ? [value.protocol] : value.protocol;
+    if (protocols !== undefined && (!Array.isArray(protocols) || !protocols.length || protocols.some((p) => !PROTOCOLS.includes(p)))) {
+      return "protocols 必须是 responses、anthropic、chat 组成的非空数组";
+    }
     if (value.telegramAccount !== undefined && (typeof value.telegramAccount !== "string" || !ID_RE.test(value.telegramAccount))) return "telegramAccount 必须是有效的 Telegram 账号 ID";
     if (Object.hasOwn(value, "keys")) {
       if (!Array.isArray(value.keys) || !value.keys.length) return "keys 必须是非空数组";
       for (const [index, entry] of value.keys.entries()) {
+        if (isObj(entry) && (entry.protocols !== undefined || entry.protocol !== undefined)) return `keys[${index}] 的协议请配置在账号池外层`;
         const bad = typeof entry === "string" ? (!entry.trim() ? "密钥不能为空" : null)
             : !isObj(entry) || typeof entry.key !== "string" || !entry.key.trim() ? "必须是密钥字符串或包含 key 的对象"
             : entry.cred !== undefined && typeof entry.cred !== "string" ? "cred 必须是字符串"
@@ -405,6 +428,7 @@ declare var AutocompactLogic: PageLogic;
         add("balance.source", "必须是本地模块路径");
     }
     text("name", cfg.name);
+    if (cfg.protocols !== undefined) add("protocols", "请配置在 API key 账号或账号池内");
     if (cfg.protocol !== undefined && !PROTOCOLS.includes(cfg.protocol)) add("protocol", "必须是 responses、chat 或 anthropic");
     int("maxMessages", cfg.maxMessages, { min: 0, max: 100000 });
     int("maxRequests", cfg.maxRequests, { min: 0, max: 100000 });
@@ -445,6 +469,25 @@ declare var AutocompactLogic: PageLogic;
     for (const field of ["contextWindowPrompt", "postCompactionInput"]) {
       const value = cfg[field];
       if (value !== undefined && typeof value !== "boolean" && (typeof value !== "string" || !value.trim())) add(field, "必须是布尔值或非空字符串");
+    }
+    if (cfg.gateway !== undefined) {
+      if (!isObj(cfg.gateway)) add("gateway", "必须是对象");
+      else {
+        for (const key of Object.keys(cfg.gateway)) if (key !== "headers" && key !== "body") add(`gateway.${key}`, "不是支持的配置字段");
+        for (const kind of ["headers", "body"]) {
+          const policy = cfg.gateway[kind];
+          if (policy === undefined) continue;
+          const path = `gateway.${kind}`;
+          if (!isObj(policy)) { add(path, "必须是对象"); continue; }
+          for (const key of Object.keys(policy)) if (key !== "mode" && key !== "fields") add(`${path}.${key}`, "不是支持的配置字段");
+          if (policy.mode !== undefined && !["whitelist", "blacklist", "permissive"].includes(policy.mode)) {
+            add(`${path}.mode`, "必须是 whitelist、blacklist 或 permissive");
+          }
+          if (policy.fields !== undefined && (!Array.isArray(policy.fields) || policy.fields.some((x: unknown) => typeof x !== "string" || !x.trim()))) {
+            add(`${path}.fields`, "必须是非空字符串组成的数组");
+          }
+        }
+      }
     }
     if (cfg.headers !== undefined) {
       if (!isObj(cfg.headers) || Object.values(cfg.headers).some((v) => typeof v !== "string")) add("headers", "必须是名称到字符串值的对象");
@@ -582,9 +625,7 @@ declare var AutocompactLogic: PageLogic;
     const order = effectiveRouteOrder(routing.perProvider === true ? undefined : routing.order, enabled.map(([id]) => id));
     const result: Record<string, { providers: string[]; protocols: string[] }> = {};
     for (const id of order) {
-      const cfg = providers[id];
-      if (!isObj(cfg)) continue;
-      const protocol = typeof cfg.protocol === "string" ? cfg.protocol : "responses";
+      const cfg = mergedFor(options, providers[id]);
       const models = cfg.models;
       const aliases = Array.isArray(models) ? models.filter((entry): entry is string => typeof entry === "string")
         : isObj(models) ? Object.keys(models) : discovered[id] ?? [];
@@ -592,7 +633,8 @@ declare var AutocompactLogic: PageLogic;
         const alias = routing.perProvider === true ? `${id}/${sourceAlias}` : sourceAlias;
         const entry = result[alias] ?? (result[alias] = { providers: [], protocols: [] });
         if (!entry.providers.includes(id)) entry.providers.push(id);
-        if (!entry.protocols.includes(protocol)) entry.protocols.push(protocol);
+        const keys = isObj(models) && isObj(models[sourceAlias]) ? models[sourceAlias].keys : undefined;
+        for (const protocol of providerProtocols(cfg, keys)) if (!entry.protocols.includes(protocol)) entry.protocols.push(protocol);
       }
     }
     return result;
@@ -752,12 +794,10 @@ declare var AutocompactLogic: PageLogic;
       }
       if (cfg.baseURL === undefined && !hasLayerError(scope, "baseURL")) add(scope, "baseURL", "请填写 Base URL");
       if (cfg.key === undefined && cfg.apiKey === undefined) add(scope, "key", "请填写密钥或密钥账号列表");
-      const protocol = cfg.protocol ?? "responses";
-      if (PROTOCOLS.includes(protocol)) {
-        if (cfg.compactionMode === "responses" && protocol !== "responses") add(scope, "compactionMode", "Responses 压缩仅支持 responses 上游");
-        if (cfg.enableWebSocket === true && protocol !== "responses") add(scope, "enableWebSocket", "仅支持 responses 上游");
-        if (cfg.enableSearch === true && !["responses", "anthropic"].includes(protocol)) add(scope, "enableSearch", "仅支持 responses 和 anthropic 上游");
-      }
+      const supported = providerProtocols(cfg);
+      if (cfg.compactionMode === "responses" && !supported.includes("responses")) add(scope, "compactionMode", "Responses 压缩需要至少一个支持 responses 的账号");
+      if (cfg.enableWebSocket === true && !supported.includes("responses")) add(scope, "enableWebSocket", "需要至少一个支持 responses 的账号");
+      if (cfg.enableSearch === true && !supported.some((p) => p === "responses" || p === "anthropic")) add(scope, "enableSearch", "需要至少一个支持 responses 或 anthropic 的账号");
       const summary = cfg.summary;
       const summarizeOnRotation = cfg.maxRequests && cfg.sessionRotationFormat && cfg.sessionRotationFormat !== "off";
       if ((!cfg.compactionMode || cfg.compactionMode === "model" || summarizeOnRotation) && isObj(summary) && !summary.useCurrentModel && !hasLayerError(scope, "summary")) {
@@ -790,7 +830,7 @@ declare var AutocompactLogic: PageLogic;
   function mergedCheckin(inherited: unknown, own: unknown) {
     return mergeConfig({ checkin: clone(inherited) }, own === undefined ? {} : { checkin: own }).checkin as PageObject | undefined;
   }
-  globalThis.AutocompactLogic = { BALANCE_IDS, BALANCE_SPECS, balanceChoice, mergedCheckin, ID_RE, MAX_PROVIDERS, PROTOCOLS, PRESETS, CATALOG_URL, LEVELS, isObj, clone, mergeConfig, mergedFor, getPath, setPath, renameKey, asList,
+  globalThis.AutocompactLogic = { BALANCE_IDS, BALANCE_SPECS, balanceChoice, mergedCheckin, ID_RE, MAX_PROVIDERS, PROTOCOLS, accountProtocols, providerProtocols, PRESETS, CATALOG_URL, LEVELS, isObj, clone, mergeConfig, mergedFor, getPath, setPath, renameKey, asList,
     checkinCron, pruned, checkinAccount,
     hasLegacyCheckinCredentials, migrateLegacyCheckinCredentials, checkinForMode, modelProblems, findCatalogModel, catalogMetadata, fillModel, validateLayer, validateAll,
     takeoverProblems, effectiveRouteOrder, takeoverDerived };

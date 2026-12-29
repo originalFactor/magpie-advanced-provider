@@ -196,8 +196,9 @@ test("non-Responses providers select native SDKs without login or retired compre
     const hooks = await plugin.server(client, { providers: { test: config } });
     const cfg: HostConfig = {}; await hooks.config(cfg); assert.equal(cfg.provider.test.npm, npm);
     assert.deepEqual(hooks.auth.methods, []);
-    const model = await hooks.provider.models({ models: settings.models });
+    const model = await hooks.provider.models({ models: cfg.provider.test.models });
     assert.equal(model.test.name, "test");
+    assert.deepEqual([npm, ...model.test.also].sort(), ["@ai-sdk/anthropic", "@ai-sdk/openai", "@ai-sdk/openai-compatible"]);
   }
   assert.throws(() => providerSettings({ protocol: "invalid", baseURL: inputs.baseURL }, "test"), /protocol/);
 });
@@ -249,6 +250,7 @@ test("Anthropic discovery uses configured x-api-key and version without stale be
   assert.deepEqual(Object.keys(cfg.provider.anthropic.models), ["claude-test"]);
   const models = await hooks.provider.models({ models: {} });
   assert.equal(models["claude-test"].api.npm, "@ai-sdk/anthropic");
+  assert.deepEqual(models["claude-test"].also, ["@ai-sdk/openai", "@ai-sdk/openai-compatible"]);
 });
 
 test("enableWebSocket and enableSearch register provider capabilities without provider icons", async () => {
@@ -266,8 +268,7 @@ test("enableWebSocket and enableSearch register provider capabilities without pr
     const provider = cfg.provider[config.id];
     assert.equal(Object.hasOwn(provider, "icon"), false, "Magpie ignores provider icons");
     assert.equal(Object.hasOwn(provider, "webSocket"), false);
-    if (config.protocol === undefined || config.protocol === "responses") assert.equal(provider.passthrough, true);
-    else assert.equal(Object.hasOwn(provider, "passthrough"), false);
+    assert.equal(provider.passthrough, true);
     if (config.enableSearch) assert.equal(provider.searches, true);
     else assert.equal(provider.searches, false);
   }

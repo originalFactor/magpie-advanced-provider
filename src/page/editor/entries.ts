@@ -118,7 +118,7 @@ export default defineComponent({
           const label = provider ? String(cfg.name || name) : name;
           const target = { kind, name };
           const errors = navCount(target);
-          const detail = provider ? L.mergedFor(state.options, cfg).protocol ?? "responses"
+          const detail = provider ? L.providerProtocols(L.mergedFor(state.options, cfg)).join("、")
             : providers.filter((item) => L.asList(item?.templates).includes(name)).length + " 个供应商引用";
           return h("div", {
             key: name, "data-entry": name,

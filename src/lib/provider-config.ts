@@ -3,7 +3,10 @@ import { join, resolve } from "node:path";
 import { balancePresets, defaultBalance } from "./balance/registry.ts";
 import { presets } from "./checkin/registry.ts";
 import type { Policy, StatefulPolicy } from "./core.ts";
+import { PROTOCOLS, protocolPriority } from "./protocols.ts";
 import type { JsonObject, Protocol } from "./types.ts";
+
+export { PROTOCOLS };
 
 export type CustomScript = { type: "module" | "upload" | "code"; source: string };
 export type BalanceConfig = boolean | string | { type: "preset"; preset: string } | CustomScript;
@@ -24,7 +27,7 @@ interface BalanceCredential {
   user_id?: string;
 }
 
-type AccountKey = string | ({ id?: string; name?: string; cred?: string; telegramAccount?: string; balance_key?: string } &
+type AccountKey = string | ({ protocols?: string[]; protocol?: string | string[]; id?: string; name?: string; cred?: string; telegramAccount?: string; balance_key?: string } &
   (CredentialBinding | { keys: (string | CredentialBinding)[] }));
 
 interface NormalizedKey {
@@ -68,6 +71,7 @@ export type ModelMap = Record<string, ModelConfig & { name: string; tool_call: b
 
 // Providers, templates and global defaults can each supply only part of the configuration.
 export interface ProviderConfig extends JsonObject {
+  gateway?: Partial<Record<"headers" | "body", { mode?: "whitelist" | "blacklist" | "permissive"; fields?: string[] }>>;
   id?: string;
   enabled?: boolean;
   name?: string;
@@ -128,16 +132,11 @@ export interface SummaryTarget {
 }
 
 export interface ProviderAccount {
+  protocols: Protocol[];
   authKey: string;
   keyId: string;
   config: ProviderConfig & { id: string; key: string | string[]; keyId: string; credentialBindings: CredentialBinding[] };
 }
-
-export const PROTOCOLS: Record<Protocol, { path: string; npm: string }> = {
-  responses: { path: "responses", npm: "@ai-sdk/openai" },
-  chat: { path: "chat/completions", npm: "@ai-sdk/openai-compatible" },
-  anthropic: { path: "messages", npm: "@ai-sdk/anthropic" },
-};
 
 export function protocolOf(config: { protocol?: string }): Protocol {
   const protocol = config.protocol ?? "responses";
@@ -280,7 +279,11 @@ function accountKey(value: string | JsonObject, field: string): NormalizedKey {
   if (Object.hasOwn(value, "keys")) {
     if (!Array.isArray(value.keys) || !value.keys.length) throw new Error(`${field}.keys 必须是非空数组`);
     for (const prop of ["id", "name"]) if (value[prop] !== undefined && (typeof value[prop] !== "string" || !value[prop].trim())) throw new Error(`${field}.${prop} 必须是非空字符串`);
-    const bindings = value.keys.map((entry, index) => credentialBinding(entry, `${field}.keys[${index}]`));
+    const bindings = value.keys.map((entry, index) => {
+      const path = `${field}.keys[${index}]`;
+      if (entry?.protocols !== undefined || entry?.protocol !== undefined) throw new Error(`${path} 的协议请配置在账号池外层`);
+      return credentialBinding(entry, path);
+    });
     if (value.id !== undefined && !/^[a-z0-9][a-z0-9_-]*$/.test(value.id)) throw new Error(`${field}.id 必须是有效的 key ID`);
     return { keys: [...new Set(bindings.map(({ key }) => key))], bindings, id: value.id, name: value.name,
       ...(value.balance_key === undefined ? {} : { balance_key: accountBalanceKey(value.balance_key, `${field}.balance_key`) }) };
@@ -291,21 +294,35 @@ function accountKey(value: string | JsonObject, field: string): NormalizedKey {
   return { keys: [binding.key], bindings: [binding], id: value.id, name: value.name, balance_key: binding.balance_key };
 }
 
+function accountProtocols(entry: JsonObject | string, fallback: Protocol, path: string): Protocol[] {
+  if (typeof entry === "string") return [fallback];
+  if (entry.protocols !== undefined && entry.protocol !== undefined) throw new Error(`${path} 不能同时配置 protocol 和 protocols`);
+  const value = entry.protocols !== undefined ? entry.protocols : typeof entry.protocol === "string" ? [entry.protocol] : entry.protocol;
+  if (value === undefined) return [fallback];
+  if (!Array.isArray(value) || !value.length || value.some((p) => !protocolPriority.includes(p))) {
+    throw new Error(`${path}.protocols 必须是 responses、anthropic、chat 组成的非空数组`);
+  }
+  return protocolPriority.filter((protocol) => value.includes(protocol));
+}
+
 export function providerAccounts(config: JsonObject, id: string): ProviderAccount[] {
   rejectProviderBalanceKey(config, id);
   const source = config.key ?? config.apiKey;
   if (config.key !== undefined && config.apiKey !== undefined && JSON.stringify(config.key) !== JSON.stringify(config.apiKey)) throw new Error(`${id}: key 与 apiKey 不一致`);
   const entries = Array.isArray(source) ? source : source === undefined ? [] : [source];
   if (!entries.length) throw new Error(`${id}: 请在 providers 中配置 key 或 apiKey；登录入口已移除`);
+  const fallback = protocolOf(config);
   return entries.map((entry, index) => {
-    const normalized = accountKey(entry, `${id}.${Array.isArray(source) ? `key[${index}]` : "key"}`);
+    const path = `${id}.${Array.isArray(source) ? `key[${index}]` : "key"}`;
+    const normalized = accountKey(entry, path);
+    const protocols = accountProtocols(entry, fallback, path);
     const isPool = entry && typeof entry === "object" && Object.hasOwn(entry, "keys");
     const keyId = normalized.id ?? `key-${index + 1}`;
     // Magpie keeps the first account under the provider id and later ones under
     // id#<slot>; the slot is our stable key/pool id, so a config reload finds
     // the same account instead of creating another.
     const authKey = index === 0 ? id : `${id}#${keyId}`;
-    return { authKey, keyId, config: { ...config, id, name: normalized.name ?? (entries.length === 1 ? config.name : `${config.name ?? id} (${entry?.name ?? keyId})`),
+    return { authKey, keyId, protocols, config: { ...config, id, protocol: protocols[0], name: normalized.name ?? (entries.length === 1 ? config.name : `${config.name ?? id} (${entry?.name ?? keyId})`),
       key: isPool ? normalized.keys : normalized.keys[0], keyId, credentialBindings: normalized.bindings,
       telegramAccount: entry?.telegramAccount,
       cred: entry?.cred ?? (typeof entry === "string" ? config.cred : undefined), accountBalanceKey: normalized.balance_key, apiKey: undefined } };
@@ -414,7 +431,7 @@ export function balanceStyle(config: JsonObject): string {
   throw new Error(`balance 必须是 ${[...balancePresets.keys(), "none"].join("、")} 或布尔值`);
 }
 
-export function providerSettings(raw: JsonObject, id: string) {
+export function providerSettings(raw: JsonObject, id: string, supported?: ReadonlySet<Protocol>) {
   const config: ProviderConfig = raw;
   validateSummary(config.summary);
   validateCheckin(config.checkin, config.cred);
@@ -430,7 +447,7 @@ export function providerSettings(raw: JsonObject, id: string) {
   if (config.balanceUseWafer !== undefined && typeof config.balanceUseWafer !== "boolean") throw new Error("balanceUseWafer 必须是布尔值");
   const balance = balanceStyle(config);
   rejectProviderBalanceKey(config, id);
-  if (config.credentialBindings === undefined && (config.key ?? config.apiKey) !== undefined) providerAccounts(config, id);
+  const accounts = config.credentialBindings === undefined && (config.key ?? config.apiKey) !== undefined ? providerAccounts(config, id) : undefined;
   if (config.accountBalanceKey !== undefined) balanceCredential(config.accountBalanceKey, `${id}.key.balance_key`);
   if (config.rejectUnauthorized !== undefined && typeof config.rejectUnauthorized !== "boolean") throw new Error("rejectUnauthorized 必须是布尔值");
   if (config.enableWebSocket !== undefined && typeof config.enableWebSocket !== "boolean") throw new Error("enableWebSocket 必须是布尔值");
@@ -463,10 +480,11 @@ export function providerSettings(raw: JsonObject, id: string) {
     if (baseURLs && !baseURLs.includes(base.href.slice(0, -1))) throw new Error(`${name} 的首个 Base URL 必须是 ${baseURLs.join(" 或 ")}`);
     if (credential.validateLogin && hasCheckinCredential(config) && !accountCredential(config.cred)) throw new Error(`${name} 的 cred 必须包含用户名和登录口令`);
   }
-  const protocol = protocolOf(config), { path, npm } = PROTOCOLS[protocol];
-  if (config.compactionMode === "responses" && protocol !== "responses") throw new Error("Responses 压缩仅支持 responses 上游");
-  if (config.enableWebSocket === true && protocol !== "responses") throw new Error("enableWebSocket 仅支持 responses 上游");
-  if (config.enableSearch === true && !["responses", "anthropic"].includes(protocol)) throw new Error("enableSearch 仅支持 responses 和 anthropic 上游");
+  const protocol = accounts?.[0].protocols[0] ?? protocolOf(config), { path, npm } = PROTOCOLS[protocol];
+  const available = supported ?? new Set(accounts?.flatMap((account) => account.protocols) ?? [protocol]);
+  if (config.compactionMode === "responses" && !available.has("responses")) throw new Error("Responses 压缩仅支持 responses 上游");
+  if (config.enableWebSocket === true && !available.has("responses")) throw new Error("enableWebSocket 仅支持 responses 上游");
+  if (config.enableSearch === true && !available.has("responses") && !available.has("anthropic")) throw new Error("enableSearch 仅支持 responses 和 anthropic 上游");
   const models: ModelMap = config.models === undefined ? {} : modelMap(config.models);
   for (const [name, model] of Object.entries(models)) {
     const output = model.modalities?.output;
@@ -481,6 +499,8 @@ export function providerSettings(raw: JsonObject, id: string) {
     diagnosticsRetentionHours: _retention, ...transportConfig } = policyConfig;
   const policy: StatefulPolicy = { ...transportConfig, protocol, maxMessages: config.maxMessages || undefined, enablePack: config.enablePack ?? true,
     stateful: { enabled: true, url: new URL(path, base).href, maxRequests: config.maxRequests || undefined, timeoutMs: config.timeoutMs } };
+  if (protocol !== "responses" && policy.compactionMode === "responses") policy.compactionMode = "off";
+  if (protocol === "chat") policy.enableSearch = false;
   const transportOptions = { providers: { [id]: policy } };
   if (config.maxMessages !== undefined && (!Number.isSafeInteger(config.maxMessages) || config.maxMessages < 0 || config.maxMessages > 100000)) throw new Error("maxMessages 必须是 0–100000 的整数，0 关闭消息数限制");
   if (config.maxRequests !== undefined && (!Number.isSafeInteger(config.maxRequests) || config.maxRequests < 0 || config.maxRequests > 100000)) throw new Error("maxRequests 必须是 0–100000 的整数；不填或 0 表示不更换 session ID");

@@ -43,6 +43,10 @@ function BasicControl(ctx: FormCtx, def: SectionField): VNode | null {
     ? inheritLabel(effectiveInherited) : (inheritedScope ? "继承：" : "默认：") + String(effectiveInherited));
   const commit = (v: unknown) => { ctx.set(def.path, v); if (def.rerender) refreshMain(); touch(); };
   switch (def.type) {
+    case "fieldNames": return h(Input, { type: "text", "aria-label": def.label, spellcheck: "false",
+      value: Array.isArray(value) ? value.join(", ") : "",
+      placeholder: Array.isArray(inheritedRaw) ? inheritLabel(inheritedRaw.join(", ")) : "空名单",
+      onChange: (e: Event) => commit((e.target as HTMLInputElement).value.split(",").map((x) => x.trim()).filter(Boolean)) });
     case "text": return h(Input, { type: "text", value: value ?? "", placeholder, spellcheck: "false", onInput: (e: Event) => { const raw = (e.target as HTMLInputElement).value; commit(raw === "" ? undefined : raw); } });
     case "textarea": return h(Textarea, { rows: def.rows ?? 4, placeholder, spellcheck: "false", value: value ?? "", onInput: (e: Event) => { const raw = (e.target as HTMLTextAreaElement).value; commit(raw === "" ? undefined : raw); } });
     case "int": case "ratio": return h(Input, { type: "number", value: value ?? "", placeholder, min: def.min, max: def.max, step: def.type === "ratio" ? "0.05" : "1",
@@ -149,13 +153,13 @@ export default defineComponent({
         inherited: provider ? L.mergedFor(state.options, { templates: layer.templates }) : kind === "template" ? L.mergedFor(state.options, {}) : {},
         set: (path, value) => L.setPath(layer, path, value),
       };
-      const protocol = (provider ? (layer.protocol ?? ctx.inherited.protocol ?? "responses") : (layer.protocol ?? ctx.inherited.protocol)) as PageProtocol | undefined;
+      const protocols = L.providerProtocols({ ...ctx.inherited, ...layer });
       const title = kind === "defaultTemplate" ? "默认模板" : kind === "template" ? `模板：${name}` : String(layer.name || name);
       const intro = kind === "defaultTemplate" ? "所有供应商共用的默认值，供应商或模板中的同名选项优先。"
         : kind === "template" ? "可复用的配置片段，由供应商引用。" : `供应商 ID：${name}`;
       const scope = scopeOf(sel);
       const scopeErrors = errorsFor(scope);
-      const sections = buildSections(provider, protocol, layer.compactionMode ?? ctx.inherited.compactionMode,
+      const sections = buildSections(provider, protocols, layer.compactionMode ?? ctx.inherited.compactionMode,
         { ...ctx.inherited.summary, ...layer.summary }, layer.sessionRotationFormat ?? ctx.inherited.sessionRotationFormat,
         layer.messageLimitFormat ?? ctx.inherited.messageLimitFormat);
       const ids = sections.map((_, i) => `sec-${i}`);

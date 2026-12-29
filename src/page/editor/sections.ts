@@ -32,9 +32,9 @@ export interface Section {
 }
 
 /** 生成当前选中图层的表单分区。 */
-export function buildSections(provider: boolean, protocol: PageProtocol | undefined, mode: string | undefined, summary: PageObject,
+export function buildSections(provider: boolean, protocols: PageProtocol[], mode: string | undefined, summary: PageObject,
   rotation?: string, messageFormat?: string): Section[] {
-  const notResponses = protocol !== undefined && protocol !== "responses";
+  const notResponses = provider && !protocols.includes("responses");
   const bool = (path: string[], label: string, hint: string, extra: Partial<SectionField> = {}): SectionField =>
     ({ type: "bool", path, label, hint, ...extra });
   const summarizeOnRotation = rotation && rotation !== "off";
@@ -55,14 +55,23 @@ export function buildSections(provider: boolean, protocol: PageProtocol | undefi
         { type: "identity", path: ["id"], label: "供应商 ID" },
         { type: "text", path: ["name"], label: "显示名称", hint: "默认使用供应商 ID。" },
       ] : []),
-      { type: "select", path: ["protocol"], label: "上游协议", options: ["responses", "chat", "anthropic"], def: "responses", rerender: true, hint: "决定请求路径：/responses、/chat/completions 或 /messages。" },
-      bool(["enableSearch"], "通用搜索", "支持 Responses 原生搜索和 Anthropic 工具搜索。", { def: false, disabled: protocol === "chat" }),
+      bool(["enableSearch"], "通用搜索", "支持 Responses 原生搜索和 Anthropic 工具搜索。", { def: false, disabled: provider && protocols.every((p) => p === "chat") }),
       bool(["enableWebSocket"], "WebSocket 传输", "仅支持 Responses 上游推理。", { def: false, disabled: notResponses }),
       ...(provider ? [{ type: "templates", path: ["templates"], label: "引用模板", wide: true, hint: "按顺序覆盖默认模板，供应商自身优先。" }] : []),
     ] },
     { title: "连接", desc: provider ? "上游地址、请求头与传输选项。" : "请求头、超时与传输选项。", fields: [
       ...(provider ? [{ type: "urls", path: ["baseURL"], label: "Base URL", wide: true, addLabel: "添加备用地址", placeholder: "https://example.com/v1", hint: "API 根地址（如 /v1），多个地址按顺序故障转移。" }] : []),
       { type: "headers", path: ["headers"], label: "固定请求头", wide: true, hint: "按默认模板、引用模板、供应商顺序覆盖，经过 wafer-ts 时忽略。认证使用密钥。" },
+      ...["headers", "body"].flatMap((kind) => {
+        const label = kind === "headers" ? "请求头" : "请求体";
+        return [
+          { type: "select", path: ["gateway", kind, "mode"], label: label + "透传策略", def: "whitelist",
+            options: ["whitelist", "blacklist", "permissive"], labels: { whitelist: "白名单", blacklist: "黑名单", permissive: "宽松" },
+            hint: "白名单和黑名单仅对同协议扩展字段生效。宽松模式也跨协议透传。" },
+          { type: "fieldNames", path: ["gateway", kind, "fields"], label: label + "透传策略字段",
+            hint: "用逗号分隔，留空覆盖继承的名单。宽松模式忽略名单。" },
+        ];
+      }),
       bool(["http1Only"], "强制 HTTP/1.1", "仅对本供应商生效。", { def: false }),
       bool(["rejectUnauthorized"], "校验 HTTPS 证书", "关闭会跳过证书校验，仅用于自签名的开发环境。", { def: true }),
       { type: "int", path: ["timeoutMs"], label: "静默超时（ms）", min: 0, def: 120000, hint: "两个事件之间的最长等待，0 为不限。" },

@@ -495,7 +495,7 @@ function rememberSecrets(value: unknown, privateField = false) {
   }
 }
 
-async function setOptions(options: { providers: Record<string, JsonObject>; defaultTemplate?: JsonObject; telegramAccounts?: JsonObject; templates?: JsonObject }) {
+async function setOptions(options: { providers: Record<string, JsonObject>; takeoverRouting?: JsonObject; defaultTemplate?: JsonObject; telegramAccounts?: JsonObject; templates?: JsonObject }) {
   rememberSecrets(options);
   const token = await pageToken();
   const current = await configRequest("get", token, {});
@@ -505,7 +505,7 @@ async function setOptions(options: { providers: Record<string, JsonObject>; defa
   await command(["plugin", "options", pluginDir, JSON.stringify({ pagePort })]);
   await command(["plugin", "off", pluginDir]);
   await command(["plugin", "on", pluginDir]);
-  expectedProviders = Object.entries(options.providers).filter(([, config]) => config.enabled !== false).map(([id]) => id);
+  expectedProviders = options.takeoverRouting?.enabled ? ["advanced-provider"] : Object.entries(options.providers).filter(([, config]) => config.enabled !== false).map(([id]) => id);
 }
 
 async function waitService(signal?: AbortSignal) {
@@ -1139,12 +1139,32 @@ async function testSessions() {
   await stopGateway();
 }
 
+async function checkNativeEntrypoints(model: string, upstreamPath?: string) {
+  for (const path of ["responses", "chat/completions", "messages"]) {
+    const marker = model + "/" + path;
+    const input = path === "responses" ? { input: "native path" }
+      : { messages: [{ role: "user", content: "native path" }], max_tokens: 32 };
+    const text = await request(path, { model, ...input, stream: false, gateway_probe: marker }, { "x-gateway-probe": marker });
+    const response = JSON.parse(text);
+    assert.ok(path === "responses" ? response.output : path === "messages" ? response.content : response.choices, marker);
+    const wire = upstreamWire.at(-1)!;
+    const target = upstreamPath ?? path;
+    assert.equal(wire.path, "/v1/" + target, marker);
+    const body: JsonObject = target === "responses" ? upstreamRequests.at(-1)! : messageRequests.at(-1)!.body;
+    // A permissive body survives all routes. A whitelisted header reaches the
+    // mock only if the gateway saw the same protocol the client requested.
+    assert.equal(body.gateway_probe, marker, marker);
+    assert.equal(wire.headers["x-gateway-probe"], path === target ? marker : undefined, marker);
+  }
+}
+
 async function testMultiProvider() {
-  const multi = { defaultTemplate: { balance: false }, providers: {
+  const gateway = { headers: { mode: "whitelist", fields: ["x-gateway-probe"] }, body: { mode: "permissive" } };
+  const multi = { defaultTemplate: { balance: false, gateway }, providers: {
     compact_a: { name: "配置供应商 A", baseURL: `${upstreamURL}/v1`, key: "configured-key-a", models: ["test"], maxMessages: 6, enablePack: true, enableSearch: true, compactionNotice: true, diagnostics: true },
     compact_b: { name: "配置供应商 B", baseURL: `${upstreamURL}/v1`, apiKey: "configured-key-b", enablePack: false },
-    chat_upstream: { protocol: "chat", baseURL: `${upstreamURL}/v1`, key: "configured-chat-key", models: ["chat-test"], maxMessages: 6, enablePack: false, compactionNotice: true },
-    anthropic_upstream: { protocol: "anthropic", baseURL: `${upstreamURL}/v1`, key: "configured-anthropic-key", models: ["anthropic-test"], maxMessages: 6, enablePack: true, compactionNotice: true },
+    chat_upstream: { baseURL: `${upstreamURL}/v1`, key: { key: "configured-chat-key", protocols: ["chat"] }, models: ["chat-test"], maxMessages: 6, enablePack: false, compactionNotice: true },
+    anthropic_upstream: { baseURL: `${upstreamURL}/v1`, key: { key: "configured-anthropic-key", protocols: ["anthropic"] }, models: ["anthropic-test"], maxMessages: 6, enablePack: true, compactionNotice: true },
   } };
   await setOptions(multi);
   // Provider capability metadata comes from the running plugin host.
@@ -1191,6 +1211,9 @@ async function testMultiProvider() {
   const freshMessages = [{ ...messages[0], content: "Fresh history for streaming" }, ...messages.slice(1)];
   const noticeStream = await request("responses", { model: "compact_a/test", input: freshMessages, stream: true });
   assert.match(noticeStream, /上下文已压缩/); assert.match(noticeStream, /native reply/); assert.match(noticeStream, /response.completed/);
+  await checkNativeEntrypoints("compact_b/test", "responses");
+  await checkNativeEntrypoints("chat_upstream/chat-test", "chat/completions");
+  await checkNativeEntrypoints("anthropic_upstream/anthropic-test", "messages");
   const beforeNonResponses = compactionAttempts.length;
   const chat = await request("responses", { model: "chat_upstream/chat-test", input: messages, stream: false });
   assert.match(chat, /上下文已摘要/); assert.match(chat, /transparent reply/);
@@ -1222,6 +1245,20 @@ async function testMultiProvider() {
   assert.equal(upstreamCredentials.at(-1), "Bearer rotated-key-a");
   await request("responses", { model: "compact_b/test", input: "other key unchanged", stream: false });
   assert.equal(upstreamCredentials.at(-1), "Bearer configured-key-b");
+  await stopGateway();
+  const mixed = { defaultTemplate: multi.defaultTemplate, providers: {
+    compact_a: { ...multi.providers.compact_a, key: { id: "multi", key: "rotated-key-a", protocols: ["chat", "anthropic", "responses"] } },
+  } };
+  await setOptions(mixed);
+  await startGateway();
+  await checkNativeEntrypoints("compact_a/test");
+  await stopGateway();
+  await setOptions({ ...mixed, providers: { ...mixed.providers, chat_upstream: multi.providers.chat_upstream },
+    takeoverRouting: { enabled: true, metadata: { test: { protocol: "anthropic" }, "chat-test": { protocol: "responses" } } } });
+  await startGateway();
+  await checkNativeEntrypoints("advanced-provider/test");
+  await checkNativeEntrypoints("advanced-provider/chat-test", "chat/completions");
+  console.log("PASS: Magpie preserves all three inference entrypoints for direct providers and takeover models.");
 }
 
 async function testImages() {

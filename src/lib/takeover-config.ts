@@ -113,11 +113,8 @@ function parseMetadata(value: unknown, alias: string): TakeoverModelMetadata {
   return result;
 }
 
-const disabled = (): TakeoverRoutingConfig => ({ enabled: false, perProvider: false, provider: {}, order: [], metadata: new Map() });
-
 export function parseTakeoverRouting(value: unknown): TakeoverRoutingConfig {
-  if (value === undefined) return disabled();
-  const source = object(value, "takeoverRouting");
+  const source = value === undefined ? {} : object(value, "takeoverRouting");
   for (const key of Object.keys(source)) {
     if (!["enabled", "perProvider", "provider", "order", "metadata"].includes(key)) throw new Error(`takeoverRouting.${key} 不是支持的配置字段`);
   }

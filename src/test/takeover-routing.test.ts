@@ -56,6 +56,7 @@ test("接管只注册一个供应商，公开模型从所有上游推导并应�
   assert.deepEqual(Object.keys(cfg.provider["advanced-provider"].models).sort(), ["coder", "onlyA", "onlyB"]);
   assert.equal(cfg.provider["advanced-provider"].models.coder.name, "Coder override");
   assert.equal(cfg.provider["advanced-provider"].models.coder.provider.npm, "@ai-sdk/openai-compatible");
+  assert.deepEqual(cfg.provider["advanced-provider"].models.coder.also, ["@ai-sdk/openai", "@ai-sdk/anthropic"]);
   assert.equal(cfg.provider["advanced-provider"].models.coder.id, undefined);
   assert.equal(await (await loader.fetch(loader.baseURL + "/models", { method: "GET" })).json().then((body: any) => body.data.length), 3);
   const models = await hooks.provider.models({ models: cfg.provider["advanced-provider"].models });
@@ -495,20 +496,20 @@ test("请求无法转换到当前候选协议时跳过并尝试后续候选", as
   await withMock(t, async (input, init) => {
     const url = String(input);
     calls.push({ url, body: JSON.parse(String(init?.body)) });
-    return Response.json({ id: "r", object: "response", status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: "ok" }] }], usage: { input_tokens: 1, output_tokens: 1 } });
+    return Response.json({ id: "c", choices: [{ message: { role: "assistant", content: "ok" }, finish_reason: "stop" }], usage: { input_tokens: 1, output_tokens: 1 } });
   });
-  const runtimeOptions = options({ providers: {
-    a: { protocol: "chat", baseURL: "https://a.example/v1", key: "ka", models: { coder: { id: "a-real" } } },
-    b: { protocol: "responses", baseURL: "https://b.example/v1", key: "kb", models: { coder: { id: "b-real" } } },
+  const runtimeOptions = options({ takeoverRouting: { enabled: true, order: ["a", "b"], metadata: { coder: { protocol: "chat" } } }, providers: {
+    a: { protocol: "responses", baseURL: "https://a.example/v1", key: "ka", models: { coder: { id: "a-real" } } },
+    b: { protocol: "chat", baseURL: "https://b.example/v1", key: "kb", models: { coder: { id: "b-real" } } },
   } });
   const { loader } = await host(runtimeOptions);
-  const response = await loader.fetch(loader.baseURL + "/responses", { method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ model: "coder", input: "hi", stream: false, reasoning: { effort: "high" } }) });
+  const response = await loader.fetch(loader.baseURL + "/chat/completions", { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "coder", messages: [{ role: "user", content: "hi" }], stop: ["end"] }) });
   assert.equal(response.status, 200);
   await response.text();
-  assert.deepEqual(calls.map((call) => call.url), ["https://b.example/v1/responses"]);
+  assert.deepEqual(calls.map((call) => call.url), ["https://b.example/v1/chat/completions"]);
   assert.equal(calls[0].body.model, "b-real");
-  assert.deepEqual(calls[0].body.reasoning, { effort: "high" });
+  assert.deepEqual(calls[0].body.stop, ["end"]);
   await retireRuntime(runtimeOptions);
 });
 
@@ -594,4 +595,199 @@ test("接管目录强制刷新期间可用旧路由，失败后保留账号，�
   assert.deepEqual(await registration(), ["updated"]);
   assert.equal(queries, 3);
   assert.equal(catalogs, 3);
+});
+
+test("接管按候选协议独立应用请求头和请求体策略，保留目标凭据", async (t) => {
+  const calls: { headers: Headers; body: Record<string, any> }[] = [];
+  await withMock(t, async (url, init) => {
+    calls.push({ headers: new Headers(init?.headers), body: JSON.parse(String(init?.body)) });
+    if (String(url).includes("a.example")) return new Response("retry", { status: 503 });
+    return Response.json({ id: "c", choices: [{ message: { role: "assistant", content: "ok" }, finish_reason: "stop" }] });
+  });
+  for (const [headers, body] of [["whitelist", "blacklist"], ["blacklist", "whitelist"], ["permissive", "permissive"]] as const) {
+    calls.length = 0;
+    const config = options();
+    config.providers!.b.protocol = "chat";
+    config.providers!.a.gateway = { headers: { mode: headers, fields: ["X-Listed"] }, body: { mode: body, fields: ["listed"] } };
+    config.providers!.b.gateway = { headers: { mode: headers === "whitelist" ? "permissive" : "blacklist" }, body: { mode: body } };
+    const { loader } = await host(config);
+    const response = await loader.fetch(loader.baseURL + "/responses", {
+      method: "POST", headers: { "content-type": "application/json", "x-listed": "a", "x-other": "b",
+        authorization: "Bearer public", cookie: "private", "x-api-key": "private", "anthropic-beta": "wrong" },
+      body: JSON.stringify({ model: "coder", input: "hi", listed: false, other: 0, messages: "collision",
+        reasoning: { effort: "high" }, max_output_tokens: 10, truncation: "auto" }),
+    });
+    assert.equal(response.status, 200);
+    await response.text();
+    assert.equal(calls.length, 2);
+    const [same, cross] = calls;
+    assert.equal(same.headers.has("x-listed"), headers !== "blacklist");
+    assert.equal(same.headers.has("x-other"), headers !== "whitelist");
+    assert.equal(same.body.listed, body === "blacklist" ? undefined : false);
+    assert.equal(same.body.other, body === "whitelist" ? undefined : 0);
+    assert.equal(same.body.truncation, "auto");
+    assert.equal(cross.headers.has("x-listed"), headers === "whitelist");
+    assert.equal(cross.headers.has("x-other"), headers === "whitelist");
+    assert.equal(cross.headers.get("authorization"), "Bearer key-b");
+    for (const name of ["cookie", "x-api-key", "anthropic-beta"]) assert.equal(cross.headers.has(name), false);
+    assert.equal(cross.body.listed, body === "permissive" ? false : undefined);
+    assert.equal(cross.body.other, body === "permissive" ? 0 : undefined);
+    assert.equal(cross.body.model, "b-real");
+    assert.ok(Array.isArray(cross.body.messages));
+    assert.equal(cross.body.max_completion_tokens, 10);
+    assert.equal(cross.body.reasoning_effort, "high");
+    for (const name of ["input", "reasoning", "truncation", "max_output_tokens"]) assert.equal(name in cross.body, false);
+    await retireRuntime(config);
+  }
+});
+
+test("独立供应商按入口协议转换，保留账号隔离、模板策略和公开响应引用", async (t) => {
+  const seen: { url: string; headers: Headers; body: Record<string, any> }[] = [];
+  const directory = await withMock(t, async (url, init) => {
+    const body = JSON.parse(String(init?.body));
+    seen.push({ url: String(url), headers: new Headers(init?.headers), body });
+    return Response.json({ id: "private", type: "message", role: "assistant", model: "real",
+      content: [{ type: "text", text: "answer" }], stop_reason: "end_turn",
+      usage: { input_tokens: 4, output_tokens: 3, cache_read_input_tokens: 8, cache_creation_input_tokens: 2 } });
+  });
+  const runtime = prepareRuntime({
+    defaultTemplate: { gateway: { headers: { mode: "whitelist", fields: ["X-Keep"] }, body: { mode: "blacklist", fields: ["remove"] } } },
+    providers: { a: { protocol: "anthropic", key: "fake-secret", baseURL: "https://a.example/v1", stateDir: directory,
+      headers: { "x-fixed": "trusted" }, models: { visible: { id: "real" } }, gateway: { body: { mode: "permissive" } } } },
+  });
+  t.after(() => runtime.retire());
+  const send = (suffix: string, body: Record<string, unknown>) => runtime.forward("a", "key-1",
+    new Request("http://localhost/internal/providers/a/accounts/key-1/v1/" + suffix, {
+      method: "POST", headers: { "content-type": "application/json", "x-keep": "a", "x-drop": "b", "x-fixed": "client" },
+      body: JSON.stringify({ model: "visible", custom: false, ...body }),
+    }));
+  const first = await (await send("responses", { input: "first", max_output_tokens: 30 })).json();
+  assert.equal(first.model, "visible");
+  assert.match(first.id, /^resp_/);
+  assert.equal(first.usage.input_tokens, 14);
+  assert.equal(first.usage.input_tokens_details.cached_tokens, 8);
+  assert.equal(seen[0].url, "https://a.example/v1/messages");
+  assert.equal(seen[0].body.model, "real");
+  assert.equal(seen[0].body.max_tokens, 30);
+  assert.equal(seen[0].body.custom, false);
+  assert.equal(seen[0].headers.get("x-api-key"), "fake-secret");
+  assert.equal(seen[0].headers.get("x-fixed"), "trusted");
+  assert.equal(seen[0].headers.has("x-keep"), false);
+  const second = await send("responses", { input: "next", previous_response_id: first.id });
+  assert.equal(second.status, 200);
+  await second.text();
+  assert.deepEqual(seen[1].body.messages.map((m: any) => m.content[0].text), ["first", "answer", "next"]);
+  const direct = await send("messages", { max_tokens: 10, messages: [{ role: "user", content: "hi" }] });
+  await direct.text();
+  assert.equal(seen[2].headers.get("x-keep"), "a");
+  assert.equal(seen[2].headers.has("x-drop"), false);
+  assert.equal(seen[2].body.custom, false);
+});
+
+test("独立供应商在流式终态保存签名，公开协议仅输出可见推理并能续接", async (t) => {
+  const bodies: Record<string, any>[] = [];
+  const directory = await withMock(t, async (_, init) => {
+    const body = JSON.parse(String(init?.body));
+    bodies.push(body);
+    if (!body.stream) return Response.json({ type: "message", role: "assistant", content: [{ type: "text", text: "ok" }], stop_reason: "end_turn" });
+    const events = [
+      { type: "message_start", message: { id: "upstream", role: "assistant", model: "real", usage: { input_tokens: 5 } } },
+      { type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "" } },
+      { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "visible" } },
+      { type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: "private-signature" } },
+      { type: "content_block_stop", index: 0 },
+      { type: "content_block_start", index: 1, content_block: { type: "text", text: "answer" } },
+      { type: "content_block_stop", index: 1 },
+      { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 12 } },
+      { type: "message_stop" },
+    ];
+    return new Response(events.map((event) => "data: " + JSON.stringify(event) + "\n\n").join(""), { headers: { "content-type": "text/event-stream" } });
+  });
+  const runtime = prepareRuntime({ providers: { a: { protocol: "anthropic", key: "fake", stateDir: directory, baseURL: "https://a.example/v1", models: ["m"] } } });
+  t.after(() => runtime.retire());
+  const send = (body: Record<string, unknown>) => runtime.forward("a", "key-1", new Request("http://localhost/internal/providers/a/accounts/key-1/v1/responses", {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: "m", ...body }),
+  }));
+  const first = await send({ input: "start", stream: true });
+  const text = await first.text();
+  assert.doesNotMatch(text, /private-signature/);
+  assert.match(text, /visible/);
+  const terminal = JSON.parse(text.split("\n").filter((line) => line.startsWith("data: ")).at(-1)!.slice(6));
+  assert.equal(terminal.response.usage.total_tokens, 17);
+  const next = await send({ input: "next", previous_response_id: terminal.response.id });
+  assert.equal(next.status, 200);
+  await next.text();
+  assert.equal(bodies[1].messages[1].content[0].signature, "private-signature");
+});
+
+test("独立账号与接管候选先匹配入站协议，再按 Responses、Messages、Chat 选择", async (t) => {
+  const calls: string[] = [];
+  const directory = await withMock(t, async (url, init) => {
+    const headers = new Headers(init?.headers);
+    const token = headers.get("x-api-key") ?? headers.get("authorization");
+    const path = new URL(String(url)).pathname.slice(4);
+    calls.push(path + " " + token);
+    if (path === "messages") return Response.json({ type: "message", id: "m", role: "assistant", content: [{ type: "text", text: "ok" }], stop_reason: "end_turn" });
+    if (path === "chat/completions") return Response.json({ choices: [{ message: { role: "assistant", content: "ok" }, finish_reason: "stop" }] });
+    return Response.json({ id: "r", status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: "ok" }] }] });
+  });
+  for (const enabled of [false, true]) {
+    calls.length = 0;
+    const runtime = prepareRuntime({ takeoverRouting: { enabled }, providers: { a: {
+      baseURL: "https://a.example/v1", stateDir: directory, key: [
+        { id: "both", key: "first", protocols: ["chat", "anthropic"] },
+        { id: "all", keys: ["pool-member"], protocols: ["chat", "anthropic", "responses"] },
+        { id: "two", key: "third", protocols: ["chat", "responses"] },
+      ], models: { both: { keys: "both" }, all: { keys: "all" }, two: { keys: "two" } },
+    } } });
+    try {
+      const send = async (model: string, path: string) => {
+        const id = enabled ? "advanced-provider" : "a", keyId = enabled ? "takeover" : model;
+        const content = path === "responses" ? { input: "hi" } : { messages: [{ role: "user", content: "hi" }], max_tokens: 32 };
+        const response = await runtime.forward(id, keyId, new Request(`http://localhost/internal/providers/${id}/accounts/${keyId}/v1/${path}`, {
+          method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model, ...content }),
+        }));
+        const result = await response.json();
+        assert.equal(response.status, 200, JSON.stringify(result));
+        assert.ok(path === "responses" ? result.output : path === "messages" ? result.content : result.choices);
+      };
+      await send("both", "responses");
+      await send("both", "chat/completions");
+      await send("all", "messages");
+      await send("all", "chat/completions");
+      await send("all", "responses");
+      await send("two", "messages");
+      assert.deepEqual(calls, [
+        "messages first", "chat/completions Bearer first", "messages pool-member",
+        "chat/completions Bearer pool-member", "responses Bearer pool-member", "responses Bearer third",
+      ]);
+      if (enabled) {
+        const catalog = await runtime.takeoverCatalog!();
+        assert.deepEqual(catalog.both.protocols, ["anthropic", "chat"]);
+        assert.deepEqual(catalog.all.protocols, ["responses", "anthropic", "chat"]);
+        assert.equal(catalog.two.protocol, "responses");
+      }
+    } finally { await runtime.retire(); }
+  }
+});
+
+test("接管在同一供应商内切换账号时根据下一账号重新选择协议和认证", async (t) => {
+  const calls: string[] = [];
+  await withMock(t, async (url, init) => {
+    const headers = new Headers(init?.headers);
+    calls.push([new URL(String(url)).pathname, headers.get("authorization"), headers.get("x-api-key")].join("|"));
+    if (calls.length === 1) return new Response("down", { status: 503 });
+    return Response.json({ type: "message", id: "m", role: "assistant", content: [{ type: "text", text: "ok" }], stop_reason: "end_turn" });
+  });
+  const config = options({ providers: { a: { baseURL: "https://a.example/v1", key: [
+    { key: "one", protocols: ["responses"] }, { key: "two", protocols: ["chat", "anthropic"] },
+  ], models: { coder: {} } } } });
+  const { loader } = await host(config);
+  const response = await loader.fetch(loader.baseURL + "/responses", {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: "coder", input: "hi" }),
+  });
+  assert.equal(response.status, 200);
+  await response.text();
+  assert.deepEqual(calls, ["/v1/responses|Bearer one|", "/v1/messages||two"]);
+  await retireRuntime(config);
 });

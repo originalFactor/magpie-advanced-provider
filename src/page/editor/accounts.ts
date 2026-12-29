@@ -288,13 +288,15 @@ export const KeyConfigField = defineComponent({
       const summary = h("div", { class: "binding-summary" },
         h("p", { class: "hint" }, h("strong", {}, "签到："), credSummary(spec)),
         h("p", { class: "hint" }, h("strong", {}, "余额："), `${L.BALANCE_SPECS[style].name}，${L.BALANCE_SPECS[style].summary}`));
+      const protocolNames = { responses: "Responses", anthropic: "Messages", chat: "Chat Completions" };
+      const selectedProtocols = (entry: unknown) => L.accountProtocols(entry, layer.protocol ?? inherited.protocol);
       const bindingValue = (entry: string | PageObject, key: "cred" | "balance_key") => (typeof entry === "string" ? undefined : (entry as PageObject)?.[key]);
       return h("div", { class: "stack key-config" },
         summary,
         read() === undefined ? h("p", { class: "hint" }, inheritedKey === undefined ? "尚未配置 API key。" : "正在继承 API key；添加或编辑前可复制继承配置。") : null,
         read() === undefined && ctx.kind === "provider" ? L.asList<string | PageObject>(inheritedKey).map((entry, index) => h("div", { class: "model account inherited-account" },
           h("strong", {}, `${isObj(entry) ? entry.name ?? entry.id ?? `账号 ${index + 1}` : `账号 ${index + 1}`}${isObj(entry) && Object.hasOwn(entry, "keys") ? " · 密钥池" : ""}（继承）`),
-          h("p", { class: "hint" }, "只读继承账号；复制继承配置后可编辑。"),
+          h("p", { class: "hint" }, "只读继承账号，上游协议 " + selectedProtocols(entry).map((p) => protocolNames[p]).join("、") + "。复制继承配置后可编辑。"),
           h(CheckinAction, { providerId: ctx.name ?? "", config: effective, index }))) : null,
         ...entries().map((entry, index) => {
           const get = () => entries()[index];
@@ -309,11 +311,30 @@ export const KeyConfigField = defineComponent({
           const label = `账号 ${index + 1}`;
           const metadata = (key: "id" | "name", text: string) => h("label", { class: "inline" }, text,
             h(Input, { type: "text", value: typeof entry === "string" ? "" : entry?.[key] ?? "", "aria-label": `${label} ${key}`, spellcheck: "false", onInput: (e: Event) => { set(key, (e.target as HTMLInputElement).value || undefined); touch(); } }));
+          const protocols = selectedProtocols(entry);
+          const toggleProtocol = (protocol: PageProtocol, checked: boolean) => {
+            const next = L.PROTOCOLS.filter((p) => p === protocol ? checked : protocols.includes(p));
+            if (!next.length) return;
+            const current = get();
+            const account: PageObject = isObj(current) ? { ...current } : { key: current };
+            if (typeof current === "string" && effective?.cred !== undefined) account.cred = effective.cred;
+            delete account.protocol;
+            account.protocols = next;
+            update(index, account);
+            refreshMain();
+          };
           const poolKeys = (): (string | PageObject)[] => (get() as PageObject).keys;
           return h("div", { class: "model account key-account" },
             h("div", { class: "key-account-head" }, h("strong", {}, pool ? `${label} · 密钥池` : label),
               h(Button, { variant: "ghost", size: "icon-sm", class: "ghost-icon", "aria-label": `移除 ${label}`, title: "移除账号", onClick: () => { const next = entries().filter((_, i) => i !== index); write(next.length ? next : undefined); refreshMain(); touch(); } }, h(Icon, { name: "trash" }))),
             h("div", { class: "model-grid" }, metadata("id", "账号 ID（可选）"), metadata("name", "显示名称（可选）")),
+            h("div", { class: "stack" },
+              h("span", { class: "inline-title" }, "上游协议"),
+              h("div", { class: "row" }, L.PROTOCOLS.map((protocol) => h("label", { class: "check" },
+                h("input", { type: "checkbox", "aria-label": `${label} ${protocolNames[protocol]}`,
+                  checked: protocols.includes(protocol), disabled: protocols.length === 1 && protocols[0] === protocol,
+                  onChange: (e: Event) => toggleProtocol(protocol, (e.target as HTMLInputElement).checked) }), protocolNames[protocol]))),
+              h("p", { class: "hint" }, "优先使用客户端协议，否则依次选择 Responses、Messages、Chat Completions。" + (pool ? "池内所有密钥共用此设置。" : ""))),
             pool ? h("div", { class: "stack" }, ...(poolKeys() ?? []).map((binding, keyIndex) => {
               const keyLabel = `${label} 池密钥 ${keyIndex + 1}`;
               const current = () => poolKeys()[keyIndex];

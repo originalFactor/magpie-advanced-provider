@@ -50,7 +50,9 @@ export async function readOptions(directory: string): Promise<ProviderOptions> {
     const options = importedOptions(raw);
     // Preparation is side-effect free; callers receive the layered JSON.
     prepareRuntime(options);
-    if (raw.version !== configVersion) await persistOptions(path, options);
+    if (raw.version !== configVersion || raw.takeoverRouting?.headers !== undefined || raw.takeoverRouting?.body !== undefined) {
+      await persistOptions(path, options);
+    }
     return options;
   } catch (error) {
     const category = error instanceof ConfigMigrationError ? error.message : error instanceof SyntaxError ? "JSON 无效" : error instanceof ConfigurationError ? "配置无效"

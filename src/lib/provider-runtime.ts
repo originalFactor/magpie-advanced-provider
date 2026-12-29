@@ -1,3 +1,7 @@
+import { inferenceProtocol, selectProtocol } from "./protocols.ts";
+import { parseInferenceRequest, encodeInferenceRequest, TranslationError } from "./protocol-translate.ts";
+import { readText } from "./session-http.ts";
+import { outboundHeaders, parseGateway } from "./gateway-fields.ts";
 import { RefreshCache } from "./refresh-cache.ts";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -22,7 +26,7 @@ import { RequestHistoryStore, type FailureHistoryRecord, type RequestHistoryBuck
 import type { CheckinResult } from "./checkin/types.ts";
 import type { JsonObject, Protocol } from "./types.ts";
 import { TAKEOVER_PROVIDER_ID, TAKEOVER_SYNTHETIC_KEY_ID, parseTakeoverRouting, effectiveRouteOrder, publicModelId, takeoverStateDir } from "./takeover-config.ts";
-import { TakeoverRouter, publicTakeoverModel, type TakeoverProviderView } from "./takeover-router.ts";
+import { TakeoverRouter, jsonError, publicTakeoverModel, type TakeoverProviderView } from "./takeover-router.ts";
 
 const checkinCron = globalThis.AutocompactCheckinCron;
 
@@ -125,11 +129,13 @@ function mergeProviders(options: ProviderOptions, expanded?: Map<string, Provide
   const hours = options.catalogCacheHours;
   if (hours !== undefined && (!Number.isSafeInteger(hours) || hours < 0 || hours > 8760)) throw new Error("catalogCacheHours 必须是 0–8760 的整数");
   const rejectGlobalFields = (layer: JsonObject, path: string) => {
+    if (Object.hasOwn(layer, "protocols")) throw new Error(`${path}.protocols 请配置在 API key 账号或账号池内`);
     if (Object.hasOwn(layer, "catalogCacheHours")) throw new Error(path + ".catalogCacheHours 只能配置在顶层");
     if (Object.hasOwn(layer, "takeoverRouting")) throw new Error(`${path}.takeoverRouting 只能配置在顶层`);
   };
   rejectTelegram(defaults);
   rejectGlobalFields(defaults, "defaultTemplate");
+  if (defaults.gateway !== undefined) parseGateway(defaults.gateway);
   const rejectStandaloneBalanceKey = (config: JsonObject, path: string) => {
     if (Object.hasOwn(config, "balance_key")) throw new Error(`${path}.balance_key 已移除，请移入 API key 账号对象，与 cred 同级，值为令牌或 JSON 字符串`);
   };
@@ -145,6 +151,7 @@ function mergeProviders(options: ProviderOptions, expanded?: Map<string, Provide
     if (!template || typeof template !== "object" || Array.isArray(template)) throw new Error(`模板 ${name} 必须是配置对象`);
     rejectTelegram(template);
     rejectGlobalFields(template, `templates.${name}`);
+    if (template.gateway !== undefined) parseGateway(template.gateway);
     rejectStandaloneBalanceKey(template, `templates.${name}`);
     validateSchedule(template, `templates.${name}`);
   }
@@ -297,19 +304,26 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
   // provider owns its accounts; Magpie keeps account 1 under the provider id
   // and the rest under id#<key id>.
   const prepared = configs.map((config) => {
+    const gateway = parseGateway(config.gateway);
     if (config.enabled === false) return null;
     const id = config.id;
     if (typeof id !== "string" || !/^[a-z0-9][a-z0-9_-]*$/.test(id)) throw new Error("provider.id must contain lowercase letters, digits, _ or -");
-    const accounts = (expanded.get(id) ?? providerAccounts(config, id)).map((account) => {
-      const settings = providerSettings(account.config, id);
-      // Every account owns its durable session state even when the provider
-      // names one stateDir: the first account keeps that directory, the others
-      // get a subdirectory named by their key/pool id.
-      if (account.authKey !== id) settings.stateDir = join(settings.stateDir, account.keyId);
-      return { account, settings, upstream: createUpstreamFallback(account.config, id), transport: undefined as Promise<SessionTransport> | undefined,
-        keyTransports: new Map<string, Promise<SessionTransport>>() };
+    const configured = expanded.get(id) ?? providerAccounts(config, id);
+    const supported = new Set(configured.flatMap((account) => account.protocols));
+    const accounts = configured.map((account) => {
+      const endpoints = new Map(account.protocols.map((protocol) => {
+        const endpointConfig = { ...account.config, protocol };
+        const settings = providerSettings(endpointConfig, id, supported);
+        if (account.authKey !== id) settings.stateDir = join(settings.stateDir, account.keyId);
+        // URL, authentication, fallback and session transport must agree on the same protocol.
+        const endpoint = { config: endpointConfig, settings, upstream: createUpstreamFallback(endpointConfig, id),
+          transport: undefined as Promise<SessionTransport> | undefined, keyTransports: new Map<string, Promise<SessionTransport>>() };
+        return [protocol, endpoint] as const;
+      }));
+      const primary = endpoints.get(account.protocols[0])!;
+      return { account, endpoints, primary, settings: primary.settings, translator: undefined as TakeoverRouter | undefined };
     });
-    return { config, id, accounts };
+    return { config, id, accounts, gateway, supported };
   });
   const summaryProviders = Object.fromEntries(configs.map((config) => [config.id, config]));
   for (const config of configs) if (config.enabled !== false) {
@@ -354,12 +368,12 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
     }
   }
   const upstreams = new Map<string, UpstreamFallback>();
-  for (const entry of prepared) if (entry) upstreams.set(entry.id, entry.accounts[0].upstream);
+  for (const entry of prepared) if (entry) upstreams.set(entry.id, entry.accounts[0].primary.upstream);
   // One pool per provider: connections are laned by credential, so accounts,
   // forced keys and summary routes to that provider share it safely.
   const webSockets = new Map<string, UpstreamWebSocket>();
   for (const entry of prepared) {
-    if (entry?.config.enableWebSocket === true && protocolOf(entry.config) === "responses") webSockets.set(entry.id, createUpstreamWebSocket());
+    if (entry?.config.enableWebSocket === true && entry.supported.has("responses")) webSockets.set(entry.id, createUpstreamWebSocket());
   }
   const providers = new Map<string, RuntimeProvider>();
   const stop = new AbortController();
@@ -381,13 +395,13 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
       const entry = prepared[index]!;
       const runtime = runtimeProviders[index]!;
       return {
-        id: entry.id, name: entry.config.name ?? entry.id, protocol: entry.accounts[0].settings.protocol,
-        config: entry.config,
+        id: entry.id, name: entry.config.name ?? entry.id,
+        config: entry.config, gateway: entry.gateway,
         accounts: entry.accounts.map(({ account }) => {
           const raw: unknown = account.config.key;
           const keys: string[] = Array.isArray(raw) ? raw.filter((value): value is string => typeof value === "string") : typeof raw === "string" ? [raw] : [];
           return {
-            keyId: account.keyId, authKey: account.authKey, keys,
+            keyId: account.keyId, authKey: account.authKey, keys, protocols: account.protocols,
             models: (signal, force, refreshCatalog) => runtime.rawModels(account.keyId, signal, force, refreshCatalog),
             forward: (key: string, request: Request) => runtime.forwardWithKey(account.keyId, key, request),
           };
@@ -411,7 +425,7 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
     slots = [router.descriptor];
   }
 
-  function prepareProvider({ config, id, accounts }: NonNullable<typeof prepared[number]>,
+  function prepareProvider({ config, id, accounts, gateway }: NonNullable<typeof prepared[number]>,
     scheduledCheckinResults: Map<string, CheckinResult>): RuntimeProvider {
     const first = accounts[0];
     const byKeyId = new Map(accounts.map((held) => [held.account.keyId, held]));
@@ -420,7 +434,8 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
       searches: config.enableSearch === true,
       manualModels: config.models !== undefined && !Array.isArray(config.models),
       usage: balanceStyle(config) !== "none" && accounts.some(({ account }) => providerBalanceCredentials(account.config, id).length > 0),
-      accounts: accounts.map(({ account: { keyId, authKey, config: { name } } }) => ({ keyId, authKey, ...(name ? { name } : {}) })),
+      accounts: accounts.map(({ account: { keyId, authKey, config: { name } }, settings }) => ({ keyId, authKey, ...(name ? { name } : {}),
+        ...(settings.npm !== first.settings.npm ? { npm: settings.npm } : {}) })),
     };
     const discoverModels = config.models === undefined;
     const enrichMetadata = discoverModels || Array.isArray(config.models);
@@ -433,7 +448,7 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
     const lists = new Map<string, RefreshCache<ModelMap>>();
     if (discoverModels) for (const held of accounts) {
       const list = new RefreshCache((config.modelCacheHours ?? 24) * 3600000, signal =>
-        fetchModels(held.account.config, held.upstream, signal ? AbortSignal.any([stop.signal, signal]) : stop.signal));
+        fetchModels(held.account.config, held.primary.upstream, signal ? AbortSignal.any([stop.signal, signal]) : stop.signal));
       lists.set(held.account.keyId, list);
       caches.add(list);
     }
@@ -506,17 +521,18 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
       const token = key.replace(/^Bearer\s+/i, "");
       return overviewAccounts.find((item) => providerCredentials(item.config, item.config.id).includes(token))?.keyId ?? "unknown";
     };
-    const transportDependencies = async (held: typeof first, forcedKey?: string) => {
-      const settings = settingsFor(held), scoped = new Map(upstreams);
-      scoped.set(id, forcedKey ? createUpstreamFallback({ ...held.account.config, key: forcedKey, apiKey: undefined }, id) : held.upstream);
+    type Endpoint = typeof first.primary;
+    const transportDependencies = async (held: Endpoint, forcedKey?: string) => {
+      const settings = held.settings, scoped = new Map(upstreams);
+      scoped.set(id, forcedKey ? createUpstreamFallback({ ...held.config, key: forcedKey, apiKey: undefined }, id) : held.upstream);
       return { stateDir: settings.stateDir, summaryProviders, upstreams: scoped, upstreamWebSockets: webSockets,
         ...(requestHistory ? { failureSink: requestHistory } : {}), failureAccountId: failureAccount,
         redact: failureRedaction };
     };
-    const transportFor = (held: typeof first, forcedKey?: string) => {
+    const transportFor = (held: Endpoint, forcedKey?: string) => {
       if (!forcedKey) {
         if (!held.transport) {
-          held.transport = transportDependencies(held).then((dependencies) => createSessionTransport(settingsFor(held).transportOptions, dependencies));
+          held.transport = transportDependencies(held).then((dependencies) => createSessionTransport(held.settings.transportOptions, dependencies));
           held.transport.catch(() => { held.transport = undefined; });
         }
         return held.transport;
@@ -528,7 +544,7 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
         held.keyTransports.set(cacheKey, pending);
         return pending;
       }
-      const settings = settingsFor(held);
+      const settings = held.settings;
       pending = transportDependencies(held, forcedKey).then((dependencies) => createSessionTransport(settings.transportOptions, dependencies));
       held.keyTransports.set(cacheKey, pending);
       pending.catch(() => { if (held.keyTransports.get(cacheKey) === pending) held.keyTransports.delete(cacheKey); });
@@ -541,20 +557,21 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
       }
       return pending;
     };
-    function settingsFor(held: typeof first) { return held.settings; }
     async function forwardRequest(held: typeof first, keyId: string, request: Request, forcedKey?: string, onKey?: (key: string, outcome?: "completed" | "failed") => void) {
-        const { settings, account } = held;
-        const url = new URL(request.url), target = new URL(settings.baseURL + "/");
+        const { account } = held;
+        const url = new URL(request.url);
         const prefix = "/internal/providers/" + id + "/accounts/" + keyId + "/v1/";
-        target.pathname += url.pathname.slice(prefix.length);
+        const suffix = url.pathname.slice(prefix.length);
+        const outbound = inferenceProtocol(suffix);
+        const endpoint = outbound ? held.endpoints.get(outbound) ?? held.primary : held.primary;
+        const { settings } = endpoint;
+        const target = new URL(settings.baseURL + "/");
+        target.pathname += suffix;
         target.search = url.search;
         const headers = cleanHeaders(request.headers);
         const marker = headers.get(modelHeader);
         if (marker !== null) {
-          let alias: string;
-          try { alias = decodeURIComponent(marker); } catch { return new Response(null, { status: 400 }); }
-          if (!Object.hasOwn(declaredModels, alias) || !declaredModels[alias].headers) return new Response(null, { status: 400 });
-          if (!Object.hasOwn(availableModels(declaredModels, account), alias)) return new Response(null, { status: 403 });
+          const alias = decodeURIComponent(marker);
           for (const [name, value] of Object.entries(declaredModels[alias].headers!)) headers.set(name, value);
         } else if (hasPrivateModelHeaders && request.body) {
           // Some host SDK paths discard model headers. Inspect a copy only for
@@ -582,8 +599,62 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
         for (const name of [modelHeader, "x-service-token", "x-service-registration"]) headers.delete(name);
         const authenticated = accountHeaders(headers, forcedKey ?? providerCredentials(account.config, id)[0], settings.protocol);
         const init = { method: request.method, headers: authenticated, body: request.body, signal: request.signal, duplex: "half" };
-        return (await transportFor(held, forcedKey)).fetch(id, new Request(target, init), undefined, (key, outcome) => onKey?.(key, outcome));
+        return (await transportFor(endpoint, forcedKey)).fetch(id, new Request(target, init), undefined, (key, outcome) => onKey?.(key, outcome));
     }
+    async function forwardIndependent(keyId: string, request: Request): Promise<Response> {
+      const held = byKeyId.get(keyId)!;
+      const marker = request.headers.get(modelHeader);
+      if (marker !== null) {
+        let alias: string;
+        try { alias = decodeURIComponent(marker); } catch { return new Response(null, { status: 400 }); }
+        if (!Object.hasOwn(declaredModels, alias) || !declaredModels[alias].headers) return new Response(null, { status: 400 });
+        if (!Object.hasOwn(availableModels(declaredModels, held.account), alias)) return new Response(null, { status: 403 });
+      }
+      const suffix = new URL(request.url).pathname.split("/v1/")[1];
+      const source = inferenceProtocol(suffix);
+      if (!source || request.method !== "POST") return forwardTracked(keyId, request);
+      const { account } = held;
+      const protocol = selectProtocol(account.protocols, source);
+      const { settings, upstream } = held.endpoints.get(protocol)!;
+      if (source !== protocol) {
+        // Reuse the public history and terminal stream machinery with exactly
+        // one bound account. Its transport retains ownership of pool retries.
+        held.translator ??= new TakeoverRouter({
+          config: takeoverConfig, providers: [], stateDir: join(settings.stateDir, "gateway", id, keyId, settings.protocol,
+            createHash("sha256").update(JSON.stringify([settings.baseURL, upstream.identityScope, providerCredentials(account.config, id)])).digest("hex")),
+        });
+        return held.translator.forward(request, {
+          id, keyId, gateway, protocol: settings.protocol, models: availableModels(declaredModels, account),
+          credentials: providerCredentials(account.config, id),
+          forward: (outgoing) => {
+            if (marker !== null) outgoing.headers.set(modelHeader, marker);
+            return forwardTracked(keyId, outgoing);
+          },
+        });
+      }
+      let raw: string;
+      try { raw = await readText(request.body); }
+      catch { return jsonError(source, 413, "请求体过大或无法读取", "body_too_large"); }
+      let body: JsonObject;
+      try {
+        body = JSON.parse(raw);
+        if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error();
+      } catch { return jsonError(source, 400, "请求体必须是 JSON 对象", "invalid_json"); }
+      let ir;
+      try { ir = parseInferenceRequest(source, body, request.headers); }
+      catch (error) {
+        if (error instanceof TranslationError) return jsonError(source, 422, error.message, "unsupported_content");
+        throw error;
+      }
+      const headers = outboundHeaders(ir, source, gateway.headers);
+      if (!request.headers.has("accept")) headers.delete("accept");
+      if (marker !== null) headers.set(modelHeader, marker);
+      const projected = encodeInferenceRequest(ir, source, ir.model, { policy: gateway.body, nativeSession: true });
+      return forwardTracked(keyId, new Request(request.url, {
+        method: "POST", headers, body: projected === body ? raw : JSON.stringify(projected), signal: request.signal,
+      }));
+    }
+
     async function forwardTracked(keyId: string, request: Request, forcedKey?: string) {
       const held = byKeyId.get(keyId)!;
       const account = held.account;
@@ -688,7 +759,7 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
           return availableModels(await registeredModels(held, signal), held.account);
         }
       },
-      forward: (keyId, request) => forwardTracked(keyId, request),
+      forward: forwardIndependent,
       forwardWithKey: (keyId, key, request) => forwardTracked(keyId, request, key),
     };
   }
@@ -737,7 +808,7 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
       manualModels: config.models !== undefined && !Array.isArray(config.models),
       accounts: accounts.map(({ account }, index) => {
         const identity = identities[index];
-        return { keyId: account.keyId, authKey: account.authKey, name: account.config.name,
+        return { keyId: account.keyId, authKey: account.authKey, name: account.config.name, protocol: account.protocols[0],
           implicitIdentity: typeof identity === "object" && identity?.id !== undefined ? undefined : account.config.key };
       }),
     };
@@ -753,10 +824,12 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
       const publicCatalog: Record<string, ModelConfig> = {};
       for (const id of order) {
         const entry = entries.find((item) => item.id === id)!;
-        const protocol = entry.accounts[0].settings.protocol;
         for (const [sourceAlias, model] of Object.entries(entry.accounts[0].settings.models)) {
           const alias = publicModelId(takeoverConfig, id, sourceAlias);
           if (Object.hasOwn(publicCatalog, alias)) continue;
+          const first = entry.accounts.find(({ account }) => model.keys === undefined || (Array.isArray(model.keys) ? model.keys : [model.keys]).includes(account.keyId));
+          if (!first) continue;
+          const protocol = first.settings.protocol;
           const override = takeoverConfig.metadata.get(alias);
           publicCatalog[alias] = publicTakeoverModel(alias, override, model, override?.protocol ?? protocol);
         }
@@ -784,14 +857,15 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
         if (active) await drained.promise;
         try { await scheduler?.close(); } catch {}
         for (const entry of prepared) if (entry) for (const held of entry.accounts) {
-          if (held.transport) {
-            try { await (await held.transport).close(); } catch {}
-            held.transport = undefined;
-          }
-          const pendingTransports = [...held.keyTransports.values()];
-          held.keyTransports.clear();
-          for (const pending of pendingTransports) {
-            try { await (await pending).close(); } catch { /* 失败的惰性传输无需关闭 */ }
+          await held.translator?.retire();
+          for (const endpoint of held.endpoints.values()) {
+            const pending = [...endpoint.keyTransports.values()];
+            if (endpoint.transport) pending.push(endpoint.transport);
+            endpoint.transport = undefined;
+            endpoint.keyTransports.clear();
+            for (const transport of pending) {
+              try { await (await transport).close(); } catch { /* 失败的惰性传输无需关闭 */ }
+            }
           }
         }
         for (const webSocket of [...webSockets.values()]) {

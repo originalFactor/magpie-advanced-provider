@@ -24,6 +24,26 @@ async function saveRotation(options: ProviderOptions, providerId: string, creden
   await store.put(namespace, "panel-auth", id, { accessToken: "private-access", refreshToken });
 }
 
+test("旧路由策略迁移到默认模板，保留供应商覆盖并拒绝同名冲突", async t => {
+  const parent = await mkdtemp(join(tmpdir(), "gateway-migration-"));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  const directory = join(parent, "private");
+  await readOptions(directory);
+  const path = join(directory, "options.json");
+  const headers = { mode: "whitelist", fields: ["x-trace"] };
+  const body = { mode: "blacklist", fields: ["debug"] };
+  const providers = { a: { enabled: false, gateway: { body: { mode: "permissive" } } } };
+  const legacy = { version: 3, takeoverRouting: { enabled: false, headers, body }, providers };
+  await writePrivateFile(path, JSON.stringify(legacy));
+  const migrated = await readOptions(directory);
+  assert.deepEqual(migrated, { version: 3, takeoverRouting: { enabled: false }, defaultTemplate: { gateway: { headers, body } }, providers });
+  assert.deepEqual(JSON.parse(await readFile(path, "utf8")), migrated);
+  const conflicting = JSON.stringify({ ...legacy, defaultTemplate: { gateway: { headers: { mode: "blacklist" } } } });
+  await writePrivateFile(path, conflicting);
+  await assert.rejects(readOptions(directory), /配置迁移冲突/);
+  assert.equal(await readFile(path, "utf8"), conflicting);
+});
+
 test("启动迁移旧配置，保留模板引用和服务设置，重启时跳过当前版本", async t => {
   const parent = await mkdtemp(join(tmpdir(), "config-migration-"));
   t.after(() => rm(parent, { recursive: true, force: true }));

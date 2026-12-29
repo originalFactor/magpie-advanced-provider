@@ -669,16 +669,65 @@ test("追加时机按层保存事件数组，供应商选择继承后恢复模�
   assert.deepEqual(L.mergedFor(saved, saved.providers.main).postCompactionEvents, ["compaction", "sessionRotation"]);
 });
 
+test("协议多选校验与服务一致，路由目录只列出有权访问模型的账号协议", async () => {
+  for (const key of [
+    { key: "k", protocols: [] }, { key: "k", protocols: ["unknown"] }, { key: "k", protocols: "chat" },
+    { keys: [{ key: "k", protocols: ["chat"] }] }, { key: "k", protocol: "chat", protocols: ["responses"] },
+  ]) {
+    const options = wrap({ ...base, key });
+    assert.ok(L.validateAll(options).length);
+    assert.equal(await serverAccepts(options), false);
+  }
+  const options = wrap({ ...base, enableWebSocket: true, key: [
+    { id: "a", key: "one", protocols: ["chat", "anthropic"] }, { id: "b", keys: ["two"], protocols: ["responses"] },
+  ], models: { limited: { keys: "a" }, all: {} } });
+  assert.deepEqual(L.validateAll(options), []);
+  assert.equal(await serverAccepts(options), true);
+  assert.deepEqual(L.takeoverDerived(options).limited.protocols, ["anthropic", "chat"]);
+});
+
+test("账号和池可独立多选协议，字符串账号升级保留继承凭据", async () => {
+  const page = await loadPage(wrap({ ...base, cred: "legacy", key: ["first", { id: "pool", keys: ["second"], protocols: ["chat"] }] }));
+  page.nav("main").fire("click");
+  function toggle(label: string, checked: boolean) {
+    const field = page.byLabel(label);
+    (field.el as HTMLInputElement).checked = checked;
+    field.fire("change");
+  }
+  assert.equal(page.byLabel("账号 1 Responses").disabled, true);
+  toggle("账号 1 Chat Completions", true);
+  toggle("账号 1 Messages", true);
+  toggle("账号 2 Messages", true);
+  toggle("账号 2 Chat Completions", false);
+  await page.roots.save.fire("click");
+  assert.deepEqual(page.saved().providers.main.key, [
+    { key: "first", protocols: ["responses", "anthropic", "chat"], cred: "legacy" },
+    { id: "pool", keys: ["second"], protocols: ["anthropic"] },
+  ]);
+});
+
 test("供应商基本页按身份和协议排列字段，通用搜索统一控制搜索", async () => {
   const page = await loadPage(wrap(base));
   page.nav("main").fire("click");
   const fields = page.all().filter(el => el.children[0]?.className.includes("field-head"));
-  assert.deepEqual(fields.slice(0, 7).map(el => el.children[0].children[0].textContent),
-    ["启用", "供应商 ID", "显示名称", "上游协议", "通用搜索", "WebSocket 传输", "引用模板"]);
+  assert.deepEqual(fields.slice(0, 6).map(el => el.children[0].children[0].textContent),
+    ["启用", "供应商 ID", "显示名称", "通用搜索", "WebSocket 传输", "引用模板"]);
   assert.equal(page.field("Alpha 搜索"), undefined);
   page.field("通用搜索").children.find(el => el.tag === "select").fire("change", "true");
   await page.roots.save.fire("click");
   assert.equal(page.saved().providers.main.enableSearch, true);
+});
+
+test("供应商连接页单独保存请求头和请求体策略，支持覆盖继承名单", async () => {
+  const page = await loadPage(wrap(base, { defaultTemplate: { gateway: { body: { fields: ["debug"] } } } }));
+  page.nav("main").fire("click");
+  page.byLabel("请求头透传策略").fire("change", "permissive");
+  page.byLabel("请求体透传策略").fire("change", "blacklist");
+  page.byLabel("请求体透传策略字段").fire("change", "trace, internal");
+  await page.roots.save.fire("click");
+  assert.deepEqual(page.saved().providers.main.gateway, {
+    headers: { mode: "permissive" }, body: { mode: "blacklist", fields: ["trace", "internal"] },
+  });
 });
 
 test("Pi 模型目录缓存只在全局设置显示并保存到顶层", async () => {
@@ -708,7 +757,7 @@ test("全局和模板显示公共配置并正确呈现继承值，供应商保�
   const selected = (label: string) => select(label).children.find((option) => option.selected)!;
   const imageTool = "将用户图片转为工具结果";
   const checkFields = (provider: boolean) => {
-    for (const label of ["上游协议", "消息数上限", "诊断日志", "启用原生压缩", "单次尝试超时（ms）"]) {
+    for (const label of ["消息数上限", "诊断日志", "启用原生压缩", "单次尝试超时（ms）"]) {
       assert.ok(page.field(label), `${label} 字段应出现`);
     }
     for (const label of ["启用", "显示名称", "Base URL", "API key / 账号池", "模型列表"]) {
@@ -2288,6 +2337,8 @@ test("接管配置校验、顺序规则和派生模型与运行时一致", async
   assert.deepEqual(L.takeoverProblems(valid.takeoverRouting, valid.providers), []);
 
   const invalid: TestOptions[] = [
+    { ...valid, defaultTemplate: { gateway: { headers: { mode: "invalid" } } } },
+    { ...valid, defaultTemplate: { gateway: { body: { fields: [" "] } } } },
     { ...valid, takeoverRouting: { enabled: "yes" } },
     { ...valid, takeoverRouting: { perProvider: "true" } },
     { ...valid, takeoverRouting: { enabled: true, metadata: { coder: { protocol: "bad" } } } },
@@ -2320,7 +2371,7 @@ test("路由管理页始终显示，顶部开关启用接管并写回草稿", as
   assert.ok(page.nav("路由管理"));
   page.nav("路由管理").fire("click");
   assert.match(page.roots.main.textContent, /路由优先级/);
-  assert.match(page.roots.main.textContent, /由 b → a 提供|由 a → b 提供|对外协议/);
+  assert.match(page.roots.main.textContent, /由 b → a 提供|由 a → b 提供|注册主协议/);
   const toggle = page.byLabel("启用接管路由");
   assert.ok(toggle);
   assert.equal(toggle.children.find((option) => option.selected)?.value, "true");

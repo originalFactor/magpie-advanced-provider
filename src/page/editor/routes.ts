@@ -186,7 +186,7 @@ export default defineComponent({
           }, h(Icon, { name: "grip" })),
           h("div", { class: "route-info" },
             h("div", { class: "route-title-row" }, h("strong", {}, name), h(Badge, { variant: "secondary", class: "route-id-badge" }, id)),
-            h("p", { class: "hint" }, `协议 ${typeof cfg.protocol === "string" ? cfg.protocol : "responses"}；公开模型 ${models.length ? models.join("、") : "暂无"}${shared.length ? `；重叠：${shared.join("、")}` : ""}`)),
+            h("p", { class: "hint" }, `协议 ${L.providerProtocols(L.mergedFor(state.options, cfg)).join("、")}；公开模型 ${models.length ? models.join("、") : "暂无"}${shared.length ? `；重叠：${shared.join("、")}` : ""}`)),
           h("div", { class: "route-actions" },
             h(Button, { variant: "ghost", size: "icon-sm", title: "提高优先级", "aria-label": `提高 ${id} 的优先级`, disabled: index === 0, onClick: () => moveRoute(index, index - 1) }, h(Icon, { name: "up" })),
             h(Button, { variant: "ghost", size: "icon-sm", title: "降低优先级", "aria-label": `降低 ${id} 的优先级`, disabled: index === order.length - 1, onClick: () => moveRoute(index, index + 1) }, h(Icon, { name: "down" }))));
@@ -199,14 +199,14 @@ export default defineComponent({
         const protocolValue = readMeta(alias, "protocol");
         const nameValue = readMeta(alias, "name");
         const status = candidates
-          ? `由 ${candidates.providers.join(" → ")} 提供 · 对外协议 ${effectiveProtocol}${candidates.protocols.length > 1 ? `（上游协议：${candidates.protocols.join("、")}）` : ""}`
+          ? `由 ${candidates.providers.join(" → ")} 提供 · 注册主协议 ${effectiveProtocol}${candidates.protocols.length > 1 ? `（上游协议：${candidates.protocols.join("、")}）` : ""}`
           : "暂不生效：当前没有供应商提供这个别名";
         return h("details", { class: "override-card", open: isObj(override) },
           h("summary", {}, h("strong", {}, alias), h("span", { class: "hint" }, `· ${candidates ? (override ? "已覆盖声明" : "推导声明") : "暂不生效"}`)),
           h("div", { class: "override-card-body" },
             h("p", { class: "hint" }, status),
             h("div", { class: "grid" },
-              h("label", { class: "inline" }, "对外协议", h(NativeSelect, { "aria-label": `${alias} 对外协议`, value: protocolValue === undefined ? "" : String(protocolValue), onChange: (e: Event) => { writeMeta(alias, "protocol", (e.target as HTMLSelectElement).value === "" ? undefined : (e.target as HTMLSelectElement).value); refreshMain(); } },
+              h("label", { class: "inline" }, "注册主协议", h(NativeSelect, { "aria-label": `${alias} 注册主协议`, value: protocolValue === undefined ? "" : String(protocolValue), onChange: (e: Event) => { writeMeta(alias, "protocol", (e.target as HTMLSelectElement).value === "" ? undefined : (e.target as HTMLSelectElement).value); refreshMain(); } },
                 h("option", { value: "" }, `推导（${candidates?.protocols[0] ?? "responses"}）`),
                 L.PROTOCOLS.map((protocol) => h("option", { value: protocol }, protocol)))),
               h("label", { class: "inline" }, "显示名称", h(Input, { type: "text", value: typeof nameValue === "string" ? nameValue : "", placeholder: "推导", "aria-label": `${alias} 显示名称`, onInput: (e: Event) => { writeMeta(alias, "name", (e.target as HTMLInputElement).value || undefined); } })),
@@ -234,7 +234,7 @@ export default defineComponent({
       return h("div", null,
         h(PageHead, { title: "路由管理", intro: "接管路由从所有启用的供应商推导公开模型，支持按优先级调度或按模型 ID 指定供应商。" }),
         h("details", { class: "card collapsible", open: cardOpen("routes", "接管路由"), onToggle: (e: Event) => setCardOpen("routes", "接管路由", (e.target as HTMLDetailsElement).open) },
-          h("summary", {}, ...sectionHead("接管路由", "开启后只向 Magpie 注册固定 ID 为 advanced-provider 的一个供应商。")),
+          h("summary", {}, ...sectionHead("接管路由", "开启后注册 advanced-provider。每个模型均接受 Responses、Chat 和 Messages 请求，主协议只决定默认接口。")),
           h("div", { class: "card-body" }, h("div", { class: "grid" }, FieldFrame({
             label: "启用接管路由", hint: "关闭后恢复每个供应商独立注册。开启后会话优先固定到具体 key，失败时回退并在成功后改绑。",
           }, [

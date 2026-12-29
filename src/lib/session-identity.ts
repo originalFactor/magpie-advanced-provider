@@ -3,6 +3,7 @@ import type { JsonObject } from "./types.ts";
 
 const SESSION_HEADERS = ["session-id", "session_id", "x-session-id"];
 const THREAD_HEADERS = ["thread-id", "thread_id", "conversation-id", "conversation_id", "x-conversation-id"];
+export const sessionHeaderNames = new Set([...SESSION_HEADERS, ...THREAD_HEADERS]);
 const CODEX_DEFAULTS: Record<string, string> = {
   "x-codex-beta-features": "remote_compaction_v2",
   "x-codex-exclude": "tools,usage.attribution",
@@ -115,7 +116,7 @@ export function clientSessionKey(headers: Headers, body: JsonObject) {
 export function mappedRequest(headers: HeadersInit | undefined, payload?: JsonObject | null, sessionId?: string | null) {
   const outgoing = new Headers(headers);
   if (!sessionId) return { headers: outgoing, payload };
-  for (const name of [...SESSION_HEADERS, ...THREAD_HEADERS]) {
+  for (const name of sessionHeaderNames) {
     if (outgoing.has(name)) outgoing.set(name, sessionId);
   }
   outgoing.set("session-id", sessionId);

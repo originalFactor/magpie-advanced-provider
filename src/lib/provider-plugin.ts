@@ -1,4 +1,5 @@
 import "../../page/telegram-config.js";
+import { PROTOCOLS } from "./protocols.ts";
 import type { ModelConfig, ModelMap } from "./provider-config.ts";
 import type { ProviderUsage } from "./provider-balance.ts";
 import { connectService } from "./service-client.ts";
@@ -37,6 +38,7 @@ interface HostAuth extends JsonObject {
 type AuthValue = HostAuth | null | undefined;
 type GetAuth = () => AuthValue | Promise<AuthValue>;
 interface HostModel extends ModelConfig {
+  also?: string[];
   providerID?: string;
   api?: { id: string; url: string; npm: string };
   capabilities?: {
@@ -96,26 +98,30 @@ class ControlError extends Error {
   }
 }
 
-// Image classification and modality inference have already happened before
-// service-side catalog enrichment. Only the host SDK choice belongs here.
+const inferencePackages = Object.values(PROTOCOLS).map(({ npm }) => npm);
+
+// Magpie selects the client's wire protocol from the model's primary SDK
+// and its top-level "also" list, including models returned by the account hook.
 function registerModels(models: ModelMap, npm: string): ModelMap {
-  if (npm === "@ai-sdk/anthropic") return models;
-  let registered: ModelMap | undefined;
-  for (const [name, model] of Object.entries(models)) {
+  return Object.fromEntries(Object.entries(models).map(([name, model]) => {
     const output = model.modalities?.output;
-    if (!output?.includes("image") || output.includes("text")) continue;
-    registered ??= { ...models };
-    registered[name] = { ...model, provider: { ...model.provider, npm: "@ai-sdk/openai" } };
-  }
-  return registered ?? models;
+    const imageOnly = npm !== PROTOCOLS.anthropic.npm && output?.includes("image") && !output.includes("text");
+    const primary = imageOnly ? PROTOCOLS.responses.npm : model.provider?.npm ?? npm;
+    return [name, {
+      ...model,
+      ...(imageOnly ? { provider: { ...model.provider, npm: primary } } : {}),
+      also: inferencePackages.filter((sdk) => sdk !== primary),
+    }];
+  }));
 }
 
 export function accountModels(settings: { models: ModelMap; baseURL: string; npm?: string }, id: string): HostModels {
-  const models = registerModels(settings.models, settings.npm ?? "@ai-sdk/openai");
+  const npm = settings.npm ?? PROTOCOLS.responses.npm;
+  const models = registerModels(settings.models, npm);
   return Object.fromEntries(Object.entries(models).map(([key, model]) => [key, {
     ...model,
     id: key, providerID: id, name: model.name,
-    api: { id: model.id ?? key, url: settings.baseURL, npm: model.provider?.npm ?? settings.npm ?? "@ai-sdk/openai" },
+    api: { id: model.id ?? key, url: settings.baseURL, npm: model.provider?.npm ?? npm },
     cost: model.cost ?? { input: 0, output: 0 }, limit: { context: 0, output: 0, ...model.limit },
     options: model.options ?? {}, headers: model.headers ?? {}, variants: model.variants ?? {},
     capabilities: { temperature: model.temperature ?? true, reasoning: model.reasoning ?? false, attachment: model.attachment ?? false, toolcall: model.tool_call,
@@ -188,7 +194,7 @@ export function createHooks(slot: number, input: HostInput, client: ServiceClien
       cfg.provider ??= {};
       cfg.provider[id] = { name: descriptor.name, npm, api: baseURL,
         models: registerModels(registration.models, npm), searches: descriptor.searches,
-        ...(npm === "@ai-sdk/openai" ? { passthrough: true } : {}) };
+        passthrough: true };
       if (discoveryError) throw discoveryError;
     },
     auth: {
@@ -248,10 +254,19 @@ export function createHooks(slot: number, input: HostInput, client: ServiceClien
       if (descriptor.manualModels && provider?.models) {
         // Preserve the host's SDK shape while filtering by service-owned scope.
         const entries = Object.entries(provider.models);
+        if (account.npm) {
+          const sdk = account.npm;
+          return Object.fromEntries(entries.filter(([name]) => Object.hasOwn(models, name)).map(([name, model]) => {
+            const primary = models[name].provider?.npm ?? sdk;
+            return [name, { ...model, provider: { ...model.provider, npm: primary },
+              ...(model.api ? { api: { ...model.api, npm: primary } } : {}),
+              also: inferencePackages.filter((pkg) => pkg !== primary) }];
+          }));
+        }
         if (entries.every(([name]) => Object.hasOwn(models, name))) return provider.models;
         return Object.fromEntries(entries.filter(([name]) => Object.hasOwn(models, name)));
       }
-      return accountModels({ models, baseURL, npm }, id);
+      return accountModels({ models, baseURL, npm: account.npm ?? npm }, id);
     } },
   };
 }

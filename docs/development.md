@@ -76,7 +76,7 @@ npm run service -- --stop           # 停止当前用户服务
 - 服务已在其他端口运行时报错，不会启动第二个服务。
 - 导入 JSON 中的顶层 `pagePort` 会被移除，不写入私有业务配置。
 - 其他程序占用端口、服务版本不匹配或启动失败会明确报错，不退回进程内供应商。
-- 内部服务协议为 v7。升级独立服务时，先在旧版目录停止服务，再从新版目录启动。
+- 内部服务协议为 v18。升级独立服务时，先在旧版目录停止服务，再从新版目录启动。
 
 ## 配置参考
 
@@ -84,7 +84,7 @@ npm run service -- --stop           # 停止当前用户服务
 
 | 选项 | 说明 |
 | --- | --- |
-| `protocol` | `responses`、`chat`、`anthropic` |
+| `key[].protocols` | 在单账号或账号池对象中选择一个或多个上游协议，支持 `responses`、`anthropic` 和 `chat` |
 | `baseURL` | API 根地址，单个或数组 |
 | `key` | 密钥、账号对象或密钥池；`apiKey` 为兼容别名 |
 | `balance` | 预设、自定义查询或 `false`，兼容旧字符串及布尔值 |
@@ -275,9 +275,10 @@ return (await response.json()).balance;
 - `metadata` 按完整公开模型 ID 覆盖字段，例如分供应商模式下使用 `main/coder`。未覆盖的协议、名称、能力、模态、限额取首个候选的声明。没有候选的覆盖保留但暂不生效。
 - 服务展开候选的顺序：`order` 中的供应商 → 供应商账号配置顺序 → 账号池中的 key 顺序。一把具体 key 是一次尝试；同一把 key 内继续尝试多个地址和重试。接管模式由路由层选择 key，账号池不再自行换 key。
 - 会话优先固定到上次成功终态响应的具体 key（供应商、账号、key 摘要和目标模型身份）。即使调整顺序，下次仍先试这把 key；失败后按优先级尝试其他候选。全部失败不改绑；删除 key、账号、供应商或改变目标模型身份会使旧绑定失效。无会话标识的请求不绑定。
-- 每次尝试都从规范会话重新生成目标请求并改写为目标模型 ID；公开协议与候选协议不同时，再转换请求、响应和流式事件。转换覆盖常见文本、图像输入、函数工具调用/结果、工具选择和生成参数。
+- 注册时保留主协议的 `npm`，在模型顶层 `also` 列出另外两个 AI SDK 包名，供应商启用 `passthrough`。静态注册、自动发现和账号模型刷新使用同一声明。
+- 每次尝试都从规范会话重新生成目标请求并改写为目标模型 ID；实际入站协议与候选协议不同时，再转换请求、响应和流式事件。转换覆盖常见文本、图像输入、函数工具调用/结果、工具选择和生成参数。
 - 原生压缩端点、`alpha/search`、生图与文件管理以及无法无损表示的内置/托管工具、加密内容等不会跨协议模拟：发出请求前可拒绝并尝试下一候选；已经返回 2xx 后按公开协议报错。上游自己的压缩、摘要和会话仍在目标协议里执行。
-- 接管会话层保存公开协议侧的历史与响应引用，因此 `previous_response_id` 等后续请求可以换供应商甚至换协议继续同一会话；非流式响应中的加密或仅原上游可理解的内容只允许同一来源、协议和目标使用。流式输出中的提供方专有加密签名不写入会话历史，依赖这些签名续接工具调用的模型在换路由后可能被上游拒绝。
+- 接管会话层保存公开协议侧的历史与响应引用，因此 `previous_response_id` 等后续请求可以换供应商甚至换协议继续同一会话；仅原上游可理解的加密内容和签名随终态保存，后续使用受来源、协议和目标限制。
 - 任一候选返回网络错误、非 2xx 或请求无法转换时，尝试下一候选。
 - 上游返回 2xx 后，接管路由先读取并缓冲上游 SSE，只有收到终态才提交会话并一次性返回公开流/响应；首次成功前不向客户端发送半截响应。流在终态前报错时，把已经收集的 assistant 文本、推理和工具调用追加到下一轮输入；单账号 `retry.maxRetries`、账号池 `retry.pool.sameKeyRetries` 控制同一 key 的原地重试次数，`retry.pool.switchKeyRetries` 省略时尝试全部 key，设为 `0` 只使用当前 key，预算耗尽后按顺序切换下一个候选。
 - 无法恢复时返回最后一次失败详情：优先上游 `error.message`，没有时返回 HTTP 状态码（`Upstream returned HTTP <status>`）或连接错误类型/码，消息在返回前脱敏。
@@ -285,6 +286,63 @@ return (await response.json()).balance;
 - 失败记录最多保留最近 500 条且合计不超过 32 MiB；请求头与响应头各截断到 32 KiB，请求体与响应体各截断到 64 KiB；页面默认读取最近 100 条，最多读取 500 条。SQLite 页缓存限制为 4 MiB，其余数据库页通过操作系统 mmap 按需映射。
 - 每个候选使用目标供应商自己的超时、重试和地址 fallback。失败尝试可能已在上游产生副作用，切换可能导致重复执行或计费。
 - 公开模型、元数据覆盖、候选或注册形状变化会同步当前 Magpie；纯调度顺序调整在保存后即时生效。
+
+## 供应商网关与透传策略
+
+### 账号上游协议
+
+在「供应商 → API key / 账号池」中为每个账号单独勾选上游协议。账号池在外层选择协议，池内所有密钥共用。字段 `protocols` 是非空数组，顺序不影响选择。
+
+```json
+{
+  "key": [
+    {
+      "id": "main",
+      "key": "replace-with-key",
+      "protocols": ["responses", "anthropic", "chat"]
+    },
+    {
+      "id": "backup",
+      "keys": ["replace-with-key-a", "replace-with-key-b"],
+      "protocols": ["chat", "anthropic"]
+    }
+  ]
+}
+```
+
+插件先按原有顺序选账号，再在该账号支持的协议中优先匹配入站协议。没有匹配时，按 **Responses → Messages → Chat Completions** 选择第一个可用协议。接管路由切换账号时重新选择，所选协议决定请求路径、认证头和字段透传规则。
+
+| 客户端接口 | 上例 main | 上例 backup |
+| --- | --- | --- |
+| `/responses` | Responses | Messages |
+| `/messages` | Messages | Messages |
+| `/chat/completions` | Chat Completions | Chat Completions |
+
+单个账号也可直接使用 `"key": { "key": "replace-with-key", "protocols": ["anthropic"] }`。字符串简写及未指定协议的账号沿用旧版供应商或模板的 `protocol`，缺省为 `responses`。模型发现和签到等没有入站推理协议的操作使用该账号的首选协议。
+
+账号也可用 `protocol` 字符串或数组，和 `protocols` 二选一。多选时，账号的首选协议按固定优先级确定。每个账号按协议隔离上游请求、认证和重试传输。WebSocket 和 Responses 原生压缩只对实际选择 Responses 的请求生效。仅启用原生压缩时，其他协议关闭该压缩模式。通用搜索适用于 Responses 和 Messages。接管路由的模型目录只汇总符合模型 `keys` 限制的账号协议。
+
+### 供应商字段策略
+
+独立供应商和接管候选共用 `providers.<id>.gateway`。在「供应商 → 连接」设置，或在默认模板和命名模板中设置。配置按默认模板、引用模板、供应商的顺序合并，`fields` 数组整体覆盖。服务启动或页面导入时，旧版 `takeoverRouting.headers` 和 `takeoverRouting.body` 会迁移到 `defaultTemplate.gateway`。若新旧位置同时配置同一项，迁移停止并保留原文件。供应商已有的 `headers` 仍配置固定请求头。
+
+```json
+{
+  "gateway": {
+    "headers": { "mode": "whitelist", "fields": ["X-Trace-Id"] },
+    "body": { "mode": "blacklist", "fields": ["debug"] }
+  }
+}
+```
+
+独立供应商和接管路由都向 Magpie 声明每个模型支持 Responses、Chat Completions 和 Anthropic Messages。Magpie 按客户端使用的接口将请求交给插件。接管路由的 `metadata.<模型>.protocol` 指定注册主协议，三个入口都可调用同一个公开模型 ID。
+
+独立供应商根据 POST 路径 `/responses`、`/chat/completions`、`/messages` 识别入站协议，根据当前账号的 `protocols` 选择出口。跨协议时响应转回入口格式，重试限定在当前账号或密钥池内。原生推理沿用供应商的会话、压缩和流式传输。模型列表、搜索、图片和文件接口沿用各自的处理逻辑。
+
+- 推理请求采用 inbound → IR → outbound。入站解析一次，消息、工具、生成选项、协议专用参数和扩展字段分开保存。每次尝试按目标协议重新编码。Chat 与 Responses 之间转换推理强度、文本详细程度和 JSON Schema 格式，Messages 使用 `output_config.format` 和 `metadata.user_id`，转回 OpenAI 时缺少名称的 JSON Schema 使用 `output`。转入 Messages 时仅映射双方共有的 effort 档位，移除采样参数。同协议 Messages 从 `2026-10-21` 起移除 `temperature`、`top_p` 和 `top_k`。协议专用选项只在对应协议输出。响应和 SSE 事件经统一表示转回公开协议。
+- `headers` 和 `body` 分别控制请求头和 JSON 顶层扩展字段，默认均为 `{ "mode": "whitelist", "fields": [] }`。同协议时 `whitelist` 仅保留名单内扩展字段，`blacklist` 仅保留名单外扩展字段。跨协议时这两种模式都过滤扩展字段。`permissive` 忽略名单，允许同协议和跨协议透传。请求头名称忽略大小写，正文键名精确匹配。目标协议保留字段优先，鉴权、Cookie、传输控制头和会话标识独立处理。消息内容块、工具和响应事件继续按各自协议解析。
+- `gateway-ir.ts` 保存有序项、内容块、来源协议和原始结构，`gateway-fields.ts` 区分协议选项与扩展字段，`protocol-translate.ts` 负责请求、响应、用量和 SSE 编解码。同协议正文未改动时独立供应商复用原始 JSON，接管模式改写公开 ID 并展开会话引用。跨协议和接管推理先缓冲至终态，再提交公开历史。独立供应商的跨协议历史按供应商、账号、上游及凭据隔离。
+- 同协议保留嵌套扩展、托管工具、音频、压缩项、签名及原始 usage。跨协议转换支持内联文件、图像和多段工具结果。Chat 与 Responses 可互转内联 WAV 和 MP3。缺少等价表示的工具、音频或不透明项会触发转换错误。公开响应只输出可见推理，签名和密文保留在来源绑定的历史中。跨协议用量将 Messages 的缓存读取与创建计入 OpenAI 输入总量，反向转换时从总量扣除已知缓存量。没有独立缓存写入或推理字段的目标协议只输出能表达的计数。
 
 ## 压缩与响应行为
 

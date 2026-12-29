@@ -6,6 +6,27 @@ type Options = Record<string, unknown>;
 
 // 服务启动、保存和页面导入共用迁移路径。调用方负责校验迁移后的业务字段。
 export function migrateOptions(input: Options): Options {
+  const options = migrateVersion(input);
+  const routing = options.takeoverRouting as Options | undefined;
+  if (!routing || (!Object.hasOwn(routing, "headers") && !Object.hasOwn(routing, "body"))) return options;
+  const defaults = options.defaultTemplate === undefined ? {} : options.defaultTemplate;
+  if (!defaults || typeof defaults !== "object" || Array.isArray(defaults)) throw new ConfigMigrationError("defaultTemplate 必须是对象");
+  const gateway = (defaults as Options).gateway;
+  if (gateway !== undefined && (!gateway || typeof gateway !== "object" || Array.isArray(gateway))) {
+    throw new ConfigMigrationError("defaultTemplate.gateway 必须是对象");
+  }
+  const moved: Options = { ...(gateway as Options) };
+  const remaining = { ...routing };
+  for (const key of ["headers", "body"]) {
+    if (!Object.hasOwn(routing, key)) continue;
+    if (Object.hasOwn(moved, key)) throw new ConfigMigrationError(`配置迁移冲突，请统一 takeoverRouting.${key} 和 defaultTemplate.gateway.${key}`);
+    moved[key] = routing[key];
+    delete remaining[key];
+  }
+  return { ...options, takeoverRouting: remaining, defaultTemplate: { ...defaults, gateway: moved } };
+}
+
+function migrateVersion(input: Options): Options {
   const version = Object.hasOwn(input, "version") ? input.version : 0;
   if (version === 1 || version === 2 || version === configVersion) {
     if (Object.hasOwn(input, "global")) throw new ConfigMigrationError("请将 global 拆分为默认模板和顶层设置");
