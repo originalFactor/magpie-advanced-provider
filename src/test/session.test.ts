@@ -197,9 +197,12 @@ async function fixture(t: test.TestContext, policy: FixturePolicy = {}, fetchImp
     setModelTurnLimit(n: number) { modelTurnLimit = n; },
     setSessionTurnLimit(n: number) { sessionTurnLimit = n; },
     delayCompaction(ms: number) { delayCompaction = ms; },
-    async restart() { await proxy.close(); proxy = await createSessionTransport(options, { stateDir: root, fetchImpl, summaryProviders }); },
-    async secondOwner(overrides: Policy = {}) {
-      return createSessionTransport({ providers: { limited: { ...options.providers.limited, ...overrides } } }, { stateDir: root, summaryProviders });
+    async restart(randomIntImpl?: (min: number, maxExclusive: number) => number) {
+      await proxy.close();
+      proxy = await createSessionTransport(options, { stateDir: root, fetchImpl, summaryProviders, randomIntImpl });
+    },
+    async secondOwner(overrides: Policy = {}, randomIntImpl?: (min: number, maxExclusive: number) => number) {
+      return createSessionTransport({ providers: { limited: { ...options.providers.limited, ...overrides } } }, { stateDir: root, summaryProviders, randomIntImpl });
     },
   };
 }
@@ -2446,4 +2449,68 @@ test("alpha search follows committed session rotation without incrementing or re
   assert.equal(f.alphaSearches.at(-1).sessionId, "search-client", "Another account must not reuse this tenant's session mapping");
   await f.turn({ input: "four", prompt_cache_key: "search-client", store: false }, opts);
   assert.equal(f.calls.at(-1).sessionId, mapped); assert.equal(f.compactions.length, 0);
+});
+
+test("maxRequests range draws a per-generation limit, persists across restarts, and redraws on rotation", async (t) => {
+  const draws = [2, 4, 3];
+  let drawIndex = 0;
+  const draw = (min: number, maxExclusive: number) => {
+    assert.equal(min, 2);
+    assert.equal(maxExclusive, 5);
+    return draws[drawIndex++] ?? min;
+  };
+  const f = await fixture(t, { maxMessages: undefined, stateful: { maxRequests: [2, 4] } });
+  await f.restart(draw);
+  const opts = { headers: { "session-id": "range-client" } };
+
+  // Generation 1 draws limit 2: calls 1 and 2 stay on the initial session even across restart.
+  await f.turn({ input: "t1", store: false }, opts);
+  const sid0 = f.calls[0].sessionId;
+  assert.equal(sid0, "range-client");
+  await f.restart(() => { throw new Error("must reuse persisted generation limit instead of redrawing"); });
+  await f.turn({ input: "t2", store: false }, opts);
+  assert.equal(f.calls[1].sessionId, sid0);
+
+  // Call 3 exceeds generation 1's limit (2), rotates session ID, and draws generation 2's limit (4).
+  await f.restart(draw);
+  await f.turn({ input: "t3", store: false }, opts);
+  const sid1 = f.calls[2].sessionId;
+  assert.notEqual(sid1, sid0);
+
+  // Calls 4, 5, 6 stay on generation 2 (limit 4) across restart.
+  await f.restart(() => { throw new Error("must keep generation 2 limit across restart"); });
+  for (const label of ["t4", "t5", "t6"]) await f.turn({ input: label, store: false }, opts);
+  assert.equal(f.calls[3].sessionId, sid1);
+  assert.equal(f.calls[4].sessionId, sid1);
+  assert.equal(f.calls[5].sessionId, sid1);
+
+  // Call 7 exceeds generation 2's limit (4) and rotates to generation 3.
+  await f.restart(draw);
+  await f.turn({ input: "t7", store: false }, opts);
+  const sid2 = f.calls[6].sessionId;
+  assert.notEqual(sid2, sid1);
+  assert.notEqual(sid2, sid0);
+  assert.equal(drawIndex, 3);
+});
+
+test("maxRequests range redraws when stored limit falls outside updated config bounds", async (t) => {
+  const f = await fixture(t, { maxMessages: undefined, stateful: { maxRequests: [5, 6] } });
+  await f.restart(() => 6);
+  const opts = { headers: { "session-id": "rebound-client" } };
+  await f.turn({ input: "t1", store: false }, opts);
+  await f.turn({ input: "t2", store: false }, opts);
+  const sid0 = f.calls[0].sessionId;
+  assert.equal(f.calls[1].sessionId, sid0);
+
+  // Lowering the range to [1, 2] invalidates stored limit 6; redrawing <= 2 immediately rotates on call 3.
+  const owner = await f.secondOwner({ stateful: { enabled: true, url: f.upstreamURL, maxRequests: [1, 2] } }, () => 2);
+  t.after(() => owner.close());
+  const res = await owner.fetch("limited", f.upstreamURL, {
+    method: "POST",
+    headers: { authorization: "Bearer tenant-a", "content-type": "application/json", "session-id": "rebound-client" },
+    body: JSON.stringify({ model: "test", input: "t3", store: false }),
+  });
+  assert.equal(res.status, 200);
+  await res.json();
+  assert.notEqual(f.calls[2].sessionId, sid0);
 });

@@ -54,7 +54,17 @@ test("页面校验与服务端接受/拒绝结果一致", async () => {
     wrap({ ...base, retry: { maxRetries: 20, initialDelayMs: 0, maxDelayMs: 600000 } }),
     wrap({ ...base, enabled: false, baseURL: "bad" }),
     wrap({ ...base }, { global: { maxMessages: 80 }, templates: { t: { timeoutMs: 30000 } } }),
+    wrap({ ...base, maxRequests: 85 }),
+    wrap({ ...base, maxRequests: [80, 90] }),
+    wrap({ ...base, maxRequests: [85, 85] }),
     // 应被拒绝
+    wrap({ ...base, maxRequests: [0, 90] }),
+    wrap({ ...base, maxRequests: [90, 80] }),
+    wrap({ ...base, maxRequests: [80] }),
+    wrap({ ...base, maxRequests: [80, 85, 90] }),
+    wrap({ ...base, maxRequests: [80, 100001] }),
+    wrap({ ...base, maxRequests: [80.5, 90] }),
+    wrap({ ...base, maxRequests: -1 }),
     wrap({ ...base, baseURL: "https://example.test/v1/responses" }),
     wrap({ ...base, baseURL: "ftp://example.test" }),
     wrap({ ...base, baseURL: "" }),
@@ -534,7 +544,7 @@ test("压缩策略按层保存两种超限操作、压缩目标比例、强制�
   page.nav("全局设置").fire("click");
   page.byLabel("消息超限后").fire("change", "pack");
   page.byLabel("调用次数超限后").fire("change", "dialogue");
-  page.field("调用次数上限").children.find(el => el.tag === "input").fire("input", "40");
+  page.byLabel("调用次数上限").fire("input", "40");
   page.field("压缩目标比例").children.find(el => el.tag === "input").fire("input", "0.7");
   page.field("强制压缩阈值").children.find(el => el.tag === "input").fire("input", "0.85");
   page.byLabel("会话 ID 轮换提示").fire("change", "true");
@@ -582,6 +592,26 @@ test("消息打包与轮换摘要独立，只有启用轮换时才需要摘要�
   delete saved.providers.main.maxRequests;
   assert.deepEqual(L.validateAll(saved).map(error => error.field), ["summary.provider"]);
   assert.equal(await serverAccepts(saved), false);
+});
+
+test("调用次数上限表单支持固定整数与随机区间 [最小, 最大] 编辑与继承", async () => {
+  const options = wrap({ ...base }, { global: { maxRequests: [80, 90] } });
+  const page = await loadPage(options);
+  page.nav("main").fire("click");
+  assert.equal(page.byLabel("调用次数上限").attrs.placeholder, "继承：80");
+  assert.equal(page.byLabel("调用次数上限最大值").attrs.placeholder, "继承：90");
+  page.byLabel("调用次数上限").fire("input", "75");
+  page.byLabel("调用次数上限最大值").fire("input", "85");
+  await page.roots.save.fire("click");
+  let saved = page.saved();
+  assert.deepEqual(saved.providers.main.maxRequests, [75, 85]);
+  assert.equal(await serverAccepts(saved), true);
+  // 清空最大值后自动退回单个固定整数
+  page.byLabel("调用次数上限最大值").fire("input", "");
+  await page.roots.save.fire("click");
+  saved = page.saved();
+  assert.equal(saved.providers.main.maxRequests, 75);
+  assert.equal(await serverAccepts(saved), true);
 });
 
 test("压缩模型可从目标供应商选择别名，供应商也能覆盖模板切回本模型", async () => {

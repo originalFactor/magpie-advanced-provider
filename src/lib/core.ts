@@ -2,6 +2,7 @@ import { packContent } from "./summary-input.ts";
 import type { JsonObject, Protocol } from "./types.ts";
 
 export type CompactionFormat = "line" | "dialogue" | "newSession";
+export type RequestLimit = number | [number, number];
 
 export interface Policy {
   [setting: string]: unknown;
@@ -32,7 +33,7 @@ export interface Policy {
     apiKeyEnv?: string;
     identityHeaders?: string[];
     allowUnauthenticated?: boolean;
-    maxRequests?: number;
+    maxRequests?: RequestLimit;
     timeoutMs?: number;
   };
   responses?: { enabled?: boolean; maxInputChars?: number; timeoutMs?: number };

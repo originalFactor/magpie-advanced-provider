@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { presets } from "./checkin/registry.ts";
-import type { Policy, StatefulPolicy } from "./core.ts";
+import type { Policy, RequestLimit, StatefulPolicy } from "./core.ts";
 import type { JsonObject, Protocol } from "./types.ts";
 
 export type CheckinConfig = { timeoutMs?: number; refreshToken?: string; headers?: Record<string, string> } & (
@@ -100,7 +100,7 @@ export interface ProviderConfig extends JsonObject {
   sessionRotationFormat?: Policy["sessionRotationFormat"];
   sessionRotationNotice?: boolean;
   maxMessages?: number;
-  maxRequests?: number;
+  maxRequests?: RequestLimit;
   timeoutMs?: number;
   retry?: RetryConfig;
   maxRetainedRatio?: number;
@@ -465,11 +465,19 @@ export function providerSettings(raw: JsonObject, id: string) {
   const { key: _key, apiKey: _apiKey, keyPools: _keyPools, cred: _cred, balance_key: _balanceKey, accountBalanceKey: _accountBalanceKey, credentialBindings: _credentialBindings, mode: _mode, maxTurns: _maxTurns, keepTurns: _keepTurns, retry: _retry, ...policyConfig } = config;
   const { checkin: _checkin, advancedAutoCheckin: _advanced, checkinCron: _cron,
     diagnosticsRetentionHours: _retention, ...transportConfig } = policyConfig;
+  const maxRequests = config.maxRequests === 0 ? undefined
+    : Array.isArray(config.maxRequests) ? [config.maxRequests[0], config.maxRequests[1]] as [number, number]
+    : config.maxRequests;
   const policy: StatefulPolicy = { ...transportConfig, protocol, maxMessages: config.maxMessages || undefined, enablePack: config.enablePack ?? true,
-    stateful: { enabled: true, url: new URL(path, base).href, maxRequests: config.maxRequests || undefined, timeoutMs: config.timeoutMs } };
+    stateful: { enabled: true, url: new URL(path, base).href, maxRequests, timeoutMs: config.timeoutMs } };
   const transportOptions = { providers: { [id]: policy } };
   if (config.maxMessages !== undefined && (!Number.isSafeInteger(config.maxMessages) || config.maxMessages < 0 || config.maxMessages > 100000)) throw new Error("maxMessages 必须是 0–100000 的整数，0 关闭消息数限制");
-  if (config.maxRequests !== undefined && (!Number.isSafeInteger(config.maxRequests) || config.maxRequests < 0 || config.maxRequests > 100000)) throw new Error("maxRequests 必须是 0–100000 的整数；不填或 0 表示不更换 session ID");
+  const validMaxRequests = (value: unknown): value is RequestLimit =>
+    (typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= 100000)
+    || (Array.isArray(value) && value.length === 2
+      && value.every((n) => typeof n === "number" && Number.isSafeInteger(n) && n >= 1 && n <= 100000)
+      && value[0] <= value[1]);
+  if (config.maxRequests !== undefined && !validMaxRequests(config.maxRequests)) throw new Error("maxRequests 必须是 0–100000 的整数，或 [最小, 最大] 整数范围（1–100000 且最小不超过最大）；不填或 0 表示不更换 session ID");
   if (config.timeoutMs !== undefined && (!Number.isSafeInteger(config.timeoutMs) || (config.timeoutMs !== 0 && config.timeoutMs < 100))) throw new Error("timeoutMs 必须是 0（不限）或至少 100 的整数");
   const stateDir = providerStateDir(config, id);
   return { baseURL: base.href.replace(/\/$/, ""), models, transportOptions, stateDir,
