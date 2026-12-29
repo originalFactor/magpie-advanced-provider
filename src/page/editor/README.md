@@ -2,6 +2,8 @@
 
 `src/page/editor` 是配置页的前端源码，界面组件沿用 shadcn-vue `new-york-v4` 配方（项目配置见根目录 `components.json`），并适配仓库的无 SFC 经典脚本构建管线（`tsc` / `esbuild` / `Bun.build`）移植为 render 函数。
 
+在仓库根目录运行 `pnpm dev`，打开 Vite 打印的本地地址即可调试。开发服务使用独立配置，详见[开发文档](../../../docs/development.md#用-vite-开发配置页)。
+
 仓库不提交 `page/editor/` 构建产物；`pnpm run build:page` 会：
 
 - 在 `page/editor/` 生成预构建产物与源哈希清单 `manifest.json`（发布工作流生成并内置到发布包）；

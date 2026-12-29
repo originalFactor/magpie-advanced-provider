@@ -15,18 +15,24 @@
 ```sh
 git clone https://github.com/originalFactor/magpie-advanced-provider.git
 Set-Location magpie-advanced-provider
-npm ci
+pnpm install --frozen-lockfile
 magpie plugin add "$PWD"
 ```
 
-更新源码后重新加载插件并重开配置页。插件会自动替换协议版本不同的受管服务。协议版本相同时，修改服务或配置页源码后需手动重启服务。依赖锁文件变化时先运行 `npm ci`。本地路径安装时，Magpie 按目录名识别插件。
+更新源码后重新加载插件并重开配置页。插件会自动替换协议版本不同的受管服务。协议版本相同时，修改服务或配置页源码后需手动重启服务。依赖锁文件变化时先运行 `pnpm install --frozen-lockfile`。本地路径安装时，Magpie 按目录名识别插件。
+
+## 用 Vite 开发配置页
+
+在仓库根目录运行 `pnpm install --frozen-lockfile`，然后运行 `pnpm dev`。浏览器打开终端打印的地址（默认 `http://127.0.0.1:5173/`）。Vite 直接加载 TypeScript 源码，修改脚本会刷新页面，Tailwind CSS 支持热更新。
+
+开发命令在随机回环端口启动独立的配置服务，Vite 转发页面 API 和预设请求。开发配置保存在 `$XDG_CONFIG_HOME/advanced-provider-dev/`（默认 `~/.config/advanced-provider-dev/`），重启后保留。修改服务端源码后用 Ctrl+C 停止并重新运行 `pnpm dev`。在 Magpie 中验证宿主交互时仍使用插件配置页。
 
 ## 常用命令
 
 ```sh
-npm ci
-npm run typecheck
-npm test
+pnpm install --frozen-lockfile
+pnpm run typecheck
+pnpm test
 npm pack
 ```
 

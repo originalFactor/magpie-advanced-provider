@@ -34,6 +34,7 @@
     "LICENSE"
   ],
   "scripts": {
+    "dev": "node --experimental-strip-types src/scripts/dev-page.ts",
     "service": "bun src/service.ts",
     "migrate:config": "node --experimental-strip-types src/scripts/migrate-config.ts",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json && tsc -p tsconfig.editor.json",
@@ -72,10 +73,12 @@
   },
   "devDependencies": {
     "@tailwindcss/cli": "^4.3.5",
+    "@tailwindcss/vite": "^4.3.5",
     "@types/node": "^22.20.8",
     "@types/qrcode": "1.5.6",
     "tailwindcss": "^4.3.5",
-    "typescript": "~5.9.3"
+    "typescript": "~5.9.3",
+    "vite": "^8.4.6"
   },
   "dependencies": {
     "@lucide/vue": "^1.94.0",
