@@ -24,12 +24,8 @@ type Stage = "native" | "compact" | "summary";
 const summaryPromptStart = "You are an expert context compression engine.";
 
 function captureDiagnostics(t: test.TestContext) {
-  const events: JsonObject[] = [];
-  t.mock.method(console, "info", (line: string) => {
-    const prefix = "[magpie-advanced-provider] ";
-    assert.ok(line.startsWith(prefix));
-    events.push(JSON.parse(line.slice(prefix.length)));
-  });
+  const events: string[] = [];
+  t.mock.method(console, "error", (line: string) => { events.push(line); });
   return events;
 }
 
@@ -266,7 +262,7 @@ test("a cold oversized tool loop rebuilds one reusable native prefix in bounded 
 
 test("Responses history endpoints remove local notices before forwarding even with both limits disabled", async (t) => {
   const sent: JsonObject[] = [];
-  const f = await fixture(t, { enableAlphaSearch: true, maxMessages: 0 }, async (_, init) => {
+  const f = await fixture(t, { enableSearch: true, maxMessages: 0 }, async (_, init) => {
     sent.push(JSON.parse(String(init?.body)));
     return Response.json({});
   });
@@ -478,8 +474,8 @@ test("truncated stateless inference reuses the completed compaction on retry", a
   await f.turn({ input: [...input, notice, { role: "assistant", content: " " }], store: false });
   assert.equal(f.compactions.length, 1, "retry should reuse the successful compaction");
   assert.equal(f.calls.at(-1).body.input[0].type, "compaction");
-  assert.ok(!events.some((event) => event.event === "inference_stream_failed"));
-  assert.equal(events.filter((event) => event.event === "planning").at(-1).cache.matchedPrefix, f.compactions[0].input.length - 1);
+  assert.ok(!events.some((event) => event.includes("推理流中断")));
+  assert.ok(events.some(line => line.includes("缓存命中 " + (f.compactions[0].input.length - 1) + " 条")));
 });
 
 test("an upstream turn limit reduces cold rebuild batches without splitting tools", async (t) => {
@@ -1064,9 +1060,9 @@ test("request timeout stops compaction without reporting unattempted methods or 
   assert.equal(error.code, "session_transport_error");
   assert.equal(error.reason, "TIMEOUT");
   assert.deepEqual(stages, ["native"]);
-  const attempts = events.filter((event) => event.event === "compaction_attempt_failed");
-  assert.deepEqual(attempts.map((event) => [event.method, event.reason]), [["compaction_trigger", "request_timeout"]]);
-  assert.ok(attempts[0].durationMs > 0 && attempts[0].elapsedMs >= attempts[0].durationMs);
+  const attempts = events.filter(line => line.includes("尝试失败"));
+  assert.equal(attempts.length, 1);
+  assert.match(attempts[0], /原生触发尝试失败，请求超时，本次耗时 [1-9]\d* ms · 累计 \d+ ms/);
 });
 
 test("a client that cancels a pending request is reported as cancelled, not as an upstream failure", async (t) => {
@@ -1194,7 +1190,7 @@ test("a prefixed Responses stream ends with a sanitized SSE error on inference r
   assert.equal(failure.status, 502);
   assert.match(failure.message, /Bad gateway/);
   assert.deepEqual(events.map((event) => event.sequence_number), events.map((_, index) => index));
-  assert.ok(diagnostics.some((entry) => entry.event === "inference_rejected" && entry.status === 502));
+  assert.ok(diagnostics.some((entry) => entry.includes("上游拒绝推理，HTTP 502")));
   assert.doesNotMatch(JSON.stringify(diagnostics), /tenant-a|Bad gateway|private-upstream-code/);
 });
 
@@ -1416,7 +1412,7 @@ test("full-history Codex tool loops continue beyond 100 model turns with bounded
   assert.ok(f.compactions.every((call) => call.sessionId === undefined));
 });
 
-test("diagnostics records cache and blank message shapes without conversation contents or credentials", async (t) => {
+test("diagnostics summarizes cache and tool calls without conversation contents or credentials", async (t) => {
   const events = captureDiagnostics(t);
   const f = await fixture(t, { maxMessages: 8, diagnostics: true });
   const input = loopHistory();
@@ -1426,15 +1422,13 @@ test("diagnostics records cache and blank message shapes without conversation co
   await f.turn({ input: [...input, ...first.output, { type: "function_call_output", call_id: "active_call", output: "private-tool-example" }], store: false }, { headers: { "session-id": "private-session-example" } });
   assert.doesNotMatch(JSON.stringify(events), /private-message-example|private-tool-example|private-session-example|tenant-a/);
   assert.ok(!(await readdir(f.root)).includes("diagnostics.jsonl"));
-  const plans = events.filter((event) => event.event === "planning");
+  const plans = events.filter(line => line.includes("有效上下文"));
   assert.equal(plans.length, 2);
-  assert.equal(plans[0].compressionRequired, true);
-  assert.equal(plans[0].cache.matchedPrefix, 0);
-  assert.ok(plans[0].incoming.items.every((item) => !item.blankText));
-  assert.equal(plans[1].cache.matchedPrefix, f.compactions[0].input.length - 1);
-  assert.equal(plans[1].compressionRequired, false);
-  assert.ok(events.some((event) => event.event === "compaction_completed" && event.method === "compaction"));
-  assert.ok(events.some((event) => event.event === "inference_completed" && event.output.items.some((item) => item.type === "function_call")));
+  assert.match(plans[0], /缓存未命中.*上限 8 条.*需要压缩/);
+  assert.ok(plans[1].includes("缓存命中 " + (f.compactions[0].input.length - 1) + " 条"));
+  assert.match(plans[1], /无需压缩/);
+  assert.ok(events.some(line => line.includes("压缩完成，方式为原生压缩")));
+  assert.ok(events.some(line => /推理完成.*工具调用/.test(line)));
 });
 
 test("diagnostic logging is disabled by default", async (t) => {
@@ -1453,8 +1447,8 @@ test("concurrent diagnostics identify each request in the shared host log", asyn
       second.fetch("limited", f.upstreamURL, { method: "POST", headers: { authorization: "Bearer tenant-a", "content-type": "application/json" },
         body: JSON.stringify({ model: "test", input: "second", store: false }) })]);
     assert.equal(response.status, 200, await response.text());
-    assert.ok(events.every((entry) => entry.provider === "limited" && entry.protocol === "responses"));
-    assert.equal(new Set(events.filter((entry) => entry.event === "inference_completed").map((entry) => entry.requestId)).size, 2);
+    assert.ok(events.every((entry) => entry.includes("[limited/responses]")));
+    assert.equal(new Set(events.filter(line => line.includes("推理完成")).map(line => line.match(/\[#[a-f0-9]{8}\]/)![0])).size, 2);
   } finally { await second.close(); }
 });
 
@@ -2378,12 +2372,12 @@ const alphaRequest = () => ({ id: "search-request-id", input: loopHistory(20),
 });
 
 test("alpha search is opt-in, POST-only and never enters inference or compression", async (t) => {
-  for (const enableAlphaSearch of [undefined, false, true]) {
-    const f = await fixture(t, { enableAlphaSearch });
+  for (const enableSearch of [undefined, false, true]) {
+    const f = await fixture(t, { enableSearch });
     const body = alphaRequest(), response = await f.request(body, { path: "/alpha/search", headers: { "user-agent": "Codex TUI test", "x-codex-turn-metadata": "retain-metadata", "x-openai-actor-authorization": "gateway-only" } });
-    assert.equal(response.status, enableAlphaSearch ? 200 : 404);
+    assert.equal(response.status, enableSearch ? 200 : 404);
     const data = await response.json();
-    if (enableAlphaSearch) {
+    if (enableSearch) {
       assert.equal(data.encrypted_output, "opaque-search-state"); assert.equal(data.results[0].ref_id, "turn0search0");
       assert.equal(response.headers.get("x-native-search"), "retained");
       assert.deepEqual(f.alphaSearches[0].body, { model: "test", ...body });
@@ -2400,7 +2394,7 @@ test("alpha search is opt-in, POST-only and never enters inference or compressio
 
 test("alpha search preserves raw JSON, encrypted output, upstream errors and provider isolation", async (t) => {
   const seen: { url: string; body: string }[] = [], text = '{ "encrypted_output": "opaque", "output": "unchanged", "results": [] }';
-  const f = await fixture(t, { maxMessages: undefined, enableAlphaSearch: true }, async (url, init) => {
+  const f = await fixture(t, { maxMessages: undefined, enableSearch: true }, async (url, init) => {
     seen.push({ url: String(url), body: init.body as string });
     return new Response(seen.length === 1 ? text : '{"error":{"code":"search_refused"}}', {
       status: seen.length === 1 ? 200 : 429, headers: { "content-type": "application/json", "x-upstream": "keep" },
@@ -2424,7 +2418,7 @@ test("alpha search preserves raw JSON, encrypted output, upstream errors and pro
 });
 
 test("alpha search follows committed session rotation without incrementing or resetting request counts", async (t) => {
-  const f = await fixture(t, { enableAlphaSearch: true, stateful: { maxRequests: 2 } });
+  const f = await fixture(t, { enableSearch: true, stateful: { maxRequests: 2 } });
   const opts = { headers: { "session-id": "search-client", "thread-id": "search-client", "x-codex-turn-state": "old-state" } };
   const search = async () => {
     const response = await f.request({ ...alphaRequest(), prompt_cache_key: "search-client" }, { ...opts, path: "/alpha/search" });

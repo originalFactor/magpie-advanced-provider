@@ -6,8 +6,9 @@
 {
   // 独立服务仅监听 127.0.0.1，默认 37461；pagePort 只写在 Magpie 插件 options 中。
   // 使用整数型 ID 或模板名时，配置页按需生成 pageEntryOrder，记录 providers 或 templates 的显示顺序。
-  // 配置迁移版本。服务启动时自动迁移无版本的旧配置。
-  "version": 1,
+  // 配置迁移版本。服务启动时自动迁移旧配置。
+  "version": 3,
+  // "catalogCacheHours": 24, // 仅限顶层，所有供应商共享 Pi 模型目录。0–8760 小时，0 关闭缓存和定时刷新。
   // 仅限顶层：个人账号共用来自 my.telegram.org 的应用凭据。账号 ID 不是手机号，API Hash 会写入配置。
   // "telegramAccounts": { "apiId": 12345, "apiHash": "0123456789abcdef0123456789abcdef", "accounts": ["personal", "work"] },
   // 保存后，在侧栏 Telegram Accounts 页面点击扫码登录，用 Telegram → 设置 → 设备 → 连接桌面设备扫码。
@@ -41,7 +42,6 @@
     // "timeoutMs": 120000,
     // 内存缓存与后台刷新周期。0 关闭对应缓存和定时刷新。
     // "modelCacheHours": 24, // 上游模型列表，0–8760 小时
-    // "catalogCacheHours": 24, // Pi 模型目录，0–8760 小时
     // "balanceCacheMinutes": 30, // 余额，0–525600 分钟。可见概览每 30 秒直接查询
     // "enablePack": true,
   },
@@ -152,8 +152,8 @@
       // 轮换时仅向客户端显示「会话 ID 已轮换。」，回传历史时移除。压缩关闭时仍可使用。
       "sessionRotationNotice": false,
 
-      // 可选诊断日志：记录输入项结构、缓存命中、压缩结果、耗时和失败类别，不记录正文或凭据。
-      // 默认关闭；开启后写入服务的标准错误输出。请在终端前台运行服务查看。
+      // 可选诊断日志：记录上下文条数、缓存命中、压缩结果、耗时和失败类别，不记录正文或凭据。
+      // 默认关闭。插件启动时用 magpie log -f 查看，手动启动的独立服务只输出到 stderr。
       "diagnostics": false,
 
       // 省略或 0 表示永不更换 session ID。
@@ -171,14 +171,8 @@
       // summary 和 pack 均复用历史压缩前缀；pack 可能减少不了 token，无法满足消息上限时失败。
       "enablePack": true, // 可省略，默认 true。
 
-      // 可选的 Codex 原生 POST /alpha/search，默认 false，仅支持 Responses。
-      // true 时插件向 Magpie 注册供应商能力 searches: true；不要另填 searches。
-      // 上游须实现原生接口。Magpie 0.1.4899 的实测仍不把 alpha 搜索转给插件，
-      // 详见 README 的宿主限制。
-      "enableAlphaSearch": false,
-
       // 可选的通用搜索支持，默认 false，支持 Responses 和 Anthropic Messages。
-      // Responses：与 enableAlphaSearch 效果相同，启用 /alpha/search 路由。
+      // Responses：启用 POST /alpha/search 路由，需宿主转发且上游支持该接口。
       // Anthropic：声明搜索能力，注册 searches: true；实际搜索通过工具调用实现。
       "enableSearch": false,
 
@@ -221,7 +215,7 @@
       // 关闭 Magpie 后服务继续签到；运行参数保存立即生效，无需重新加载宿主。
       // 服务本地时间，分 时 日 月 周；默认 5 0 * * *，下例每天 00:05、12:05 各签到一次，错过不补，失败不重试。
       // "checkinCron": "5 0,12 * * *",
-      // 首次签到先获取 access token，轮换后令牌保存到 stateDir/checkin/（明文私有文件），不改写配置：
+      // 首次签到先获取 access token，轮换后令牌保存到状态目录下的 checkin/（明文私有文件），不改写配置：
       // "checkin": { "type": "preset", "preset": "xingchi", "timeoutMs": 15000 },
       // 先签到，优先开盒再抽奖（包括新抽中盲盒），相邻动作间隔 400 ms，最多 20 次活动动作，共享超时。
       // 仅首个 baseURL 的 /api/v1 面板；401 可刷新重试一次；无网页登录/验证码，不重放网络错误或未知 POST 失败。
@@ -242,12 +236,12 @@
       // "key": { "key": "replace-with-api-key", "cred": "{\"access_token\":\"replace-with-access-token\",\"new_api_refresh\":\"replace-with-refresh-cookie\"}" },
       // 读取本月签到状态，仅在今日未签到时提交一次。轮换后的 refresh cookie 回写到 cred 的 new_api_refresh 字段。
       // "checkin": { "type": "preset", "preset": "newapi", "timeoutMs": 15000 },
-      // apikey.casa 每日签到使用对应 key 对象的 cred（网页 refresh token）；首次签到及明确 401 时获取/续期 access token，轮换令牌写入私有 stateDir/checkin/：
+      // apikey.casa 每日签到使用对应 key 对象的 cred（网页 refresh token）；首次签到及明确 401 时获取/续期 access token，轮换令牌写入私有状态目录下的 checkin/：
       // "checkin": { "type": "preset", "preset": "apikey-casa", "timeoutMs": 15000 },
       // 查询同源 /api/v1/redeem/checkin，未签到且有奖励时领取。请求省略推理认证和 Cookie。轮换后的 refresh token 回写到对应 cred。
       // Zenshi 每日签到和点数宝箱：对应 key 对象的 cred 填写网页 Cookie（zenshi_session=…），仅向 https://zenshi.cc.cd 发送会话 Cookie；签到前校验已连接平台账户和今日状态，提交后回读确认，再开启最多 20 次免费机会。不购买机会；每个签到/宝箱提交均有北京时间自然日防重标记，结果未知时不重发；API Key 登录不支持。
       // "checkin": { "type": "preset", "preset": "zenshi", "timeoutMs": 15000 },
-      // OmniAI 使用对应 key 对象的 cred（refresh token），自动获取并续期 access token，令牌对写入私有 stateDir/checkin/：
+      // OmniAI 使用对应 key 对象的 cred（refresh token），自动获取并续期 access token，令牌对写入私有状态目录下的 checkin/：
       // "checkin": { "type": "preset", "preset": "omniai", "timeoutMs": 15000 },
       // 访问同源 /api/v1/auth/refresh 与 /api/checkin；不自动网页登录。refresh token 失效后需手动更新配置。
       // OpenMinds 每日补满：首个 baseURL 须为 https://openminds.one；对应 key 对象的 cred 填官网 refresh token（不是聊天 API key）。
@@ -299,11 +293,6 @@
       //   "maxDelayMs": 30000,
       //   "pool": { "sameKeyRetries": 1, "switchKeyRetries": 2 }
       // },
-      // 持久状态包括对话内容、摘要和加密上下文，请为每个供应商使用独立目录。
-      // 省略时使用 XDG_STATE_HOME 或用户默认状态目录下的 magpie-autocompact/<ID>。
-      // 改变目录后旧响应链无法从新目录恢复；不同密钥的状态也互相隔离。
-      // "stateDir": "./.state/sessions/responses-main",
-
       // 固定上游请求头：正常推理、同供应商摘要、原生压缩、alpha 搜索、模型发现（GET /models）、关闭 balanceUseWafer 的余额查询都会沿用。
       // 全局 < 模板 < 供应商按请求头名称逐项覆盖，同名时以更靠近供应商的一层为准。
       // 此 UA 是可选的 Codex TUI 兼容示例，按上游要求修改或删除整个 headers。
@@ -377,7 +366,7 @@
       "maxRetainedRatio": 0.8,
       "sessionRotationNotice": true,
       "summary": { "useCurrentModel": true }
-      // 不可设置 enableAlphaSearch、enableSearch 或 enableWebSocket；这些选项不支持 Chat Completions 协议。
+      // 不可设置 enableSearch 或 enableWebSocket；这些选项不支持 Chat Completions 协议。
     },
 
     "anthropic-example": {

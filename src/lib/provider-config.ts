@@ -94,11 +94,9 @@ export interface ProviderConfig extends JsonObject {
   http1Only?: boolean;
   rejectUnauthorized?: boolean;
   modelCacheHours?: number;
-  catalogCacheHours?: number;
   balanceCacheMinutes?: number;
   enableWebSocket?: boolean;
   enableSearch?: boolean;
-  enableAlphaSearch?: boolean;
   enableImageReadTool?: boolean;
   enablePack?: boolean;
   compactionMode?: Policy["compactionMode"];
@@ -425,7 +423,7 @@ export function providerSettings(raw: JsonObject, id: string) {
   if (config.responses?.enabled !== undefined && typeof config.responses.enabled !== "boolean") throw new Error("responses.enabled 必须是布尔值");
   if (config.diagnostics !== undefined && typeof config.diagnostics !== "boolean") throw new Error("diagnostics must be a boolean");
   if (config.http1Only !== undefined && typeof config.http1Only !== "boolean") throw new Error("http1Only 必须是布尔值");
-  for (const [key, max] of [["modelCacheHours", 8760], ["catalogCacheHours", 8760], ["balanceCacheMinutes", 525600]] as const) {
+  for (const [key, max] of [["modelCacheHours", 8760], ["balanceCacheMinutes", 525600]] as const) {
     const value = config[key];
     if (value !== undefined && (!Number.isSafeInteger(value) || value < 0 || value > max)) throw new Error(`${key} 必须是 0–${max} 的整数`);
   }
@@ -456,7 +454,6 @@ export function providerSettings(raw: JsonObject, id: string) {
       throw new Error(field + " 必须是布尔值或非空字符串");
   }
   if (config.enablePack !== undefined && typeof config.enablePack !== "boolean") throw new Error("enablePack 必须是布尔值");
-  if (config.enableAlphaSearch !== undefined && typeof config.enableAlphaSearch !== "boolean") throw new Error("enableAlphaSearch 必须是布尔值");
   if (config.enableSearch !== undefined && typeof config.enableSearch !== "boolean") throw new Error("enableSearch 必须是布尔值");
   const base = new URL(providerBaseURLs(config)[0]);
   const wallet = balancePresets.get(balance)?.metadata;
@@ -468,7 +465,6 @@ export function providerSettings(raw: JsonObject, id: string) {
   }
   const protocol = protocolOf(config), { path, npm } = PROTOCOLS[protocol];
   if (config.compactionMode === "responses" && protocol !== "responses") throw new Error("Responses 压缩仅支持 responses 上游");
-  if (config.enableAlphaSearch === true && protocol !== "responses") throw new Error("enableAlphaSearch 仅支持 responses 上游");
   if (config.enableWebSocket === true && protocol !== "responses") throw new Error("enableWebSocket 仅支持 responses 上游");
   if (config.enableSearch === true && !["responses", "anthropic"].includes(protocol)) throw new Error("enableSearch 仅支持 responses 和 anthropic 上游");
   const models: ModelMap = config.models === undefined ? {} : modelMap(config.models);

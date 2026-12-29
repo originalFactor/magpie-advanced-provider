@@ -69,7 +69,6 @@ test("页面校验与服务端接受/拒绝结果一致", async () => {
     wrap({ ...base, compactionTargetRatio: 1.2 }),
     wrap({ ...base, maxRetainedRatio: 2 }),
     wrap({ ...base, protocol: "gemini" }),
-    wrap({ ...base, protocol: "chat", enableAlphaSearch: true }),
     wrap({ ...base, protocol: "chat", enableWebSocket: true }),
     wrap({ ...base, enableWebSocket: true }),
     wrap({ ...base, protocol: "chat", enableSearch: true }),
@@ -527,7 +526,7 @@ test("三级签到调度错误定位到原字段，未使用模板和 JSON 保�
   const valid = wrap({ ...base, advancedAutoCheckin: false, checkinCron: "5 0,12 * * *" });
   await page.importFile(JSON.stringify(valid));
   await page.roots.save.fire("click");
-  assert.deepEqual(page.saved(), { version: 1, ...L.pruned(valid) });
+  assert.deepEqual(page.saved(), { version: 3, ...L.pruned(valid) });
   const disabled = wrap({ enabled: false, checkinCron: null, advancedAutoCheckin: "true" });
   assert.deepEqual(L.validateAll(disabled), []);
   assert.equal(await serverAccepts(disabled), true);
@@ -670,6 +669,35 @@ test("追加时机按层保存事件数组，供应商选择继承后恢复模�
   assert.deepEqual(L.mergedFor(saved, saved.providers.main).postCompactionEvents, ["compaction", "sessionRotation"]);
 });
 
+test("供应商基本页按身份和协议排列字段，通用搜索统一控制搜索", async () => {
+  const page = await loadPage(wrap(base));
+  page.nav("main").fire("click");
+  const fields = page.all().filter(el => el.children[0]?.className.includes("field-head"));
+  assert.deepEqual(fields.slice(0, 7).map(el => el.children[0].children[0].textContent),
+    ["启用", "供应商 ID", "显示名称", "上游协议", "通用搜索", "WebSocket 传输", "引用模板"]);
+  assert.equal(page.field("Alpha 搜索"), undefined);
+  page.field("通用搜索").children.find(el => el.tag === "select").fire("change", "true");
+  await page.roots.save.fire("click");
+  assert.equal(page.saved().providers.main.enableSearch, true);
+});
+
+test("Pi 模型目录缓存只在全局设置显示并保存到顶层", async () => {
+  const page = await loadPage(wrap(base, { templates: { t: { modelCacheHours: 5 } } }));
+  const label = "Pi 模型目录（小时）";
+  for (const name of ["默认模板", "t", "main"]) {
+    page.nav(name).fire("click");
+    assert.ok(page.field("模型列表（小时）"));
+    assert.equal(page.field(label), undefined);
+  }
+  page.nav("全局设置").fire("click");
+  const input = page.field(label).children.find(el => el.tag === "input");
+  input.fire("input", "8761");
+  assert.match(page.field(label).textContent, /0–8760/);
+  input.fire("input", "0");
+  await page.roots.save.fire("click");
+  assert.equal(page.saved().catalogCacheHours, 0);
+});
+
 test("全局和模板显示公共配置并正确呈现继承值，供应商保留专属字段", async () => {
   const page = await loadPage(wrap({ ...base, templates: ["t"] }, {
     defaultTemplate: { baseURL: "https://global.example/v1", maxMessages: 80, diagnostics: true, compactionTargetRatio: 0.7,
@@ -686,6 +714,13 @@ test("全局和模板显示公共配置并正确呈现继承值，供应商保�
     for (const label of ["启用", "显示名称", "Base URL", "API key / 账号池", "模型列表"]) {
       assert.equal(!!page.field(label), provider, `${label} 字段仅属于供应商表单`);
     }
+    const tab = page.all().find(el => el.attrs.role === "tab" && el.textContent === "高级")!;
+    tab.fire("click");
+    const panel = page.all().find(el => el.attrs.id === tab.attrs["aria-controls"])!;
+    assert.ok(panel);
+    assert.ok(page.all(panel).includes(page.field(imageTool)));
+    assert.ok(page.all(panel).includes(page.field("诊断日志")));
+    assert.equal(page.field("状态目录"), undefined);
     assert.equal(page.field("图标 URL / 路径"), undefined, "供应商图标字段已移除");
   };
   page.nav("默认模板").fire("click");
@@ -1473,7 +1508,7 @@ test("余额小标题旁的刷新图标仅刷新所选账号", async () => {
   page.nav("导入/导出").fire("click");
   await page.importFile(JSON.stringify({ providers: {}, pagePort: " 45001 " }));
   await page.roots.save.fire("click");
-  assert.deepEqual(page.saved(), { version: 1, providers: {} });
+  assert.deepEqual(page.saved(), { version: 3, providers: {} });
   assert.match(page.roots.status.textContent, /服务已保存并即时应用/);
   assert.match(page.roots.status.textContent, /pagePort 仅用于启动服务和连接插件，未写入私有配置/);
   await page.importFile(JSON.stringify({ providers: {}, global: { maxMessages: 10 } }));
@@ -1577,7 +1612,7 @@ test("保存冲突保留当前 JSON 草稿和原 revision", async () => {
   assert.match(page.roots.status.textContent, /配置已被修改/);
   assert.equal(page.roots.save.disabled, false);
   await page.roots.save.fire("click");
-  assert.deepEqual(page.saved(), { version: 1, ...draft });
+  assert.deepEqual(page.saved(), { version: 3, ...draft });
   assert.deepEqual(page.requests.filter(request => request.action === "set").map(request => request.body.revision), ["fixture-revision-0", "fixture-revision-0"]);
 });
 
@@ -1649,7 +1684,7 @@ test("Telegram 非法 JSON 结构可见且不重写，经明确重置后才可�
   page.nav("Telegram 账号").fire("click");
   page.field("应用凭据与账号").children[0].children.find((el) => el.tag === "button").fire("click");
   await page.roots.save.fire("click");
-  assert.deepEqual(page.saved(), { version: 1, providers: {}, defaultTemplate: { maxMessages: 5 } });
+  assert.deepEqual(page.saved(), { version: 3, providers: {}, defaultTemplate: { maxMessages: 5 } });
 });
 
 test("扫码图片过期即隐藏，轮询保留密码输入，提交立即清空，临时信息不进入配置", async () => {

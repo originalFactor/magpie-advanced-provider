@@ -115,6 +115,7 @@ export type Selection =
   | { kind: "overview" }
   | { kind: "failures" }
   | { kind: "defaultTemplate" }
+  | { kind: "settings" }
   | { kind: "routes" }
   | { kind: "telegram" }
   | { kind: "transfer" }
@@ -122,7 +123,7 @@ export type Selection =
   | { kind: "provider"; name: string };
 export type FormSelection = { kind: "defaultTemplate" } | { kind: "template"; name: string } | { kind: "provider"; name: string };
 export type EntryKind = "provider" | "template";
-export type Scope = "defaultTemplate" | "telegram" | "routes" | "root" | `template:${string}` | `provider:${string}`;
+export type Scope = "defaultTemplate" | "settings" | "telegram" | "routes" | "root" | `template:${string}` | `provider:${string}`;
 export interface ValidationError { scope: Scope; field: string; message: string }
 
 export interface PageState {
@@ -200,7 +201,7 @@ export function isObj(value: unknown): value is PageObject {
 }
 
 export function scopeOf(sel: Selection): Scope {
-  if (sel.kind === "defaultTemplate" || sel.kind === "routes" || sel.kind === "telegram") return sel.kind;
+  if (sel.kind === "defaultTemplate" || sel.kind === "settings" || sel.kind === "routes" || sel.kind === "telegram") return sel.kind;
   if (sel.kind === "template") return `template:${sel.name}`;
   if (sel.kind === "provider") return `provider:${sel.name}`;
   return "root";
@@ -427,7 +428,7 @@ export async function save(): Promise<void> {
     const location = [name, first.field].filter(Boolean).join(" · ");
     showStatus("有 " + state.errors.length + " 个问题，无法保存：" + (location ? location + " " : "") + first.message, "error");
     if (kind !== "root" && (scopeOf(state.sel) !== first.scope || "name" in state.sel)) {
-      select(kind === "defaultTemplate" || kind === "telegram" || kind === "routes" ? { kind } : kind === "template" ? { kind: "template", name } : { kind: "provider", name }, true);
+      select(kind === "defaultTemplate" || kind === "settings" || kind === "telegram" || kind === "routes" ? { kind } : kind === "template" ? { kind: "template", name } : { kind: "provider", name }, true);
     }
     return;
   }

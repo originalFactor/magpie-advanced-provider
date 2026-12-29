@@ -170,7 +170,7 @@ export default defineComponent({
       }
 
       const identityField = kind === "defaultTemplate" ? null : FieldFrame({
-        label: kind === "provider" ? "供应商 ID" : "模板名称", wide: true,
+        label: kind === "provider" ? "供应商 ID" : "模板名称", wide: !provider,
         hint: kind === "provider" ? "小写字母、数字、_ 或 -；修改后旧会话状态将无法恢复。" : "重命名会同步更新引用它的供应商。",
       }, [
         h(Input, {
@@ -225,7 +225,9 @@ export default defineComponent({
         },
           section.desc ? h("p", { class: "card-desc" }, section.desc) : null,
           section.note ? h("p", { class: "hint warn" }, section.note) : null,
-          h("div", { class: "grid" }, index === 0 ? identityField : null, ...section.fields.map((f) => renderField(ctx, f, scopeErrors))));
+          h("div", { class: index === 0 ? "grid basic-grid" : "grid" },
+            index === 0 && !provider ? identityField : null,
+            ...section.fields.map((f) => f.type === "identity" ? identityField : renderField(ctx, f, scopeErrors))));
       });
 
       return h("div", { class: "editor-form" },

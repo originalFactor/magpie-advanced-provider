@@ -89,7 +89,7 @@ const upstreamRequests: (JsonObject & { input: JsonObject[] })[] = [];
 const upstreamCredentials: Credential[] = [], compactCredentials: Credential[] = [], modelCredentials: Credential[] = [];
 const upstreamSessions: SessionObservation[] = [], compactSessions: SessionObservation[] = [];
 const nativeSearchRequests: { body: JsonObject; headers: IncomingHttpHeaders }[] = [];
-let summaryCalls = 0, compactCalls = 0, rejectSummary = false, logs = "";
+let summaryCalls = 0, compactCalls = 0, rejectSummary = false, logs = "", serviceStderr = "";
 let gateway: ChildProcessWithoutNullStreams | undefined;
 let gatewayError: Error | undefined;
 let service: ChildProcessWithoutNullStreams | undefined;
@@ -500,7 +500,7 @@ async function setOptions(options: { providers: Record<string, JsonObject>; defa
   const token = await pageToken();
   const current = await configRequest("get", token, {});
   const saved = await configRequest("set", token, { options, revision: current.revision });
-  assert.deepEqual(saved.options, JSON.parse(JSON.stringify({ version: 1, ...options })), "private configuration retains its original layers");
+  assert.deepEqual(saved.options, JSON.parse(JSON.stringify({ version: 3, ...options })), "private configuration retains its original layers");
   assert.notEqual(saved.revision, current.revision);
   await command(["plugin", "options", pluginDir, JSON.stringify({ pagePort })]);
   await command(["plugin", "off", pluginDir]);
@@ -596,7 +596,8 @@ async function startService() {
   service.once("exit", (code, signal) => exited.resolve([code, signal]));
   serviceExit.catch(() => {});
   service.stdout.on("data", (chunk) => logs += chunk);
-  service.stderr.on("data", (chunk) => logs += chunk);
+  service.stderr.setEncoding("utf8");
+  service.stderr.on("data", (chunk) => { serviceStderr += chunk; logs += chunk; });
   try { await waitService(); }
   catch (error) {
     if (service.exitCode === null && service.signalCode === null) service.kill("SIGKILL");
@@ -812,10 +813,19 @@ async function holdLifecycleStream() {
   } finally { clearTimeout(timer); }
 }
 
+async function readAppLog() {
+  const path = (await command(["log", "--path"])).trim();
+  try { return await readFile(path, "utf8"); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
+    throw error;
+  }
+}
+
 async function testLifecycle() {
   const providers = {
     lifecycle_a: { protocol: "responses", baseURL: `${upstreamURL}/v1`, key: { id: "main", key: "local-lifecycle-key", cred: "lifecycle-checkin" },
-      models: ["test"], balance: false, http1Only: true, stateDir: join(sandbox, "lifecycle-a-state") },
+      models: ["test"], balance: false, http1Only: true, diagnostics: true, stateDir: join(sandbox, "lifecycle-a-state") },
     lifecycle_b: { protocol: "responses", baseURL: `${upstreamURL}/lifecycle-hold/v1`, key: { id: "main", key: "local-lifecycle-key-b" },
       models: ["test"], balance: false, http1Only: true, stateDir: join(sandbox, "lifecycle-b-state") },
   };
@@ -848,6 +858,14 @@ async function testLifecycle() {
   await startGateway();
   await waitService();
   await lifecycleInference();
+  let appLog = "";
+  for (let attempt = 0; attempt < 30; attempt++) {
+    appLog = await readAppLog();
+    if (appLog.includes("[lifecycle_a/responses]") && appLog.includes("推理完成")) break;
+    await delay(100);
+  }
+  assert.match(await command(["log", "-n", "200"]), /\[lifecycle_a\/responses\].*推理完成/);
+  assert.doesNotMatch(appLog, /local-lifecycle-key|lifecycle inference/);
   let managed = await lifecycleSnapshot();
   assert.notEqual(managed.token, independent.token);
   console.log("PASS: real production host automatically starts a managed service with persisted provider configuration.");
@@ -865,12 +883,12 @@ async function testLifecycle() {
 
   for (let reload = 0; reload < 2; reload++) {
     managed = await reloadLifecycle(managed);
-    assert.deepEqual((await configRequest("get", await pageToken(), {})).options, { version: 1, providers }, "consecutive reloads preserve private providers");
+    assert.deepEqual((await configRequest("get", await pageToken(), {})).options, { version: 3, providers }, "consecutive reloads preserve private providers");
   }
   console.log("PASS: two consecutive real host reloads adopt the same managed service and retain both providers.");
 
   managed = await pageRestartManaged(managed);
-  assert.deepEqual((await configRequest("get", await pageToken(), {})).options, { version: 1, providers }, "page restart preserves private providers");
+  assert.deepEqual((await configRequest("get", await pageToken(), {})).options, { version: 3, providers }, "page restart preserves private providers");
   console.log("PASS: page restart respawns the managed service, rotates tokens and host auto-reconnect keeps inference working.");
 
   await command(["plugin", "off", pluginDir]);
@@ -884,7 +902,7 @@ async function testLifecycle() {
   const reenabled = await lifecycleSnapshot();
   assert.notEqual(reenabled.token, managed.token);
   assert.notEqual(reenabled.registrationRevision, managed.registrationRevision);
-  assert.deepEqual((await configRequest("get", await pageToken(), {})).options, { version: 1, providers });
+  assert.deepEqual((await configRequest("get", await pageToken(), {})).options, { version: 3, providers });
   console.log("PASS: plugin on starts a fresh managed service and restores saved-provider inference.");
   await stopGateway();
   await waitServiceGone();
@@ -1123,7 +1141,7 @@ async function testSessions() {
 
 async function testMultiProvider() {
   const multi = { defaultTemplate: { balance: false }, providers: {
-    compact_a: { name: "配置供应商 A", baseURL: `${upstreamURL}/v1`, key: "configured-key-a", models: ["test"], maxMessages: 6, enablePack: true, enableAlphaSearch: true, compactionNotice: true, diagnostics: true },
+    compact_a: { name: "配置供应商 A", baseURL: `${upstreamURL}/v1`, key: "configured-key-a", models: ["test"], maxMessages: 6, enablePack: true, enableSearch: true, compactionNotice: true, diagnostics: true },
     compact_b: { name: "配置供应商 B", baseURL: `${upstreamURL}/v1`, apiKey: "configured-key-b", enablePack: false },
     chat_upstream: { protocol: "chat", baseURL: `${upstreamURL}/v1`, key: "configured-chat-key", models: ["chat-test"], maxMessages: 6, enablePack: false, compactionNotice: true },
     anthropic_upstream: { protocol: "anthropic", baseURL: `${upstreamURL}/v1`, key: "configured-anthropic-key", models: ["anthropic-test"], maxMessages: 6, enablePack: true, compactionNotice: true },
@@ -1154,10 +1172,11 @@ async function testMultiProvider() {
   }
   const noticeReply = await request("responses", { model: "compact_a/test", input: messages, stream: false });
   assert.match(noticeReply, /上下文已压缩/); assert.match(noticeReply, /native reply/);
-  const diagnostics = Array.from(logs.matchAll(/\[magpie-advanced-provider\] (\{.*\})/g), (match) => JSON.parse(match[1]));
-  assert.ok(diagnostics.some((event) => event.event === "planning" && event.compressionRequired));
-  assert.ok(diagnostics.some((event) => event.event === "compaction_completed"));
-  assert.doesNotMatch(JSON.stringify(diagnostics), /configured-key-a|native reply/);
+  const diagnostics = serviceStderr.split("\n").filter(line => line.includes("[compact_a/responses]")).join("\n");
+  assert.match(diagnostics, /需要压缩/);
+  assert.match(diagnostics, /压缩完成/);
+  assert.doesNotMatch(diagnostics, /configured-key-a|native reply/);
+  assert.doesNotMatch(await readAppLog(), /\[compact_a\/responses\]/);
   assert.equal(upstreamCredentials.at(-1), "Bearer configured-key-a");
   assert.ok(upstreamRequests.at(-1)!.input.length <= 6);
   const codexHeaders = { originator: "codex_cli_rs", "user-agent": "codex_cli_rs/1.0", "accept-encoding": "zstd,gzip",
@@ -1700,7 +1719,7 @@ try {
   await waitService();
   const fresh: PluginListing = JSON.parse(await command(["plugin", "list", "--json"]));
   assert.deepEqual(fresh.loaded.find((p) => p.spec === pluginDir)!.provides ?? [], []);
-  assert.deepEqual((await configRequest("get", await pageToken(), {})).options, { version: 1, providers: {} });
+  assert.deepEqual((await configRequest("get", await pageToken(), {})).options, { version: 3, providers: {} });
   console.log("PASS: isolated bootstrap starts an explicit independent service before any plugin-host CLI load.");
   if (lifecycleOnly) {
     await testLifecycle();

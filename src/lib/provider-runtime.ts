@@ -28,6 +28,7 @@ const checkinCron = globalThis.AutocompactCheckinCron;
 
 export interface ProviderOptions extends JsonObject {
   version?: number;
+  catalogCacheHours?: number;
   defaultTemplate?: JsonObject;
   telegramAccounts?: TelegramAccounts;
   takeoverRouting?: JsonObject;
@@ -121,11 +122,14 @@ function mergeProviders(options: ProviderOptions, expanded?: Map<string, Provide
   const rejectTelegram = (layer: JsonObject) => {
     if (Object.hasOwn(layer, "telegramAccounts")) throw new Error("telegramAccounts 只能配置在顶层");
   };
-  const rejectTakeover = (layer: JsonObject, path: string) => {
+  const hours = options.catalogCacheHours;
+  if (hours !== undefined && (!Number.isSafeInteger(hours) || hours < 0 || hours > 8760)) throw new Error("catalogCacheHours 必须是 0–8760 的整数");
+  const rejectGlobalFields = (layer: JsonObject, path: string) => {
+    if (Object.hasOwn(layer, "catalogCacheHours")) throw new Error(path + ".catalogCacheHours 只能配置在顶层");
     if (Object.hasOwn(layer, "takeoverRouting")) throw new Error(`${path}.takeoverRouting 只能配置在顶层`);
   };
   rejectTelegram(defaults);
-  rejectTakeover(defaults, "defaultTemplate");
+  rejectGlobalFields(defaults, "defaultTemplate");
   const rejectStandaloneBalanceKey = (config: JsonObject, path: string) => {
     if (Object.hasOwn(config, "balance_key")) throw new Error(`${path}.balance_key 已移除，请移入 API key 账号对象，与 cred 同级，值为令牌或 JSON 字符串`);
   };
@@ -140,7 +144,7 @@ function mergeProviders(options: ProviderOptions, expanded?: Map<string, Provide
     if (!name.trim()) throw new Error("template ID 不能为空");
     if (!template || typeof template !== "object" || Array.isArray(template)) throw new Error(`模板 ${name} 必须是配置对象`);
     rejectTelegram(template);
-    rejectTakeover(template, `templates.${name}`);
+    rejectGlobalFields(template, `templates.${name}`);
     rejectStandaloneBalanceKey(template, `templates.${name}`);
     validateSchedule(template, `templates.${name}`);
   }
@@ -151,7 +155,7 @@ function mergeProviders(options: ProviderOptions, expanded?: Map<string, Provide
     for (const [id, config] of entries) {
       if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error("每个 provider 必须是配置对象");
       rejectTelegram(config);
-      rejectTakeover(config, `providers.${id}`);
+      rejectGlobalFields(config, `providers.${id}`);
       rejectStandaloneBalanceKey(config, `providers.${id}`);
       if (config.enabled !== false) validateSchedule(config, `providers.${id}`);
       if (config.id !== undefined && config.id !== id) throw new Error("provider.id 必须与 providers 中的键一致");
@@ -359,6 +363,7 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
   }
   const providers = new Map<string, RuntimeProvider>();
   const stop = new AbortController();
+  let sharedCatalog: ReturnType<typeof loadModelCatalog.entry> | undefined;
   const caches = new Set<{ subscribe(listener: () => void): () => void }>();
   const balanceCaches = new Set<RefreshCache<ProviderUsage>>();
   const unsubscribe: (() => void)[] = [];
@@ -412,7 +417,7 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
     const byKeyId = new Map(accounts.map((held) => [held.account.keyId, held]));
     const descriptor: ProviderDescriptor = {
       id, name: config.name ?? id, npm: first.settings.npm,
-      searches: config.enableAlphaSearch === true || config.enableSearch === true,
+      searches: config.enableSearch === true,
       manualModels: config.models !== undefined && !Array.isArray(config.models),
       usage: balanceStyle(config) !== "none" && accounts.some(({ account }) => providerBalanceCredentials(account.config, id).length > 0),
       accounts: accounts.map(({ account: { keyId, authKey, config: { name } } }) => ({ keyId, authKey, ...(name ? { name } : {}) })),
@@ -423,7 +428,7 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
     // each account's provider.models hook narrows it to its own key/pool.
     const declaredModels: ModelMap = discoverModels ? {} : registerModels(first.settings.models, first.settings.protocol);
     const hasPrivateModelHeaders = Object.values(declaredModels).some(model => model.headers && Object.keys(model.headers).length > 0);
-    const catalog = enrichMetadata ? loadModelCatalog.entry((config.catalogCacheHours ?? 24) * 3600000) : undefined;
+    const catalog = enrichMetadata ? (sharedCatalog ??= loadModelCatalog.entry((options.catalogCacheHours ?? 24) * 3600000)) : undefined;
     if (catalog) caches.add(catalog);
     const lists = new Map<string, RefreshCache<ModelMap>>();
     if (discoverModels) for (const held of accounts) {
@@ -727,7 +732,7 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
     return {
       id, name: config.name ?? id, npm: accounts[0].settings.npm,
       protocol: accounts[0].settings.protocol,
-      searches: config.enableAlphaSearch === true || config.enableSearch === true,
+      searches: config.enableSearch === true,
       models: config.models === undefined ? undefined : publicModels(registerModels(accounts[0].settings.models, accounts[0].settings.protocol)),
       manualModels: config.models !== undefined && !Array.isArray(config.models),
       accounts: accounts.map(({ account }, index) => {

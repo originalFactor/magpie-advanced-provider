@@ -49,12 +49,15 @@ export function buildSections(provider: boolean, protocol: PageProtocol | undefi
     ] : []),
   ];
   return [
-    { title: "基本", desc: provider ? "名称、协议与模板引用。" : "协议。", fields: [
+    { title: "基本", desc: provider ? "身份、协议、搜索与模板引用。" : "协议、搜索与传输。", fields: [
       ...(provider ? [
         bool(["enabled"], "启用", "关闭后不再注册，数据保留。", { def: true }),
+        { type: "identity", path: ["id"], label: "供应商 ID" },
         { type: "text", path: ["name"], label: "显示名称", hint: "默认使用供应商 ID。" },
       ] : []),
       { type: "select", path: ["protocol"], label: "上游协议", options: ["responses", "chat", "anthropic"], def: "responses", rerender: true, hint: "决定请求路径：/responses、/chat/completions 或 /messages。" },
+      bool(["enableSearch"], "通用搜索", "支持 Responses 原生搜索和 Anthropic 工具搜索。", { def: false, disabled: protocol === "chat" }),
+      bool(["enableWebSocket"], "WebSocket 传输", "仅支持 Responses 上游推理。", { def: false, disabled: notResponses }),
       ...(provider ? [{ type: "templates", path: ["templates"], label: "引用模板", wide: true, hint: "按顺序覆盖默认模板，供应商自身优先。" }] : []),
     ] },
     { title: "连接", desc: provider ? "上游地址、请求头与传输选项。" : "请求头、超时与传输选项。", fields: [
@@ -66,7 +69,6 @@ export function buildSections(provider: boolean, protocol: PageProtocol | undefi
     ] },
     { title: "缓存", desc: "服务按设定周期在后台刷新。填 0 关闭定时刷新，每次查询时更新。", fields: [
       { type: "int", path: ["modelCacheHours"], label: "模型列表（小时）", min: 0, max: 8760, def: 24 },
-      { type: "int", path: ["catalogCacheHours"], label: "Pi 模型目录（小时）", min: 0, max: 8760, def: 24 },
       { type: "int", path: ["balanceCacheMinutes"], label: "余额（分钟）", min: 0, max: 525600, def: 30, hint: "概览页活跃时每 30 秒直接查询余额，手动刷新也会即时查询。" },
     ] },
     { title: "重试", desc: "上游瞬时失败时按指数退避重试；网络异常、408、429 和 5xx 触发，2xx 后不重试。", fields: [
@@ -130,15 +132,9 @@ export function buildSections(provider: boolean, protocol: PageProtocol | undefi
       { type: "int", path: ["responses", "timeoutMs"], label: "单次尝试超时（ms）", min: 0, def: 25000, hint: "0 为不限。" },
       { type: "int", path: ["responses", "maxInputChars"], label: "历史前缀字符上限", min: 0, def: 2000000, hint: "0 为不限。" },
     ] }] : []),
-    { title: "搜索与传输", fields: [
-      bool(["enableSearch"], "通用搜索", "向 Magpie 注册搜索能力，支持 responses 和 anthropic。", { def: false, disabled: protocol === "chat" }),
-      bool(["enableAlphaSearch"], "Alpha 搜索", "仅 responses；宿主可能不转发，详见 README。", { def: false, disabled: notResponses }),
-      bool(["enableWebSocket"], "WebSocket 传输", "仅 responses；上游推理改用 Responses WebSocket（文本帧 response.create），失败按回退策略重试。", { def: false, disabled: notResponses }),
+    { title: "高级", fields: [
       bool(["enableImageReadTool"], "将用户图片转为工具结果", "上游需支持 view_image 返回图片。", { def: false }),
-    ] },
-    { title: "诊断与存储", desc: "诊断日志与对话状态目录。", fields: [
-      bool(["diagnostics"], "诊断日志", "将请求结构和压缩结果写入独立服务日志，不记录正文或凭据。显式启动时查看服务终端输出；自动启动不写入 Magpie 日志，排查时请手动运行 npm run service。", { def: false }),
-      { type: "text", path: ["stateDir"], label: "状态目录", wide: true, hint: "存放对话状态，每个供应商需使用独立目录；同一供应商的后续账号自动使用子目录。留空使用默认位置。" },
+      bool(["diagnostics"], "诊断日志", "记录缓存命中、压缩结果、推理状态和耗时。插件启动时用 magpie log -f 查看，手动启动时输出到 stderr。", { def: false }),
     ] },
   ];
 }

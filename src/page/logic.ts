@@ -1,6 +1,6 @@
 // 配置页的纯逻辑：合并、路径读写与校验。校验规则与 lib/provider-config.ts、
 // lib/provider-runtime.ts 保持一致；test/page-logic.test.ts 会交叉验证两者。
-type PageScope = "defaultTemplate" | "telegram" | "routes" | "root" | `template:${string}` | `provider:${string}`;
+type PageScope = "defaultTemplate" | "settings" | "telegram" | "routes" | "root" | `template:${string}` | `provider:${string}`;
 interface PageProblem { field: string; message: string }
 interface PageError extends PageProblem { scope: PageScope }
 
@@ -160,13 +160,12 @@ declare var AutocompactLogic: PageLogic;
   }
 
   const checkinCron = globalThis.AutocompactCheckinCron;
-  const BOOLEANS = ["balanceUseWafer", "http1Only", "rejectUnauthorized", "diagnostics", "compactionNotice", "sessionRotationNotice", "enablePack", "enableAlphaSearch", "enableSearch", "enableWebSocket", "enableImageReadTool"];
+  const BOOLEANS = ["balanceUseWafer", "http1Only", "rejectUnauthorized", "diagnostics", "compactionNotice", "sessionRotationNotice", "enablePack", "enableSearch", "enableWebSocket", "enableImageReadTool"];
   const balances = new Map((globalThis.BalancePresets ?? []).map(preset => [preset.id, preset]));
   const defaultBalance = [...balances.values()].find(preset => preset.default)?.id ?? "none";
   const BALANCE_IDS = [...balances.keys()];
   const BALANCE_STYLES = [...BALANCE_IDS, "none"];
   const BALANCE_ERROR = `必须是 ${BALANCE_STYLES.join("、")} 或布尔值`;
-  const TEXTS = ["stateDir", "name"];
 
   function stringListError(value: unknown) {
     const list = asList(value);
@@ -405,7 +404,7 @@ declare var AutocompactLogic: PageLogic;
       else if (type === "module" && /^[a-z][a-z0-9+.-]*:/i.test(source.trim()) && !/^[a-z]:[\\/]/i.test(source.trim()))
         add("balance.source", "必须是本地模块路径");
     }
-    for (const field of TEXTS) text(field, cfg[field]);
+    text("name", cfg.name);
     if (cfg.protocol !== undefined && !PROTOCOLS.includes(cfg.protocol)) add("protocol", "必须是 responses、chat 或 anthropic");
     int("maxMessages", cfg.maxMessages, { min: 0, max: 100000 });
     int("maxRequests", cfg.maxRequests, { min: 0, max: 100000 });
@@ -414,7 +413,6 @@ declare var AutocompactLogic: PageLogic;
     if (cfg.sessionRotationFormat !== undefined && !["off", "line", "dialogue", "newSession"].includes(cfg.sessionRotationFormat)) add("sessionRotationFormat", "必须是 off、dialogue、newSession 或 line");
     int("timeoutMs", cfg.timeoutMs, { min: 100 });
     int("modelCacheHours", cfg.modelCacheHours, { min: 0, max: 8760 });
-    int("catalogCacheHours", cfg.catalogCacheHours, { min: 0, max: 8760 });
     int("balanceCacheMinutes", cfg.balanceCacheMinutes, { min: 0, max: 525600 });
     if (cfg.retry !== undefined) {
       if (!isObj(cfg.retry)) add("retry", "必须是对象");
@@ -673,7 +671,10 @@ declare var AutocompactLogic: PageLogic;
     const rejectTelegram = (scope: PageScope, layer: PageObject) => {
       if (Object.hasOwn(layer, "telegramAccounts")) add(scope, "telegramAccounts", "telegramAccounts 只能配置在顶层");
     };
-    const rejectTakeover = (scope: PageScope, layer: PageObject, path: string) => {
+    const hours = options.catalogCacheHours;
+    if (hours !== undefined && (!Number.isSafeInteger(hours) || hours < 0 || hours > 8760)) add("settings", "catalogCacheHours", "必须是 0–8760 的整数");
+    const rejectGlobalFields = (scope: PageScope, layer: PageObject, path: string) => {
+      if (Object.hasOwn(layer, "catalogCacheHours")) add(scope, "catalogCacheHours", path + "catalogCacheHours 只能配置在顶层");
       if (Object.hasOwn(layer, "takeoverRouting")) add(scope, "takeoverRouting", `${path}takeoverRouting 只能配置在顶层`);
     };
     for (const e of takeoverProblems(options.takeoverRouting, options.providers)) add("routes", e.field, e.message);
@@ -684,7 +685,7 @@ declare var AutocompactLogic: PageLogic;
       if (!isObj(options.defaultTemplate)) add("defaultTemplate", "", "defaultTemplate 必须是配置对象");
       else {
         rejectTelegram("defaultTemplate", options.defaultTemplate);
-        rejectTakeover("defaultTemplate", options.defaultTemplate, "默认模板 ");
+        rejectGlobalFields("defaultTemplate", options.defaultTemplate, "默认模板 ");
         layer("defaultTemplate", options.defaultTemplate);
       }
     }
@@ -693,7 +694,7 @@ declare var AutocompactLogic: PageLogic;
     else for (const [name, template] of Object.entries(templates)) {
       if (!name.trim()) add(`template:${name}`, "name", "模板 ID 不能为空");
       if (!isObj(template)) add(`template:${name}`, "", "模板必须是配置对象");
-      else { rejectTelegram(`template:${name}`, template); rejectTakeover(`template:${name}`, template, "模板 "); layer(`template:${name}`, template); }
+      else { rejectTelegram(`template:${name}`, template); rejectGlobalFields(`template:${name}`, template, "模板 "); layer(`template:${name}`, template); }
     }
     if (options.providers === undefined) return errors;
     if (!isObj(options.providers)) { add("root", "providers", "providers 必须是对象"); return errors; }
@@ -704,7 +705,7 @@ declare var AutocompactLogic: PageLogic;
       const scope = `provider:${id}` as const;
       if (!isObj(config)) { add(scope, "", "供应商必须是配置对象"); continue; }
       rejectTelegram(scope, config);
-      rejectTakeover(scope, config, "供应商 ");
+      rejectGlobalFields(scope, config, "供应商 ");
       if (!ID_RE.test(id)) add(scope, "id", "ID 只能用小写字母、数字、_ 或 -，且以字母或数字开头");
       const refs = config.templates ?? [];
       if (!Array.isArray(refs) || refs.some((name) => typeof name !== "string" || !isObj(templates) || !Object.hasOwn(templates, name))) {
@@ -754,7 +755,6 @@ declare var AutocompactLogic: PageLogic;
       const protocol = cfg.protocol ?? "responses";
       if (PROTOCOLS.includes(protocol)) {
         if (cfg.compactionMode === "responses" && protocol !== "responses") add(scope, "compactionMode", "Responses 压缩仅支持 responses 上游");
-        if (cfg.enableAlphaSearch === true && protocol !== "responses") add(scope, "enableAlphaSearch", "仅支持 responses 上游");
         if (cfg.enableWebSocket === true && protocol !== "responses") add(scope, "enableWebSocket", "仅支持 responses 上游");
         if (cfg.enableSearch === true && !["responses", "anthropic"].includes(protocol)) add(scope, "enableSearch", "仅支持 responses 和 anthropic 上游");
       }

@@ -580,8 +580,8 @@ test("接管目录强制刷新期间可用旧路由，失败后保留账号，�
     if (queries === 2) return slow.promise;
     return Response.json({ data: [{ id: queries === 1 ? "original" : "updated" }] });
   });
-  const runtime = prepareRuntime({ takeoverRouting: { enabled: true },
-    providers: { a: { baseURL: "https://a.example/v1", key: "mock-key", catalogCacheHours: 7, balance: false } } });
+  const runtime = prepareRuntime({ catalogCacheHours: 7, takeoverRouting: { enabled: true },
+    providers: { a: { baseURL: "https://a.example/v1", key: "mock-key", balance: false } } });
   runtime.activate();
   t.after(() => runtime.retire());
   const registration = async () => Object.keys((await runtime.registration("advanced-provider", new AbortController().signal)).models);

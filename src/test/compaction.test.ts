@@ -887,7 +887,7 @@ test("native web search history and encrypted search state stay native during co
   const search = { type: "web_search_call", id: "ws_1", status: "completed", action: { type: "search", query: "release" } };
   const state = { type: "web_search_output", encrypted_output: "opaque-search-state" };
   const body = toolLoop(); body.input.splice(1, 0, search, state);
-  const policy = { maxMessages: 8, enableAlphaSearch: true };
+  const policy = { maxMessages: 8, enableSearch: true };
   const compacted = await compactSession(body, policy, { nativePost: async (payload) => {
     assert.ok(payload.input.some((item) => item.encrypted_output === state.encrypted_output));
     assert.ok(payload.input.some((item) => item.id === search.id));

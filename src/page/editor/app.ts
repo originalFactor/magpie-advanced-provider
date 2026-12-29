@@ -3,7 +3,7 @@
 import { computed, defineComponent, onBeforeUnmount, onMounted, ref, type VNode } from "vue";
 import { h } from "./vnode.ts";
 import {
-  chrome, state, select, dirtyNow, refreshMain, save, revert, migrateAndSave, restartService,
+  touch, errorsFor, chrome, state, select, dirtyNow, refreshMain, save, revert, migrateAndSave, restartService,
   initialize, listFor, navCount, isObj,
   type Selection,
 } from "./runtime.ts";
@@ -18,6 +18,30 @@ import { cn } from "./lib/utils.ts";
 import { Button } from "./components/ui/button.ts";
 import { Badge } from "./components/ui/badge.ts";
 import { Alert, AlertDescription, AlertTitle } from "./components/ui/alert.ts";
+
+import { FieldFrame, resetField } from "./fields.ts";
+import { Input } from "./components/ui/input.ts";
+import { PageHead } from "./components/page-shell.ts";
+
+function GlobalSettings() {
+  const path = ["catalogCacheHours"];
+  const set = (keys: string[], value: unknown) => globalThis.AutocompactLogic.setPath(state.options, keys, value);
+  const hours = state.options.catalogCacheHours;
+  return h("div", null,
+    h(PageHead, { title: "全局设置", intro: "所有供应商共用以下设置。" }),
+    h("section", { class: "card" },
+      h("div", { class: "card-body" },
+        FieldFrame({
+          label: "Pi 模型目录（小时）", own: hours !== undefined, reset: () => resetField(set, path),
+          hint: "目录缓存和后台刷新间隔，默认 24 小时。填 0 关闭缓存和定时刷新。",
+          error: errorsFor("settings")[0]?.message,
+        }, [h(Input, { type: "number", min: 0, max: 8760, step: 1, placeholder: "默认：24", value: hours ?? "",
+          onInput: (event: Event) => {
+            const raw = (event.target as HTMLInputElement).value;
+            set(path, raw === "" ? undefined : Number(raw));
+            touch();
+          } })]))));
+}
 
 function brandMark(): VNode {
   return h("svg", { viewBox: "0 0 64 64", fill: "none", "aria-hidden": "true", focusable: "false" },
@@ -136,6 +160,7 @@ export default defineComponent({
         navItem({ kind: "failures" }, "失败记录", { icon: "activity" }),
         navItem({ kind: "providers" }, "供应商", { icon: "server" }),
         navItem({ kind: "templates" }, "模板", { icon: "copy" }),
+        navItem({ kind: "settings" }, "全局设置", { icon: "settings" }),
         navItem({ kind: "routes" }, "路由管理", { icon: "route" }),
         navItem({ kind: "telegram" }, "Telegram 账号", { icon: "send", tag: isObj(state.options.telegramAccounts) ? "已配置" : undefined }),
         navItem({ kind: "transfer" }, "导入/导出", { icon: "braces" }));
@@ -152,6 +177,8 @@ export default defineComponent({
         main = h(Overview);
       } else if (state.sel.kind === "failures") {
         main = h(Failures);
+      } else if (state.sel.kind === "settings") {
+        main = h(GlobalSettings);
       } else if (state.sel.kind === "routes") {
         main = h(Routes);
       } else if (state.sel.kind === "telegram") {

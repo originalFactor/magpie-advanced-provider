@@ -44,12 +44,12 @@ npm pack
 
 - 业务配置：`$XDG_CONFIG_HOME/advanced-provider/options.json`，未设置时为 `~/.config/advanced-provider/options.json`。
 - 连接信息：`service.json`，含端口与私有令牌，关闭服务时清理。
-- 会话状态：`~/.local/state/magpie-autocompact/<供应商 ID>`，可用 `XDG_STATE_HOME` 或 `stateDir` 指定。
-- 顶层 `version` 记录配置迁移版本。启动时服务持有目录锁，按 `src/lib/config-migration.ts` 将无版本或版本 0 的配置迁移至版本 1，校验后原子替换 `options.json`。版本过高、字段冲突或校验失败时停止启动并保留原文件。服务停止时可在项目目录运行 `pnpm run migrate:config` 单独执行同一迁移。
-- 旧 `global.telegramAccounts` 和 `global.takeoverRouting` 移至顶层，其余字段移至 `defaultTemplate`。默认模板固定在“模板”页首位，命名模板的名称、引用和显示顺序独立管理。
+- 会话状态：`~/.local/state/magpie-autocompact/<供应商 ID>`，可用 `XDG_STATE_HOME` 指定状态根目录。旧配置中的自定义路径继续用于读取和保存已有会话及签到凭据。
+- 顶层 `version` 记录配置迁移版本。启动时服务持有目录锁，按 `src/lib/config-migration.ts` 将无版本或版本 0–2 的配置迁移至版本 3，校验后原子替换 `options.json`。版本过高、字段冲突或校验失败时停止启动并保留原文件。服务停止时可在项目目录运行 `pnpm run migrate:config` 单独执行同一迁移。
+- 旧 `global.telegramAccounts` 和 `global.takeoverRouting` 移至顶层，其余字段移至 `defaultTemplate`。随后将默认模板、命名模板和供应商的 `catalogCacheHours` 合并到顶层，多处值不同视为迁移冲突。旧版 `enableAlphaSearch` 合并至 `enableSearch`，按供应商保留两个开关分别继承后取并集的结果。默认模板固定在“模板”页首位，命名模板的名称、引用和显示顺序独立管理。
 - 合并顺序：内置默认值 < `defaultTemplate` < 依次引用的 `templates` < 供应商自身配置。对象字段递归合并，数组和其他值整项替换。
-- 在默认模板、命名模板和供应商配置中设置缓存周期。上游模型列表 `modelCacheHours`、Pi 目录 `catalogCacheHours` 均默认 24 小时，取整数 0–8760。余额 `balanceCacheMinutes` 默认 30 分钟，取整数 0–525600。0 关闭对应缓存和定时刷新。
-- 本地服务按供应商、账号隔离模型列表与余额，保存配置时重建这两类内存缓存。公开 Pi 目录按周期共享。服务激活后按周期刷新，同一项的并发查询合并，刷新期间和失败后保留上次成功值，失败后最多 1 分钟重试。服务重启后重新获取。
+- Pi 目录缓存周期仅在“全局设置”中配置，写入顶层。模型列表与余额的缓存周期在默认模板、命名模板和供应商配置中设置。上游模型列表 `modelCacheHours`、Pi 目录 `catalogCacheHours` 均默认 24 小时，取整数 0–8760。余额 `balanceCacheMinutes` 默认 30 分钟，取整数 0–525600。0 关闭对应缓存和定时刷新。
+- 本地服务按供应商、账号隔离模型列表与余额，保存配置时重建这两类内存缓存。所有供应商共享同一份公开 Pi 目录。服务激活后按周期刷新，同一项的并发查询合并，刷新期间和失败后保留上次成功值，失败后最多 1 分钟重试。服务重启后重新获取。
 - 注册时同时查询缺失的模型列表和 Pi 目录，模型发现共享 12 秒时限。池内先走回退队列，再用最多 8 路并发查询其余 key，每个 key 按地址顺序尝试。Magpie 请求刷新模型时直接查上游，接管路由页获取目录时同时刷新 Pi 元数据。编辑器手动补全仍使用离线快照。
 - 概览接口直接返回本地历史、签到状态及余额快照。可见概览首次加载、恢复可见、每 30 秒轮询和单账号刷新都直接请求余额，最多并发查询 4 个账号。概览的 `overviewRange` 与列表布局共用 `page-layout.json` 和 `/api/config/layout`。默认 `30d`，`24h` 显示至当前半小时的 48 个点，`7d` 和 `30d` 按本地自然日聚合。切换范围仅保存偏好并重新绘图，手动签到后只刷新对应账号的余额。
 
@@ -109,8 +109,7 @@ npm run service -- --stop           # 停止当前用户服务
 | `summary.useCurrentModel` | `true` 使用本次请求模型，优先于继承的 `summary.provider` 和 `summary.model`。`false` 选择其他模型 |
 | `summary.provider` / `summary.model` | 供应商 ID 与模型别名或 ID。当前供应商可只填模型，其他供应商可默认用首个配置模型 |
 | `enablePack` | 省略 `compactionMode` 时启用最后的打包阶段，默认 `true` |
-| `enableSearch` | 联网搜索，默认 `false`；支持 Responses 与 Anthropic |
-| `enableAlphaSearch` | Codex 原生 `/alpha/search`，默认 `false`；仅 Responses |
+| `enableSearch` | “基本”页的通用搜索，默认关闭。Responses 使用原生 `/alpha/search`，Anthropic 使用工具搜索 |
 | `enableImageReadTool` | 将用户图片转为 `view_image` 工具结果，默认 `false`，支持三种协议 |
 | `http1Only` | 强制上游使用 HTTP/1.1，默认 `false` |
 | `rejectUnauthorized` | HTTPS 证书校验，默认 `true` |
@@ -119,7 +118,8 @@ npm run service -- --stop           # 停止当前用户服务
 | `headers` | 固定上游请求头；默认模板 < 引用模板 < 供应商按名称覆盖 |
 | `diagnostics` | 默认关闭；输出请求结构与耗时，不记录正文或凭据 |
 
-- 在「搜索与传输」中开启「将用户图片转为工具结果」后，插件在发送推理请求前为用户消息中的每张图片生成一对 `view_image` 调用和结果。调用参数 `path` 取自宿主的 `<image path="…">` 标记，缺省时用 `image-1`、`image-2` 等编号。结果直接使用请求中的图片数据。接管路由按最终选中的供应商配置和协议转换。
+- 「高级」中的「诊断日志」默认关闭。手动启动的独立服务只向标准错误（stderr）写入诊断日志，即使插件随后连接也保持原输出位置。插件启动的托管服务通过 `magpie log --path` 定位应用日志，使用 `magpie log -f` 实时查看。定位或写入失败时回退到 stderr，一分钟后重试。每个事件占一行，按短请求编号关联同一次请求的缓存命中、上下文条数、压缩方式、推理结果、失败原因和耗时。日志省略正文、会话标识和凭据。
+- 在「高级」中开启「将用户图片转为工具结果」后，插件在发送推理请求前为用户消息中的每张图片生成一对 `view_image` 调用和结果。调用参数 `path` 取自宿主的 `<image path="…">` 标记，缺省时用 `image-1`、`image-2` 等编号。结果直接使用请求中的图片数据。接管路由按最终选中的供应商配置和协议转换。
 - `responses` 与 `chat` 供应商可提供生图模型：将 `modalities.output` 设为 `["image"]`，再在 Magpie「设置 → 模型 → 生图模型」选择。
 - `enableWebSocket` 仅用于 `responses` 上游，默认 `false`。开启后，该上游所有 `POST …/responses` 请求（推理、原生压缩 `compaction_trigger`、指向该供应商的摘要）都通过 Responses WebSocket 发送，每个请求对应一个 `response.create` 文本帧；`/responses/compact`、conversations、响应查询和模型发现继续走 HTTP。
   - 连接按目标 URL、凭据与 `session-id` 分组复用：请求收到终止事件后连接回到空闲池，同一会话的下一轮复用它以保留上游连接内的 `previous_response_id` 状态；并发请求各自建连。空闲 5 分钟或存在 55 分钟后关闭，中途取消的连接直接关闭。
@@ -256,7 +256,7 @@ return (await response.json()).balance;
 
 ```jsonc
 {
-  "version": 1,
+  "version": 3,
   "takeoverRouting": {
     "enabled": true,
     "perProvider": false,
@@ -302,7 +302,7 @@ return (await response.json()).balance;
 - 原生压缩返回加密项，默认按目标比例保留近期对话。显式设置 `messageLimitFormat` 时，`line` 选择最长的安全历史前缀，`dialogue` 在窗口允许时至少保留最近一轮完整对话。强制压缩阈值优先。
 - 消息超限且所有已启用的压缩方式都失败时，尚未开流的请求返回 HTTP 422 和 `compaction_failed`。已开流的 Responses 请求通过 `response.failed` 的 `response.error` 返回各阶段失败原因，Chat 和 Anthropic 通过各自的 SSE 错误帧报告。
 - 正常推理响应不做完整性校验，上游错误和不完整响应继续透传。只有足以恢复会话的响应才写入会话状态。
-- 原生压缩、摘要和打包在各账号的 `stateDir` 中按客户端会话键覆盖保存一条前缀，写入后 24 小时过期。单凭据匿名请求共用一个槽位，多凭据匿名请求跳过缓存。读取时校验模型、工具、策略、凭据绑定及原始前 N 条消息的归一化哈希，命中后接上当前请求的剩余消息。合并到用户消息中的历史背景单独保存。上游 SID 轮换后仍可复用该前缀。
+- 原生压缩、摘要和打包在各账号的状态目录中按客户端会话键覆盖保存一条前缀，写入后 24 小时过期。单凭据匿名请求共用一个槽位，多凭据匿名请求跳过缓存。读取时校验模型、工具、策略、凭据绑定及原始前 N 条消息的归一化哈希，命中后接上当前请求的剩余消息。合并到用户消息中的历史背景单独保存。上游 SID 轮换后仍可复用该前缀。
 - 有效历史超限时重新压缩。超过单次输入字符上限或上游报告上下文超长时，插件按完整轮次或已结束的工具批次切分，每次纳入上次结果，全部成功后写入最终前缀。每次同供应商调用计入会话预算。缺少安全切点或中间结果无法缩短时，按已配置的策略回退。
 - `postCompactionEvents` 中的 `compaction` 包括原生压缩、摘要和打包成功。只复用缓存时跳过该事件。`sessionRotation` 对应 `maxRequests` 触发的轮换，包括内部压缩用完剩余次数后、推理前发生的轮换。可单独开启轮换并设置 `["sessionRotation"]`。
 - Responses、Chat 和 Anthropic 收到新用户指令并触发压缩时，保留当前指令并跳过自动追加。强制压缩、同时轮换 session ID、重放同一条已压缩的指令也遵守此规则。Anthropic 的 `tool_result` 同时带有用户指令时，按新指令处理。

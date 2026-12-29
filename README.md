@@ -113,14 +113,17 @@ Get-Content -Raw -Encoding utf8 examples/options.jsonc |
 | 选项 | 说明 |
 | --- | --- |
 | `protocol` | `responses`、`chat` 或 `anthropic` |
+| `enableSearch` | “基本”页的通用搜索，默认关闭。Responses 使用原生 `/alpha/search`，Anthropic 使用工具搜索 |
+| `enableWebSocket` | “基本”页的 WebSocket 传输，仅用于 Responses，默认关闭 |
 | `baseURL` | API 根地址，可为单个或数组 |
 | `key` | 密钥、多账号或密钥池 |
 | `headers` | 按默认模板、引用模板声明顺序、供应商依次覆盖同名请求头，名称忽略大小写。经过 wafer-ts 时忽略此配置 |
 | `models` | 模型列表与别名；省略时从上游获取 |
 | `modelCacheHours` | 上游模型列表缓存及后台刷新间隔，默认 24 小时 |
-| `catalogCacheHours` | Pi 模型目录缓存及后台刷新间隔，默认 24 小时 |
+| `catalogCacheHours` | 仅限顶层，所有供应商共用的 Pi 模型目录缓存及后台刷新间隔，默认 24 小时 |
 | `balanceCacheMinutes` | 余额缓存及后台刷新间隔，默认 30 分钟 |
-| `enableImageReadTool` | 将用户粘贴或上传的图片作为 `view_image` 工具结果发送，默认关闭。上游需支持在工具结果中接收图片 |
+| `diagnostics` | “高级”页的诊断日志，默认关闭。插件启动的服务写入 Magpie 日志（`magpie log -f`），手动启动的独立服务仅写入 stderr。按请求编号查看缓存命中、压缩结果、推理状态和耗时 |
+| `enableImageReadTool` | “高级”页的图片处理选项，将用户粘贴或上传的图片作为 `view_image` 工具结果发送，默认关闭。上游需支持在工具结果中接收图片 |
 | `maxMessages` | 消息数上限，`0` 或省略时关闭 |
 | `compactionMode` | 消息超限后使用 Responses 原生压缩（`responses`）、模型压缩（`model`）或本地打包（`pack`）。省略时按顺序尝试，`off` 关闭消息超限压缩 |
 | `maxRequests` | 每个上游会话 ID 的调用次数上限，`0` 或省略时关闭轮换 |
@@ -142,9 +145,11 @@ Get-Content -Raw -Encoding utf8 examples/options.jsonc |
 
 “模板”页首项是固定的默认模板（`defaultTemplate`），所有供应商自动继承。随后按 `providers.<id>.templates` 的顺序应用命名模板，最后应用供应商自身配置。
 
-配置文件顶层的 `version` 当前为 `1`。服务启动时将无版本配置视为版本 0，把 `global` 中的 `telegramAccounts` 和 `takeoverRouting` 移到顶层，其余设置移入 `defaultTemplate`。校验通过后自动写回。导入旧文件时先迁移为草稿，点击“保存”后生效。完整选项见[配置示例](examples/options.jsonc)与[开发文档](docs/development.md)。
+配置文件顶层的 `version` 当前为 `3`。服务启动时将无版本配置视为版本 0，把 `global` 中的 `telegramAccounts`、`takeoverRouting` 和 `catalogCacheHours` 移到顶层，其余设置移入 `defaultTemplate`。旧模板和供应商中的 `catalogCacheHours` 也会移到顶层。若多处值不同，服务会保留原文件并停止启动，请先统一这些值。旧版 Alpha 搜索并入通用搜索，保留各供应商原有的搜索启用状态。校验通过后自动写回。导入旧文件时先迁移为草稿，点击“保存”后生效。完整选项见[配置示例](examples/options.jsonc)与[开发文档](docs/development.md)。
 
-在默认模板、命名模板或供应商的“缓存”区域调整刷新间隔。填 0 可关闭对应缓存和定时刷新。服务在内存中保存最近成功的结果，刷新期间继续提供旧值。Magpie 主动刷新模型列表时直接查询上游，接管路由页刷新还会更新 Pi 目录。
+开启通用搜索后，插件向 Magpie 注册 `searches: true`。Responses 原生搜索需要宿主转发 `POST /alpha/search`，且上游支持该接口。当前本机 Magpie 集成测试中，宿主已注册搜索能力，但未将该请求转发给插件。
+
+在“全局设置”中调整 Pi 模型目录刷新间隔。模型列表和余额的刷新间隔在默认模板、命名模板或供应商的“缓存”区域调整。填 0 可关闭对应缓存和定时刷新。服务在内存中保存最近成功的结果，刷新期间继续提供旧值。Magpie 主动刷新模型列表时直接查询上游，接管路由页刷新还会更新 Pi 目录。
 
 ## 余额
 
@@ -200,7 +205,7 @@ NewAPI / AnyRouter 必须填写 `balance_key`。填用户 ID 时写成 JSON：
 
 ```jsonc
 {
-  "version": 1,
+  "version": 3,
   "takeoverRouting": {
     "enabled": true,
     "perProvider": false,

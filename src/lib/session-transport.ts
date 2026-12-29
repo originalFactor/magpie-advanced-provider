@@ -18,7 +18,7 @@ import { readNativeResponse } from "./native.ts";
 import { historyCache, inputDigest } from "./history-cache.ts";
 import { clientSessionKey, completeCodexRequest, isCodexRequest, mappedRequest } from "./session-identity.ts";
 import { SessionStore, SessionLocks, hash } from "./session-store.ts";
-import { createDiagnosticLog, describeItems, failureCode, failureDetails, failureMessage } from "./diagnostics.ts";
+import { createDiagnosticLog, failureCode, failureDetails, failureMessage } from "./diagnostics.ts";
 import { createUpstreamFallback } from "./upstream-fallback.ts";
 import { HTTPError, idleTimeout, fetchProgress } from "./session-request.ts";
 import { FAILURE_BODY_LIMIT } from "./request-history.ts";
@@ -200,7 +200,7 @@ export async function createSessionTransport(options: PolicyOptions,
   });
 
   async function handle(req: Request, provider: string, context: Route, client: Client, controller: AbortController,
-    requestTimeout: IdleTimeout, diagnostic?: (event: JsonObject) => void, onUpstreamAttribution?: UpstreamAttribution,
+    requestTimeout: IdleTimeout, diagnostic?: ReturnType<typeof createDiagnosticLog>, onUpstreamAttribution?: UpstreamAttribution,
     incomingAccountId?: string, requestContext?: { accountId?: string; provider: string }) {
     const { deliver } = client;
     const { policy } = context;
@@ -209,7 +209,7 @@ export async function createSessionTransport(options: PolicyOptions,
     const basePath = upstreamURL.pathname.slice(0, -endpoint.length);
     if (path.origin !== upstreamURL.origin || !path.pathname.startsWith(basePath)) throw new HTTPError(400, "invalid_endpoint", "Request must target the configured upstream");
     const route = path.pathname.slice(basePath.length);
-    const searchEnabled = policy.enableAlphaSearch === true || policy.enableSearch === true;
+    const searchEnabled = policy.enableSearch === true;
     const imageRoute = protocol !== "anthropic" && (route === "images/generations" || route === "images/edits");
     if (imageRoute) {
       if (req.method !== "POST") throw new HTTPError(405, "method_not_allowed", "Images only supports POST");
@@ -754,10 +754,9 @@ export async function createSessionTransport(options: PolicyOptions,
         const replay = await cache?.replay(affinity?.binding?.key);
         let body: JsonObject = { ...original, messages: replay?.input ?? original.messages }, compacted: CompactedBody | null = null;
         const compressionRequired = shouldCompact(body.messages, !!replay?.replayed);
-        diagnostic?.({ event: "planning", session: sessionKey, stream: original.stream === true,
-          maxMessages: policy.maxMessages ?? null, compactionTargetRatio: policy.compactionTargetRatio ?? 0.5,
-          maxRetainedRatio: policy.maxRetainedRatio ?? null, cache: { eligible: !!cache, matchedPrefix: replay?.count ?? 0 },
-          incoming: describeItems(original.messages), effective: describeItems(body.messages),
+        diagnostic?.({ event: "planning", stream: original.stream === true,
+          maxMessages: policy.maxMessages, matchedPrefix: cache ? replay?.count ?? 0 : undefined,
+          incoming: original.messages.length, effective: body.messages.length,
           compressionRequired });
         rotateIfExhausted();
         if (compressionRequired) {
@@ -767,7 +766,7 @@ export async function createSessionTransport(options: PolicyOptions,
         }
         if (compacted) {
           body = compacted;
-          diagnostic?.({ event: "compaction_completed", method: compacted[COMPACTION_KIND], noticeEnabled: policy.compactionNotice === true, output: describeItems(body.messages) });
+          diagnostic?.({ event: "compaction_completed", method: compacted[COMPACTION_KIND], count: body.messages.length });
         }
         // A completed compaction is reusable even if the following inference
         // fails or its stream is interrupted. Session counters remain tentative.
@@ -784,7 +783,7 @@ export async function createSessionTransport(options: PolicyOptions,
         const commit = async () => {
           if (committed) return;
           if (sessionKey) await store.put(namespace, "session", sessionKey, { upstreamSessionId, requests: upstreamCalls + 1, rotationVersion: ROTATION_VERSION });
-          diagnostic?.({ event: "inference_completed" });
+          diagnostic?.({ event: "inference_completed", status: response.status });
           committed = true;
         };
         if (response.headers.get("content-type")?.includes("text/event-stream")) {
@@ -914,15 +913,26 @@ export async function createSessionTransport(options: PolicyOptions,
           : sessionKey ? await store.get(namespace, "session", sessionKey) : null;
       if (!knownAlias) {
         const outgoing = { ...original, input: nonEmptyMessages(inputItems(original.input)) };
+        diagnostic?.({ event: "passthrough", stream: original.stream === true, count: outgoing.input.length });
         const response = await prepareInference(outgoing, req.url).send();
-        if (!response.ok) { await copyBody(response, stream(response)); return; }
+        if (!response.ok) {
+          diagnostic?.({ event: "inference_rejected", status: response.status });
+          await copyBody(response, stream(response));
+          return;
+        }
         if (response.headers.get("content-type")?.includes("text/event-stream")) {
-          await relaySSE(response, stream(response), { input: [], stream: true }, () => {}, () => {},
-            () => onUpstreamAttribution?.("", "failed"));
+          let failed = false;
+          await relaySSE(response, stream(response), { input: [], stream: true }, () => {}, () => {}, () => {
+            failed = true;
+            onUpstreamAttribution?.("", "failed");
+          });
+          diagnostic?.({ event: failed ? "inference_rejected" : "inference_completed", status: response.status });
           return;
         }
         const text = await readText(response.body, BODY_LIMIT);
-        if (replyFailed(protocol, response.headers.get("content-type"), text)) {
+        const failed = replyFailed(protocol, response.headers.get("content-type"), text);
+        diagnostic?.({ event: failed ? "inference_rejected" : "inference_completed", status: response.status });
+        if (failed) {
           onUpstreamAttribution?.("", "failed");
           await reportFailure(provider, responseFailure(failureAttempt(provider, req.method, req.url, headers, outgoing, incomingAccountId), response, text),
             "http_error_envelope", "上游返回错误响应", incomingAccountId);
@@ -1033,11 +1043,10 @@ export async function createSessionTransport(options: PolicyOptions,
       const replay = await cache?.replay(affinity?.binding?.key);
       if (replay) body.input = full.input = replay.input;
       const compressionRequired = shouldCompact(full.input, !!replay?.replayed);
-      diagnostic?.({ event: "planning", session: sessionKey, stream: original.stream === true,
-        chain: conversationId ? "conversation" : previous ? "previous_response" : "full_history",
-        maxMessages: policy.maxMessages ?? null, compactionTargetRatio: policy.compactionTargetRatio ?? 0.5,
-        maxRetainedRatio: policy.maxRetainedRatio ?? null, cache: { eligible: !!cache, matchedPrefix: replay?.count ?? 0 },
-        incoming: describeItems(incoming), effective: describeItems(full.input),
+      diagnostic?.({ event: "planning", stream: original.stream === true,
+        chain: conversationId ? "会话续接" : previous ? "响应续接" : "完整历史",
+        maxMessages: policy.maxMessages, matchedPrefix: cache ? replay?.count ?? 0 : undefined,
+        incoming: incoming.length, effective: full.input.length,
         compressionRequired });
       rotateIfExhausted();
       let compacted = null;
@@ -1063,7 +1072,7 @@ export async function createSessionTransport(options: PolicyOptions,
           ...(replay && context.target && (!policy.compactionMode || full.input.some((item: JsonObject) => item.type === "compaction"))
             ? { fallbackBody: { ...full, input: incoming } } : {}),
         }));
-        if (compacted) diagnostic?.({ event: "compaction_completed", method: compacted[COMPACTION_KIND], noticeEnabled: policy.compactionNotice === true, output: describeItems(compacted.input) });
+        if (compacted) diagnostic?.({ event: "compaction_completed", method: compacted[COMPACTION_KIND], count: compacted.input.length });
       }
       // The server also counts earlier automatic messages omitted from reusable history.
       const rebuild = !!compacted || (compressOnRotation && rotated && !!(previous || conversationId))
@@ -1191,7 +1200,7 @@ export async function createSessionTransport(options: PolicyOptions,
         if (!conversationId && sessionKey && ["completed", "incomplete"].includes(reply.status)) {
           await store.put(namespace, "session", sessionKey, { upstreamSessionId, requests: upstreamCalls + 1, rotationVersion: ROTATION_VERSION });
         }
-        diagnostic?.({ event: "inference_completed", status: reply.status, output: describeItems(reply.output) });
+        diagnostic?.({ event: "inference_completed", status: reply.status, output: reply.output });
         committed = true;
       }
       if (response.headers.get("content-type")?.includes("text/event-stream")) {

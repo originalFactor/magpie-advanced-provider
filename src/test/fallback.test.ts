@@ -687,7 +687,7 @@ test("external summaries do not borrow or overwrite the source session affinity"
 });
 
 test("alpha search follows explicit session affinity while untracked management follows shared fallback", async (t) => {
-  const f = await affinityFixture(t, { enableAlphaSearch: true });
+  const f = await affinityFixture(t, { enableSearch: true });
   await f.turn({ session_id: "A" });
   f.allowed.set("B", "key-two"); await f.turn({ session_id: "B", metadata: { label: "B" } });
   f.calls.length = 0;
@@ -833,7 +833,7 @@ test("HTTP 200 failed Responses commits the new binding without old-generation c
 });
 
 test("same-key URL fallback retains its session ID and alpha search shares successful key generations", async (t) => {
-  const f = await affinityFixture(t, { enableAlphaSearch: true });
+  const f = await affinityFixture(t, { enableSearch: true });
   const body = { session_id: "alpha" }, headers = { "session-id": "alpha" };
   f.intercept((c) => c.pair === "a:key-one" ? new Response(null, { status: 503 }) : undefined);
   await f.turn(body, headers);

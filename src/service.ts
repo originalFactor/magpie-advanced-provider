@@ -3,6 +3,8 @@ import { resolve } from "node:path";
 import { request } from "node:http";
 import { spawn } from "node:child_process";
 import { serviceDirectory, serviceVersion } from "./lib/service-contract.ts";
+import { setDiagnosticWriter } from "./lib/diagnostics.ts";
+import { createMagpieLog } from "./lib/magpie-log.ts";
 import { startService } from "./lib/page-service.ts";
 
 function parseArguments(args: string[]) {
@@ -60,6 +62,8 @@ async function main() {
   const { port, stop, managed } = parseArguments(process.argv.slice(2));
   const directory = serviceDirectory();
   if (stop) { await stopService(directory); return; }
+  const log = managed ? createMagpieLog() : undefined;
+  if (log) setDiagnosticWriter(log.write);
   const requestedPort = globalThis.AutocompactTelegramConfig.pagePort(port);
   let deadline: NodeJS.Timeout | undefined;
   let exitAt = Infinity;
@@ -82,7 +86,7 @@ async function main() {
   };
   process.once("SIGINT", close);
   process.once("SIGTERM", close);
-  try { await service.closed; }
+  try { await service.closed; await log?.flush(); }
   finally {
     clearTimeout(deadline);
     process.off("SIGINT", close);

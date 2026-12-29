@@ -21,7 +21,6 @@ export interface Policy {
   compactionNotice?: boolean;
   contextWindowPrompt?: boolean | string;
   diagnostics?: boolean;
-  enableAlphaSearch?: boolean;
   enableSearch?: boolean;
   enableImageReadTool?: boolean;
   http1Only?: boolean;

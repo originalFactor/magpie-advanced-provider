@@ -68,7 +68,7 @@ flowchart LR
 ```
 
 - 签到默认经过 wafer-ts，忽略配置中的 `headers` 和 `checkin.headers`。
-- 网页 refresh token 预设首次签到时换取 access token，令牌对保存在私有的 `stateDir/checkin/`。服务把轮换后的 refresh token 写回账号的 `cred`，导出的配置包含新值。
+- 网页 refresh token 预设首次签到时换取 access token，令牌对保存在供应商私有状态目录的 `checkin/` 子目录中。服务把轮换后的 refresh token 写回账号的 `cred`，导出的配置包含新值。
 - 升级后首次手动或定时执行对应签到时，服务会把匹配的旧签到会话中的 refresh token 回写到该账号的 `cred`。仍有效的 access token 会继续使用。回写期间 gateway 和插件继续运行。
 - NewAPI通用要求首个 Base URL 使用 HTTPS，`cred` 直接填写 `access_token`（可带 `Bearer ` 前缀），使用 `/api/user/checkin` 查询状态和签到。自动续期时填写 JSON 字符串 `{"access_token":"…","new_api_refresh":"…"}`，`new_api_refresh` 为可选 Cookie 值，仅在收到 401 后调用 `/api/user/auth/refresh`。轮换时服务更新 `cred` 中的 `new_api_refresh`，新的 access token 继续保存在私有签到会话中。
 - refresh token 失效后，重新登录站点并更新对应账号的 `cred`。
@@ -109,7 +109,7 @@ Keyruo、iOSAI 和自定义签到可使用个人 Telegram 账号。所有账号�
 
 ```json
 {
-  "version": 1,
+  "version": 3,
   "telegramAccounts": {
     "apiId": 12345,
     "apiHash": "0123456789abcdef0123456789abcdef",

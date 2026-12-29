@@ -411,7 +411,7 @@ test("private config endpoints enforce page authorization, revision conflicts an
   assert.equal(initialResponse.status, 200);
   assert.equal(initialResponse.headers.get("cache-control"), "no-store");
   const initial = await initialResponse.json();
-  assert.deepEqual(initial.options, { version: 1, providers: {}, telegramAccounts: registry });
+  assert.deepEqual(initial.options, { version: 3, providers: {}, telegramAccounts: registry });
   assert.equal(typeof initial.revision, "string");
   assert.equal((await config("get", { extra: true })).status, 400);
   assert.equal((await config("get", {}, { "X-Page-Token": "expired" })).status, 403);
@@ -437,7 +437,7 @@ test("private config endpoints enforce page authorization, revision conflicts an
   const saves = await Promise.all([config("set", { options, revision: initial.revision }), config("set", { options, revision: initial.revision })]);
   assert.deepEqual(saves.map(response => response.status).sort(), [200, 409]);
   const saved = await saves.find(response => response.ok).json();
-  assert.deepEqual(saved.options, { version: 1, providers: {} });
+  assert.deepEqual(saved.options, { version: 3, providers: {} });
   assert.notEqual(saved.revision, initial.revision);
   assert.deepEqual(await saves.find(response => response.status === 409).json(), { error: "配置已被修改，请复制草稿后刷新页面" });
   assert.equal(saved.registrationChanged, false);
@@ -456,7 +456,7 @@ test("independent service publishes an editor and releases its listener and lock
   const config = await fetch(`${base}api/config/get`, { method: "POST", headers: {
     Origin: new URL(base).origin, "X-Page-Token": firstToken, "Content-Type": "application/json",
   }, body: "{}" });
-  assert.deepEqual((await config.json()).options, { version: 1, providers: {} });
+  assert.deepEqual((await config.json()).options, { version: 3, providers: {} });
   const port = service.port;
   await service.close();
   await service.closed;

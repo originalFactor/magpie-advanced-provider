@@ -39,13 +39,24 @@ test("启动迁移旧配置，保留模板引用和服务设置，重启时跳�
   };
   await writePrivateFile(path, JSON.stringify({ global: { ...defaults, telegramAccounts: registry, takeoverRouting }, ...layers }));
   const state = await createServiceState(directory, new TelegramLogins());
-  const expected = { version: 1, telegramAccounts: registry, takeoverRouting, defaultTemplate: defaults, ...layers };
+  const expected = { version: 3, telegramAccounts: registry, takeoverRouting, defaultTemplate: defaults, ...layers };
   try {
     assert.deepEqual(state.current.options, expected);
     assert.deepEqual(JSON.parse(await readFile(path, "utf8")), expected);
     assert.deepEqual(configurations(state.current.options).map(c => c.maxMessages), [50, 80]);
-    await assert.rejects(state.save({ version: 2 }, state.current.revision), /校验失败/);
+    await assert.rejects(state.save({ version: 4 }, state.current.revision), /校验失败/);
   } finally { await state.close(); }
+  await writePrivateFile(path, JSON.stringify({ version: 1, defaultTemplate: { catalogCacheHours: 0 },
+    templates: { t: { catalogCacheHours: 0 } }, providers: { main: { enabled: false, catalogCacheHours: 0 } } }));
+  const migrated = { version: 3, catalogCacheHours: 0, defaultTemplate: {}, templates: { t: {} }, providers: { main: { enabled: false } } };
+  assert.deepEqual(await readOptions(directory), migrated);
+  assert.deepEqual(JSON.parse(await readFile(path, "utf8")), migrated);
+  await writePrivateFile(path, JSON.stringify({ version: 2, defaultTemplate: { enableAlphaSearch: true },
+    templates: { t: { enableSearch: false } }, providers: { main: { enabled: false, templates: ["t"] },
+      other: { enabled: false, enableAlphaSearch: false, enableSearch: true } } }));
+  assert.deepEqual(await readOptions(directory), { version: 3, defaultTemplate: { enableSearch: true },
+    templates: { t: { enableSearch: false } }, providers: { main: { enabled: false, templates: ["t"], enableSearch: true },
+      other: { enabled: false, enableSearch: true } } });
   const compact = JSON.stringify(expected);
   await writePrivateFile(path, compact);
   assert.deepEqual(await readOptions(directory), expected);
@@ -58,7 +69,9 @@ test("迁移拒绝未知版本、字段冲突和无效配置，保留原文件",
   const directory = join(parent, "private");
   await readOptions(directory);
   const path = join(directory, "options.json");
-  for (const value of [{ version: 2 }, { version: "1" }, { version: null }, { version: 1, global: {} },
+  for (const value of [{ version: 4 }, { version: "1" }, { version: null }, { version: 3, global: {} },
+    { version: 1, defaultTemplate: { catalogCacheHours: 1 }, templates: { t: { catalogCacheHours: 2 } } },
+    { version: 3, providers: { main: { enabled: false, catalogCacheHours: 1 } } }, { catalogCacheHours: -1 },
     { global: { maxMessages: 10 }, defaultTemplate: {} }, { global: { checkinCron: "invalid" } }]) {
     const raw = JSON.stringify(value);
     await writePrivateFile(path, raw);
@@ -77,14 +90,14 @@ test("private state saves layered JSON, detects conflicts and reloads without pa
   logins.configure = value => { configured = value; configure(value); };
   const state = await createServiceState(directory, logins);
   const original = state.current.revision;
-  const empty: ProviderOptions = { version: 1, providers: {} };
+  const empty: ProviderOptions = { version: 3, providers: {} };
   assert.deepEqual(state.current.options, empty);
   const input = { pagePort: 37462, global: { telegramAccounts: registry }, providers: {} };
   const results = await Promise.allSettled([state.save(input, original), state.save({}, original)]);
   assert.equal(results[0].status, "fulfilled");
   assert.equal(results[1].status, "rejected");
   assert.notEqual(state.current.revision, original);
-  assert.deepEqual(JSON.parse(await readFile(join(directory, "options.json"), "utf8")), { version: 1, telegramAccounts: registry, providers: {} });
+  assert.deepEqual(JSON.parse(await readFile(join(directory, "options.json"), "utf8")), { version: 3, telegramAccounts: registry, providers: {} });
   assert.deepEqual(await readOptions(directory), state.current.options);
   const revision = state.current.revision, runtime = state.current.runtime;
   await assert.rejects(state.save({ providers: { broken: {} } }, revision), /校验失败/);

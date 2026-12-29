@@ -256,10 +256,9 @@ test("enableWebSocket and enableSearch register provider capabilities without pr
     { id: "plain", baseURL: inputs.baseURL, key: "key", models: ["test"] },
     { id: "with-websocket", baseURL: inputs.baseURL, key: "key", models: ["test"], protocol: "responses", enableWebSocket: true },
     { id: "with-search", baseURL: inputs.baseURL, key: "key", models: ["test"], protocol: "responses", enableSearch: true },
-    { id: "with-alpha", baseURL: inputs.baseURL, key: "key", models: ["test"], protocol: "responses", enableAlphaSearch: true },
     { id: "anthropic-search", baseURL: inputs.baseURL, key: "key", models: ["test"], protocol: "anthropic", enableSearch: true },
     { id: "all-features", baseURL: inputs.baseURL, key: "key", models: ["test"], protocol: "responses",
-      enableWebSocket: true, enableSearch: true, enableAlphaSearch: true },
+      enableWebSocket: true, enableSearch: true },
   ];
   for (const config of configs) {
     const hooks = await plugin.server(client, { providers: { [config.id]: config } });
@@ -269,7 +268,7 @@ test("enableWebSocket and enableSearch register provider capabilities without pr
     assert.equal(Object.hasOwn(provider, "webSocket"), false);
     if (config.protocol === undefined || config.protocol === "responses") assert.equal(provider.passthrough, true);
     else assert.equal(Object.hasOwn(provider, "passthrough"), false);
-    if (config.enableSearch || config.enableAlphaSearch) assert.equal(provider.searches, true);
+    if (config.enableSearch) assert.equal(provider.searches, true);
     else assert.equal(provider.searches, false);
   }
   const websocket = await plugin.server(client, { providers: { ws: {
@@ -450,8 +449,8 @@ test("image models use Images API alongside Responses models on discovery and re
     { id: "openai/gpt-image-2" }, { id: "vision", type: "image", output_modalities: ["text", "image"] }, { id: "gemini-flash-image" }];
   globalThis.fetch = async (url) => String(url) === "https://pi.dev/api/models"
     ? Response.json({ custom: { canvas: { type: "chat", input: ["text"] } } }) : Response.json({ data });
-  const config = { baseURL: inputs.baseURL, key: "image-key", catalogCacheHours: 0 };
-  const hooks = await plugin.server(client, { providers: { custom: config } });
+  const config = { baseURL: inputs.baseURL, key: "image-key" };
+  const hooks = await plugin.server(client, { catalogCacheHours: 0, providers: { custom: config } });
   const cfg: HostConfig = {}; await hooks.config(cfg);
   assert.equal(cfg.provider.custom.npm, "@ai-sdk/openai");
   data.push({ id: "new-model", type: "image" });
@@ -507,23 +506,14 @@ test("image edits retain multipart bytes, query and headers across Chat upstream
   assert.equal(seen.length, 2);
 });
 
-test("optional alpha search registers the provider's native searches capability only when enabled", async () => {
+test("optional search registers the provider's native searches capability only when enabled", async () => {
   const base = { baseURL: inputs.baseURL, key: "configured-key", models: ["test"] };
-  for (const enableAlphaSearch of [undefined, false, true]) {
-    const hooks = await plugin.server(client, { providers: { test: { ...base, enableAlphaSearch } } });
+  for (const enableSearch of [undefined, false, true]) {
+    const hooks = await plugin.server(client, { providers: { test: { ...base, enableSearch } } });
     const cfg: HostConfig = {}; await hooks.config(cfg);
-    assert.equal(cfg.provider.test.searches, enableAlphaSearch === true);
+    assert.equal(cfg.provider.test.searches, enableSearch === true);
     assert.equal(cfg.provider.test.models.test.searches, undefined, "Native tool support must not mislabel the model as a text-only search engine");
   }
-  let writes = 0;
-  for (const enableAlphaSearch of [null, 0, "true", {}]) {
-    await assert.rejects(plugin.server({ client: { auth: { set: () => writes++ } } }, { providers: { test: { ...base, enableAlphaSearch } } }), /enableAlphaSearch/);
-  }
-  for (const protocol of ["chat", "anthropic"]) {
-    await assert.rejects(plugin.server(client, { providers: { test: { ...base, protocol, enableAlphaSearch: true } } }), /enableAlphaSearch.*responses/);
-    assert.ok(await plugin.server(client, { providers: { test: { ...base, protocol, enableAlphaSearch: false } } }));
-  }
-  assert.equal(writes, 0);
 });
 
 test("the registered provider loader relays native alpha search with configured credentials and headers", async (t) => {
@@ -537,7 +527,7 @@ test("the registered provider loader relays native alpha search with configured 
     return new Response(answer, { headers: { "content-type": "application/json" } });
   };
   const hooks = await plugin.server(client, { providers: { native: {
-    baseURL: inputs.baseURL, key: "configured-native-key", models: ["test"], enableAlphaSearch: true, http1Only: true,
+    baseURL: inputs.baseURL, key: "configured-native-key", models: ["test"], enableSearch: true, http1Only: true,
     headers: { "user-agent": "Codex TUI configured UA", "openai-project": "configured-project" }, stateDir,
   } } });
   const cfg: HostConfig = {}; await hooks.config(cfg); assert.equal(cfg.provider.native.searches, true);
@@ -570,7 +560,7 @@ test("模型和目录独立定时刷新，注册使用上次成功的模型，�
     if (++lists === 2) return slow.promise;
     return Response.json({ data: [{ id: "model-" + lists }] });
   };
-  const runtime = prepareRuntime({ defaultTemplate: { modelCacheHours: 1, catalogCacheHours: 2, balance: false },
+  const runtime = prepareRuntime({ catalogCacheHours: 2, defaultTemplate: { modelCacheHours: 1, balance: false },
     providers: { test: { ...inputs, key: "mock" } } });
   t.after(async () => { globalThis.fetch = original; await runtime.retire(); });
   runtime.activate();
