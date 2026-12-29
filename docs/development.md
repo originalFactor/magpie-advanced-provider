@@ -97,7 +97,7 @@ npm run service -- --stop           # 停止当前用户服务
 | `messageLimitFormat` | 可选的消息压缩格式，支持 `line` 和 `dialogue`。配置页仅在已有该设置时显示 |
 | `sessionRotationFormat` | `off` 或省略时仅轮换会话 ID，`dialogue` 重建短对话，`newSession` 总结后开启新会话。兼容 `line` 单行摘要 |
 | `sessionRotationNotice` | 轮换时向客户端显示「会话 ID 已轮换。」，默认关闭 |
-| `maxRequests` | 每个上游 session ID 的模型调用次数上限，`0` 或省略关闭轮换 |
+| `maxRequests` | 每个上游 session ID 的模型调用次数上限，`0` 或省略关闭轮换；支持 `[最小, 最大]` 整数范围按代随机抽取 |
 | `postCompactionInput` | `true` 发送「继续」，非空字符串按原文发送，`false` 或省略关闭 |
 | `postCompactionEvents` | 非空且无重复项的数组，可选 `"compaction"` 和 `"sessionRotation"`，默认 `["compaction"]` |
 | `contextWindowPrompt` | 节约上下文提示词，`{n}` 替换为 `maxMessages` |
@@ -242,11 +242,12 @@ return (await response.json()).balance;
 
 ## 会话轮换
 
-`maxRequests` 大于 0 时按上游模型调用次数轮换上游 session ID。
+`maxRequests` 大于 0 或设为 `[最小, 最大]` 整数范围时，按上游模型调用次数轮换上游 session ID。
 
 - 同一 `session-id` 下的不同 thread 与 `prompt_cache_key` 共用一份计数，并按模型隔离。
 - 同供应商的推理（成功终态）、Responses 原生压缩、`/responses/compact` 与摘要调用计入次数；外部摘要与 `alpha/search` 不计入。
-- 计数达到 `maxRequests` 后，下一次上游模型调用前生成新的 session ID 并重新计数；客户端会话标识保持不变。
+- `maxRequests` 为 `[最小, 最大]`（均为 1–100000 且最小不超过最大）时，每个上游会话周期独立随机抽取一个整数上限并持久化，直到轮换或切换密钥后才为新周期重新抽取；配置区间变更且已存上限超出新区间时重新抽取。
+- 计数达到当前周期上限后，下一次上游模型调用前生成新的 session ID 并重新计数；客户端会话标识保持不变。
 - 默认只轮换上游会话 ID。`dialogue` 用模型重建一轮简短对话，`newSession` 生成多行交接摘要，保留任务、用户纠正、进度、工具结果和待办。同供应商生成交接摘要时，正式推理使用独立的会话 ID。
 - 重建 Responses 历史时，插件解除旧的 `previous_response_id` 引用，或用保留的历史创建新的上游 conversation。推理成功后才提交新的客户端映射。
 

@@ -431,7 +431,14 @@ declare var AutocompactLogic: PageLogic;
     if (cfg.protocols !== undefined) add("protocols", "请配置在 API key 账号或账号池内");
     if (cfg.protocol !== undefined && !PROTOCOLS.includes(cfg.protocol)) add("protocol", "必须是 responses、chat 或 anthropic");
     int("maxMessages", cfg.maxMessages, { min: 0, max: 100000 });
-    int("maxRequests", cfg.maxRequests, { min: 0, max: 100000 });
+    if (cfg.maxRequests !== undefined) {
+      const mr = cfg.maxRequests;
+      const valid = (typeof mr === "number" && Number.isSafeInteger(mr) && mr >= 0 && mr <= 100000)
+        || (Array.isArray(mr) && mr.length === 2
+          && mr.every((n) => typeof n === "number" && Number.isSafeInteger(n) && n >= 1 && n <= 100000)
+          && mr[0] <= mr[1]);
+      if (!valid) add("maxRequests", "必须是 0–100000 的整数，或 [最小, 最大] 整数范围（1–100000 且最小不超过最大）");
+    }
     if (cfg.compactionMode !== undefined && !["off", "responses", "model", "pack"].includes(cfg.compactionMode)) add("compactionMode", "必须是 off、responses、model 或 pack");
     if (cfg.messageLimitFormat !== undefined && !["line", "dialogue"].includes(cfg.messageLimitFormat)) add("messageLimitFormat", "必须是 line 或 dialogue");
     if (cfg.sessionRotationFormat !== undefined && !["off", "line", "dialogue", "newSession"].includes(cfg.sessionRotationFormat)) add("sessionRotationFormat", "必须是 off、dialogue、newSession 或 line");

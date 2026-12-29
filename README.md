@@ -127,7 +127,7 @@ Get-Content -Raw -Encoding utf8 examples/options.jsonc |
 | `enableImageReadTool` | “高级”页的图片处理选项，将用户粘贴或上传的图片作为 `view_image` 工具结果发送，默认关闭。上游需支持在工具结果中接收图片 |
 | `maxMessages` | 消息数上限，`0` 或省略时关闭 |
 | `compactionMode` | 消息超限后使用 Responses 原生压缩（`responses`）、模型压缩（`model`）或本地打包（`pack`）。省略时按顺序尝试，`off` 关闭消息超限压缩 |
-| `maxRequests` | 每个上游会话 ID 的调用次数上限，`0` 或省略时关闭轮换 |
+| `maxRequests` | 每个上游会话 ID 的调用次数上限，`0` 或省略时关闭轮换；可填 `[最小, 最大]` 数组在每次轮换时随机抽取上限 |
 | `sessionRotationFormat` | 调用次数用完后，仅轮换会话 ID（`off`，默认）、重建短对话（`dialogue`）或总结后开启新会话（`newSession`） |
 | `compactionTargetRatio` | 压缩目标比例，默认 `0.5` |
 | `maxRetainedRatio` | 强制压缩阈值，保留比例超过此值时触发强制压缩。省略时关闭 |

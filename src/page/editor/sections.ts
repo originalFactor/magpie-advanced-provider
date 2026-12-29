@@ -109,7 +109,7 @@ export function buildSections(provider: boolean, protocols: PageProtocol[], mode
       ...(messageFormat !== undefined ? [
         { type: "select", path: ["messageLimitFormat"], label: "消息压缩格式", options: ["line", "dialogue"], labels: { line: "单行摘要", dialogue: "对话" } },
       ] : []),
-      { type: "int", path: ["maxRequests"], label: "调用次数上限", min: 0, max: 100000, def: 0, hint: "同供应商的压缩调用计入次数，0 关闭轮换。" },
+      { type: "intRange", path: ["maxRequests"], label: "调用次数上限", min: 0, max: 100000, def: 0, hint: "同供应商的压缩调用计入次数，0 关闭轮换。只填左侧为固定上限；左右都填则在 [最小, 最大] 间为每次轮换随机抽取上限。" },
       { type: "select", path: ["sessionRotationFormat"], label: "调用次数超限后", rerender: true, def: "off",
         options: ["off", "dialogue", "newSession", ...(rotation === "line" ? ["line"] : [])],
         labels: { off: "仅轮换会话 ID", dialogue: "压缩并重建短对话", newSession: "总结后开启新会话", line: "单行摘要" } },

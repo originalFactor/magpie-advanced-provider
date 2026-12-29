@@ -51,6 +51,33 @@ function BasicControl(ctx: FormCtx, def: SectionField): VNode | null {
     case "textarea": return h(Textarea, { rows: def.rows ?? 4, placeholder, spellcheck: "false", value: value ?? "", onInput: (e: Event) => { const raw = (e.target as HTMLTextAreaElement).value; commit(raw === "" ? undefined : raw); } });
     case "int": case "ratio": return h(Input, { type: "number", value: value ?? "", placeholder, min: def.min, max: def.max, step: def.type === "ratio" ? "0.05" : "1",
       onInput: (e: Event) => { const raw = (e.target as HTMLInputElement).value; commit(raw.trim() === "" ? undefined : Number(raw)); } });
+    case "intRange": {
+      const inheritedRange = Array.isArray(effectiveInherited) ? effectiveInherited : undefined;
+      const lower = Array.isArray(value) ? value[0] : value;
+      const upper = Array.isArray(value) ? value[1] : undefined;
+      const lowerVal = typeof lower === "number" && Number.isNaN(lower) ? "" : (lower ?? "");
+      const upperVal = typeof upper === "number" && Number.isNaN(upper) ? "" : (upper ?? "");
+      const lowerPh = inheritedRange ? `${inheritedScope ? "继承：" : "默认："}${inheritedRange[0]}` : placeholder;
+      const upperPh = inheritedRange ? `${inheritedScope ? "继承：" : "默认："}${inheritedRange[1]}` : "可选最大值（随机）";
+      return h("div", { class: "row" },
+        h(Input, {
+          type: "number", "aria-label": def.label, value: lowerVal, placeholder: lowerPh, min: def.min, max: def.max, step: "1",
+          onInput: (e: Event) => {
+            const raw = (e.target as HTMLInputElement).value.trim();
+            if (upper !== undefined) commit([raw === "" ? Number.NaN : Number(raw), upper]);
+            else commit(raw === "" ? undefined : Number(raw));
+          },
+        }),
+        h("span", { class: "inline-label" }, "–"),
+        h(Input, {
+          type: "number", "aria-label": `${def.label}最大值`, value: upperVal, placeholder: upperPh, min: 1, max: def.max, step: "1",
+          onInput: (e: Event) => {
+            const raw = (e.target as HTMLInputElement).value.trim();
+            if (raw === "") commit(lower === undefined || (typeof lower === "number" && Number.isNaN(lower)) ? undefined : lower);
+            else commit([lower === undefined ? Number.NaN : lower, Number(raw)]);
+          },
+        }));
+    }
     case "cron": return h(CronEditor, { value: value as string | undefined, inherit: String(effectiveInherited ?? ""), placeholder, commit: (v?: string) => { ctx.set(def.path, v); touch(); } });
     case "bool": {
       const current = value === undefined ? "" : String(value);
