@@ -14,7 +14,6 @@ import type { FormCtx } from "./form.ts";
 
 const L = globalThis.AutocompactLogic;
 
-export type BalanceStyle = "openai" | "sub2api" | "newapi" | "anyrouter" | "none" | "custom";
 type CredentialSpec = { title: string } & (PagePreset["credential"] | { mode: "none" | "free"; hint?: string });
 
 const presetTitle = (preset: PagePreset) => `${preset.name}（${preset.description}）`;
@@ -92,7 +91,7 @@ export const BalanceBinding = defineComponent({
     read: { type: Function as PropType<() => unknown>, required: true },
     write: { type: Function as PropType<(value?: string) => void>, required: true },
     label: { type: String, required: true },
-    style: { type: String as PropType<BalanceStyle>, required: true },
+    style: { type: String, required: true },
     note: String,
   },
   setup(props) {
@@ -113,7 +112,7 @@ export const BalanceBinding = defineComponent({
     return () => {
       const style = props.style;
       const unused = style === "none";
-      const systemToken = style === "newapi" || style === "anyrouter" || style === "custom";
+      const systemToken = !unused && !spec().fallbackToApiKey;
       if (unused && props.read() === undefined) return null;
       const entry = parsed(), key = entry ? entry.key : props.read();
       const text = typeof key === "string" ? key : JSON.stringify(key);
@@ -123,11 +122,10 @@ export const BalanceBinding = defineComponent({
           h("label", { class: "inline" }, `${props.label} 用户 ID`, h(Input, { type: "text", inputmode: "numeric", pattern: "[0-9]*", value: entry?.user_id ?? "", placeholder: "可选，正整数", "aria-label": `${props.label} 用户 ID`, autocomplete: "off", spellcheck: "false",
             onInput: (e: Event) => { writeUserId((e.target as HTMLInputElement).value); touch(); } })))
         : h(SecretInput, { label: props.label, modelValue: text, placeholder: "留空使用 API key", onInput: (next: string) => { props.write(next); touch(); } });
-      const warn = unused ? spec().hint : entry && !systemToken ? "JSON 字符串中的 user_id 仅 NewAPI style 和 AnyRouter 使用。" : null;
       return h("div", { class: "binding" },
         bindingHead("余额令牌 balance_key", `${spec().name} · ${spec().tag}`, systemToken),
         body,
-        warn ? h("p", { class: "hint warn" }, warn) : h("p", { class: "hint" }, spec().hint),
+        h("p", { class: unused ? "hint warn" : "hint" }, spec().hint),
         props.note ? h("p", { class: "hint" }, props.note) : null,
         h(Button, { variant: "link", size: "xs", class: "binding-clear", onClick: () => { props.write(undefined); touch(); } }, systemToken ? `清除 ${props.label}` : `清除 ${props.label}（使用默认余额凭据）`));
     };
@@ -277,7 +275,7 @@ export const KeyConfigField = defineComponent({
         write(Array.isArray(read()) || next.length !== 1 ? next : next[0]);
         touch();
       };
-      const style = L.balanceChoice(layer.balance ?? inherited.balance) ?? "openai";
+      const style = L.balanceChoice(layer.balance ?? inherited.balance ?? true) ?? "none";
       const checkin = L.mergedCheckin(inherited.checkin, layer.checkin === undefined ? undefined : layer.checkin);
       const preset = checkin?.type === "preset" ? L.PRESETS.get(checkin.preset) : undefined;
       const poolOnly = preset?.credential.scope === "account";

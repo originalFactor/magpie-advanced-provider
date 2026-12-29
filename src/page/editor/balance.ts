@@ -7,7 +7,7 @@ import { Input } from "./components/ui/input.ts";
 import { CodeEditor } from "./json.ts";
 
 const L = globalThis.AutocompactLogic;
-const presets = ["openai", "sub2api", "newapi", "anyrouter"] as const;
+const presets = L.BALANCE_IDS;
 
 export const BalanceField = defineComponent({
   props: {
@@ -25,18 +25,20 @@ export const BalanceField = defineComponent({
     return () => {
       const { ctx } = props;
       const value = ctx.layer.balance;
-      const inherited = L.balanceChoice(ctx.inherited.balance ?? "openai");
+      const inherited = L.balanceChoice(ctx.inherited.balance ?? true);
+      const defaultId = L.balanceChoice(true);
+      const selected = presets.includes(inherited) ? inherited : defaultId === "none" ? presets[0] : defaultId;
       const display = inherited ? L.BALANCE_SPECS[inherited].name : "无效配置";
       const style = L.balanceChoice(value);
       const mode = value === undefined ? "" : !style ? "__invalid_balance__" : style === "none" || style === "custom" ? style : "preset";
       const select = h(NativeSelect, { "aria-label": props.label, value: mode, onChange: (event: Event) => {
         const next = (event.target as HTMLSelectElement).value;
-        if (next === "preset") commit({ type: "preset", preset: inherited && inherited !== "none" && inherited !== "custom" ? inherited : "openai" });
+        if (next === "preset") commit({ type: "preset", preset: selected });
         else if (next === "custom") commit(inherited === "custom" ? { ...ctx.inherited.balance } : { type: "code", source: "" });
         else if (next === "none" || next === "") commit(next === "none" ? false : undefined);
       } },
         h("option", { value: "" }, (ctx.kind === "defaultTemplate" ? "默认" : "继承") + "（" + display + "）"),
-        h("option", { value: "none" }, "不获取"), h("option", { value: "preset" }, "预设"), h("option", { value: "custom" }, "自定义"),
+        h("option", { value: "none" }, "不获取"), presets.length > 0 && h("option", { value: "preset" }, "预设"), h("option", { value: "custom" }, "自定义"),
         mode === "__invalid_balance__" ? h("option", { value: mode }, "无效配置（" + String(value) + "）") : null);
       if (mode === "preset") return h("div", { class: "stack" }, select,
         h(NativeSelect, { "aria-label": "余额预设", value: style, onChange: (event: Event) =>

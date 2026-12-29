@@ -14,7 +14,7 @@ Requests pass through the provider auth loader, which checks the configured API 
 
 With `global.takeoverRouting.enabled`, a single `advanced-provider` provider is registered and `takeover-router.ts` routes each request across ordered provider/account/key candidates, using `protocol-translate.ts` for cross-protocol request, response, and stream conversion. It buffers upstream SSE until a terminal event before committing and responding.
 
-Check-ins run in the service: `src/lib/checkin/` holds the scheduler, executor, status persistence, preset registry, and the preset SDK (`sdk.ts`, with NewAPI and Sub2API helpers). Presets live in `presets/<id>/` (`preset.json` plus `index.ts`) and are discovered at service start. `src/lib/telegram/` implements Telegram login and account actions. `request-history.ts` stores request statistics and failure records in `node:sqlite`.
+Check-ins run in the service: `src/lib/checkin/` holds the scheduler, executor, status persistence, preset registry, and the preset SDK (`sdk.ts`, with NewAPI and Sub2API helpers). Presets live in `checkin_presets/<id>/` (`preset.json` plus `index.ts`) and are discovered at service start. `src/lib/telegram/` implements Telegram login and account actions. `request-history.ts` stores request statistics and failure records in `node:sqlite`.
 
 ## Design Principles
 
@@ -28,7 +28,8 @@ Check-ins run in the service: `src/lib/checkin/` holds the scheduler, executor, 
 
 - `src/lib/`: provider configuration/registration, protocol transports and translation, compaction, upstream fallback/retry, takeover routing, balance, page service, request history, and durable state.
 - `src/lib/checkin/`, `src/lib/telegram/`: check-in scheduling/execution/SDK and Telegram integration.
-- `presets/`: built-in check-in presets, one directory per preset ID.
+- `balance_presets/`: runtime-discovered balance presets with `preset.json` and `index.ts`, using `src/lib/balance/sdk.ts`.
+- `checkin_presets/`: built-in check-in presets, one directory per preset ID.
 - `src/page/editor/`: Vue 3 + shadcn-vue + Tailwind + vue-echarts configuration UI source (see its `README.md` for a file map); `src/page/*.ts`: classic page scripts (`logic`, `checkin-cron`, `service-bridge`).
 - `page/`: boot page, HTML, committed `style.css`, Telegram config, and the offline catalog snapshot. `page/editor/` is build output and is gitignored.
 - `src/test/`: unit and regression tests grouped by feature, plus shared helpers (`runtime-fixture.ts`, `page-dom.ts`, `page-shim.ts`); `test/fixtures/` contains external modules.

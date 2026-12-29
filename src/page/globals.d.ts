@@ -1,5 +1,6 @@
 // 页面共享的全局类型（原 src/page/bridge.d.ts）：logic.ts 与配置页 Vue 源码使用。
 import type { JsonObject, Protocol } from "../lib/types.ts";
+import type { BalanceMetadata } from "../lib/balance/types.ts";
 import type { PresetMetadata } from "../lib/checkin/types.ts";
 
 declare global {
@@ -15,6 +16,7 @@ declare global {
     problem(value: unknown): string | undefined;
     pagePort(value: unknown): number;
   };
+  var BalancePresets: readonly BalanceMetadata[] | undefined;
   var CheckinPresets: readonly PagePreset[] | undefined;
   var AutocompactHost: { reload(): Promise<boolean> };
   var AutocompactCheckinCron: {

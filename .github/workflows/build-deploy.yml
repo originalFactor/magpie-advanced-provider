@@ -5,7 +5,8 @@ on:
     branches: ["**"]
     paths:
       - "src/**"
-      - "presets/**"
+      - "checkin_presets/**"
+      - "balance_presets/**"
       - "page/**"
       - "test/fixtures/**"
       - "examples/**"

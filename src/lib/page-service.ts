@@ -8,6 +8,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createWafBrowserUserAgent } from "wafer-ts";
 import "../../page/telegram-config.js";
+import { balancePresets } from "./balance/registry.ts";
 import { presets } from "./checkin/registry.ts";
 import { ConfigurationError, createServiceState, type ServiceState } from "./service-config.ts";
 import { handleServiceRequest, handleServiceWebSocket } from "./service-api.ts";
@@ -312,7 +313,8 @@ export function createPageServer(logins: TelegramLogins, state: ServiceState, se
       res.setHeader("Content-Type", `${assets[path]}; charset=utf-8`);
       if (path === "/presets.js") {
         const metadata = Array.from(presets.values(), (preset) => preset.metadata);
-        return res.end(`globalThis.CheckinPresets = ${JSON.stringify(metadata)};`);
+        const balances = Array.from(balancePresets.values(), preset => preset.metadata);
+        return res.end(`globalThis.CheckinPresets = ${JSON.stringify(metadata)};\nglobalThis.BalancePresets = ${JSON.stringify(balances)};`);
       }
       if (path === "/editor/app.js") return res.end(await editorScript());
       if (Object.hasOwn(classicAssets, path)) return res.end(await classicScript(classicAssets[path]));

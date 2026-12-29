@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { discoverBalancePresets } from "../lib/balance/registry.ts";
 import { discoverPresets } from "../lib/checkin/registry.ts";
 
 const base = {
@@ -100,4 +101,19 @@ test("校验声明字段、类型与取值，拒绝透传未知字段", t => {
     assert.equal(discoverPresets(root).size, 0);
     assert.match(warnings.pop(), error);
   }
+});
+
+test("余额预设按声明注册，保留名和无效凭据策略不会覆盖可用预设", async t => {
+  const { root, add } = fixture(t);
+  t.mock.method(console, "warn", () => {});
+  const wallet = { id: "wallet", name: "余额", order: 10, fallbackToApiKey: true, summary: "查询余额", hint: "使用 API key" };
+  const directory = add(wallet.id, wallet);
+  writeFileSync(join(directory, "index.ts"), "export default { async run() { return 7.5; } };");
+  for (const id of ["none", "custom"]) add(id, { ...wallet, id });
+  add("bad", { ...wallet, id: "bad", fallbackToApiKey: "false" });
+  const catalog = discoverBalancePresets(root);
+  assert.deepEqual([...catalog.keys()], ["wallet"]);
+  const preset = await catalog.get("wallet").load();
+  assert.equal(await preset.run({ id: "test", baseURL: "https://example.test/", key: "test-key", headers: new Headers(),
+    signal: new AbortController().signal, fetch, options: {}, useWafer: false }), 7.5);
 });

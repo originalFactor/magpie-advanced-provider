@@ -150,10 +150,13 @@ Get-Content -Raw -Encoding utf8 examples/options.jsonc |
 | `balance` | 说明 |
 | --- | --- |
 | `openai` | OpenAI 兼容 billing 接口 |
+| `deepseek` | [DeepSeek 查询余额](https://api-docs.deepseek.com/zh-cn/api/get-user-balance/) 的 `GET /user/balance`，仅显示 USD 的 `total_balance` |
 | `sub2api` | `GET usage` 的 `remaining` |
 | `newapi` | `balance_key` 查 `/api/user/self` |
 | `anyrouter` | 动态 Cookie 查 `/api/user/self` |
 | `none` | 不查询 |
+
+插件启动时从 `balance_presets/<id>/` 和 `checkin_presets/<id>/` 分别读取余额与签到预设。旧版自行安装的签到预设请从 `presets/` 迁入 `checkin_presets/`，配置中的 ID 保持不变。详见[添加余额预设](docs/development.md#添加余额预设)。
 
 在“余额显示”中选择“预设”后指定接口，例如 `"balance": { "type": "preset", "preset": "sub2api" }`。旧版字符串和布尔值仍可使用。选择“自定义”可填写异步函数体、上传 JS 模块或指定本地模块路径。脚本使用账号的 `balance_key`，返回有限数值。详见[自定义余额查询](docs/development.md#自定义余额查询)。
 

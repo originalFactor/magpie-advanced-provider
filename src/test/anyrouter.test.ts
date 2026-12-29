@@ -1,13 +1,22 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import plugin from "./runtime-fixture.ts";
 import { prepareRuntime } from "../lib/provider-runtime.ts";
 
 const cred = (username: string) => JSON.stringify({ username, secret: "fixture-\"secret" });
+let stateDir: string;
+test.beforeEach(async () => {
+  stateDir = await mkdtemp(join(tmpdir(), "magpie-anyrouter-"));
+});
+test.afterEach(() => rm(stateDir, { recursive: true, force: true }));
+
 const provider = { baseURL: "https://anyrouter.top/", protocol: "anthropic",
   key: { key: "model-key", cred: cred("alice"), balance_key: JSON.stringify({ key: "system-a", user_id: 42 }) },
   balance: "anyrouter", checkin: { type: "preset", preset: "anyrouter" } };
-const options = (changes = {}) => ({ providers: { anyrouter: { ...provider, ...changes } } });
+const options = (changes = {}) => ({ providers: { anyrouter: { stateDir, ...provider, ...changes } } });
 const status = { turnstile_check: false, password_login_enabled: true, password_login_encryption_enabled: false,
   checkin_enabled: true, quota_per_unit: 200000 };
 const ok = (data: unknown) => ({ success: true, data });

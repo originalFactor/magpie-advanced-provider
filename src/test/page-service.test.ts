@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { runInNewContext } from "node:vm";
+import { balancePresets } from "../lib/balance/registry.ts";
 import { presets } from "../lib/checkin/registry.ts";
 import { createPageServer, startService, type StartedService } from "../lib/page-service.ts";
 import { ensurePageRelay } from "../lib/page-relay.ts";
@@ -172,7 +173,10 @@ test("editor initializes from the host catalog without exposing executable prese
   }
   const catalog = Array.from(presets.values(), preset => preset.metadata);
   assert.deepEqual(structuredClone([...sandbox.AutocompactLogic.PRESETS.values()]), catalog);
-  assert.equal((await fetch(`${base}presets/${catalog[0].id}/index.ts`)).status, 404);
+  const ids = [...balancePresets.keys()];
+  assert.deepEqual(structuredClone(sandbox.AutocompactLogic.BALANCE_IDS), ids);
+  assert.equal((await fetch(`${base}balance_presets/${ids[0]}/index.ts`)).status, 404);
+  assert.equal((await fetch(`${base}checkin_presets/${catalog[0].id}/index.ts`)).status, 404);
 });
 
 test("sandbox preflight only allows authorized page APIs, no credentials, exact origin, nonce and saved binding required", async (t) => {

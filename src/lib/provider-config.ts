@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { balancePresets, defaultBalance } from "./balance/registry.ts";
 import { presets } from "./checkin/registry.ts";
 import type { Policy, StatefulPolicy } from "./core.ts";
 import type { JsonObject, Protocol } from "./types.ts";
@@ -326,7 +327,7 @@ export function providerBalanceCredentials(config: JsonObject, id: string) {
   rejectProviderBalanceKey(config, id);
   const accounts: ProviderConfig[] = config.credentialBindings === undefined ? providerAccounts(config, id).map(({ config: account }) => account) : [config];
   const style = balanceStyle(config);
-  const fallbackToApiKey = style === "openai" || style === "sub2api";
+  const fallbackToApiKey = balancePresets.get(style)?.metadata.fallbackToApiKey;
   return uniqueBalanceCredentials(accounts.flatMap((account) => {
     if (account.accountBalanceKey !== undefined) return [balanceCredential(account.accountBalanceKey, `${account.id ?? id}.key.balance_key`)];
     return account.credentialBindings!.flatMap(({ key, balance_key }, index) => {
@@ -397,20 +398,20 @@ export function providerStateDir(config: ProviderConfig, id = config.id!) {
   return resolve(config.stateDir ?? join(process.env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "magpie-autocompact", id));
 }
 
-export function balanceStyle(config: JsonObject): "openai" | "sub2api" | "newapi" | "anyrouter" | "none" | "custom" {
+export function balanceStyle(config: JsonObject): string {
   const value = config.balance;
   if (value && typeof value === "object" && !Array.isArray(value)) {
-    if (value.type === "preset" && ["openai", "sub2api", "newapi", "anyrouter"].includes(value.preset)) return value.preset;
+    if (value.type === "preset" && balancePresets.has(value.preset)) return value.preset;
     if (!["code", "upload", "module"].includes(value.type)) throw new Error("balance 必须指定有效预设或自定义方式");
     if (typeof value.source !== "string" || !value.source.trim()) throw new Error("balance.source 必须是非空字符串");
     if (value.type === "module" && /^[a-z][a-z0-9+.-]*:/i.test(value.source.trim()) && !/^[a-z]:[\\/]/i.test(value.source.trim()))
       throw new Error("balance.source 必须是本地模块路径");
     return "custom";
   }
-  if (value === undefined || value === true) return "openai";
+  if (value === undefined || value === true) return defaultBalance;
   if (value === false) return "none";
-  if (["openai", "sub2api", "newapi", "anyrouter", "none"].includes(value)) return value;
-  throw new Error("balance 必须是 openai、sub2api、newapi、anyrouter、none 或布尔值");
+  if (value === "none" || balancePresets.has(value)) return value;
+  throw new Error(`balance 必须是 ${[...balancePresets.keys(), "none"].join("、")} 或布尔值`);
 }
 
 export function providerSettings(raw: JsonObject, id: string) {
@@ -453,7 +454,8 @@ export function providerSettings(raw: JsonObject, id: string) {
   if (config.enableAlphaSearch !== undefined && typeof config.enableAlphaSearch !== "boolean") throw new Error("enableAlphaSearch 必须是布尔值");
   if (config.enableSearch !== undefined && typeof config.enableSearch !== "boolean") throw new Error("enableSearch 必须是布尔值");
   const base = new URL(providerBaseURLs(config)[0]);
-  if (balance === "anyrouter" && base.href !== "https://anyrouter.top/v1/") throw new Error("AnyRouter 的首个 Base URL 必须是 https://anyrouter.top/v1");
+  const wallet = balancePresets.get(balance)?.metadata;
+  if (wallet?.baseURLs && !wallet.baseURLs.includes(base.href.slice(0, -1))) throw new Error(`${wallet.name} 的首个 Base URL 必须是 ${wallet.baseURLs.join(" 或 ")}`);
   if (config.checkin && config.checkin.type === "preset") {
     const { name, baseURLs, credential } = presets.get(config.checkin.preset)!.metadata;
     if (baseURLs && !baseURLs.includes(base.href.slice(0, -1))) throw new Error(`${name} 的首个 Base URL 必须是 ${baseURLs.join(" 或 ")}`);

@@ -108,7 +108,40 @@ test("balance modes accept legacy booleans and return empty usage when disabled"
   assert.equal(requests, 0);
   for (const balance of [null, "true", "false", "", "OpenAI", 0, {}, []]) assert.throws(() => providerSettings({ ...base, balance }, base.id), /balance/);
   for (const balance_key of ["", "  ", 1, {}, []]) assert.throws(() => providerSettings({ ...base, balance_key }, base.id), /balance_key/);
-  for (const balance of [undefined, true, false, "openai", "sub2api", "newapi", "none"]) assert.doesNotThrow(() => providerSettings({ ...base, balance }, base.id));
+  for (const balance of [undefined, true, false, "openai", "sub2api", "deepseek", "newapi", "none"]) assert.doesNotThrow(() => providerSettings({ ...base, balance }, base.id));
+});
+
+test("DeepSeek queries user/balance with Bearer auth and keeps currencies separate", async t => {
+  const requests: unknown[] = [];
+  mockFetch(t, async (url, init) => {
+    requests.push([String(url), init?.method ?? "GET", new Headers(init?.headers).get("authorization"), init?.redirect]);
+    return Response.json({ is_available: true, balance_infos: [
+      { currency: "CNY", total_balance: "110.25", granted_balance: "10.25", topped_up_balance: "100.00" },
+      { currency: "USD", total_balance: "20.00" },
+    ] });
+  });
+  const result = await providerUsage({ ...base, balance: { type: "preset", preset: "deepseek" },
+    baseURL: ["https://billing.example/proxy/v1", "https://backup.example"], key: { key: base.key, balance_key: "wallet" } });
+  assert.deepEqual(result.windows, windowFor(20).windows);
+  assert.deepEqual(requests, [["https://billing.example/proxy/user/balance", "GET", "Bearer wallet", "error"]]);
+});
+
+test("DeepSeek preserves zero when unavailable and rejects malformed totals", async t => {
+  let balance_infos: unknown = [{ currency: "USD", total_balance: "0.00" }];
+  mockFetch(t, async (url, init) => {
+    assert.equal(String(url), "https://billing.example/user/balance");
+    assert.equal(new Headers(init?.headers).get("authorization"), `Bearer ${base.key}`);
+    return Response.json({ is_available: false, balance_infos });
+  });
+  const config = { ...base, balance: "deepseek" };
+  assert.deepEqual((await providerUsage(config)).windows, windowFor(0).windows);
+  for (balance_infos of [[], [{ currency: "CNY", total_balance: "110.25" }]]) {
+    const result = await providerUsage(config);
+    assert.deepEqual(result.windows, []);
+    assert.match(result.error!, /未返回 USD 余额/);
+  }
+  balance_infos = [{ currency: "USD", total_balance: "NaN" }];
+  assert.match((await providerUsage(config)).error!, /total_balance/);
 });
 
 test("Sub2API mode lazily queries only usage on the first API base with each normalized key", async (t) => {

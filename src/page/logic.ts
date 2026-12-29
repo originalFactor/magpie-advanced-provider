@@ -31,11 +31,11 @@ interface PiModelMetadata {
   limit: { context: number; output: number };
   variants: Record<string, PageObject>;
 }
-type LogicBalanceStyle = "openai" | "sub2api" | "newapi" | "anyrouter" | "none" | "custom";
-interface BalanceSpec { name: string; tag: string; summary: string; hint: string }
+interface BalanceSpec { fallbackToApiKey?: boolean; name: string; tag: string; summary: string; hint: string }
 interface PageLogic {
-  BALANCE_SPECS: Record<LogicBalanceStyle, BalanceSpec>;
-  balanceChoice(value: unknown): LogicBalanceStyle | undefined;
+  BALANCE_IDS: string[];
+  BALANCE_SPECS: Record<string, BalanceSpec>;
+  balanceChoice(value: unknown): string | undefined;
   mergedCheckin(inherited: unknown, own: unknown): PageObject | undefined;
   ID_RE: RegExp;
   MAX_PROVIDERS: number;
@@ -161,7 +161,10 @@ declare var AutocompactLogic: PageLogic;
 
   const checkinCron = globalThis.AutocompactCheckinCron;
   const BOOLEANS = ["balanceUseWafer", "http1Only", "rejectUnauthorized", "diagnostics", "compactionNotice", "sessionRotationNotice", "enablePack", "enableAlphaSearch", "enableSearch", "enableWebSocket", "enableImageReadTool"];
-  const BALANCE_STYLES = ["openai", "sub2api", "newapi", "anyrouter", "none"];
+  const balances = new Map((globalThis.BalancePresets ?? []).map(preset => [preset.id, preset]));
+  const defaultBalance = [...balances.values()].find(preset => preset.default)?.id ?? "none";
+  const BALANCE_IDS = [...balances.keys()];
+  const BALANCE_STYLES = [...BALANCE_IDS, "none"];
   const BALANCE_ERROR = `必须是 ${BALANCE_STYLES.join("、")} 或布尔值`;
   const TEXTS = ["stateDir", "name"];
 
@@ -718,12 +721,13 @@ declare var AutocompactLogic: PageLogic;
       // 必填项及依赖 type 的路径规则必须在递归合并后检查。
       for (const e of checkinProblems(cfg.checkin)) if (!errors.some((error) => error.scope === scope && error.field === e.field)) add(scope, e.field, e.message);
       const preset = cfg.checkin?.type === "preset" ? PRESETS.get(cfg.checkin.preset) : undefined;
-      if (balanceChoice(cfg.balance) === "anyrouter" || preset?.baseURLs) {
+      const wallet = balances.get(balanceChoice(cfg.balance ?? true) ?? "");
+      if (wallet?.baseURLs || preset?.baseURLs) {
         const first = asList(cfg.baseURL)[0];
         if (typeof first === "string" && !checkBase(first)) {
           const base = new URL(first).href.replace(/\/+$/, "");
-          if (balanceChoice(cfg.balance) === "anyrouter" && !["https://anyrouter.top", "https://anyrouter.top/v1"].includes(base))
-            add(scope, "baseURL", "AnyRouter 的首个 Base URL 必须是 https://anyrouter.top/v1");
+          if (wallet?.baseURLs && !wallet.baseURLs.includes(base))
+            add(scope, "baseURL", `${wallet.name} 的首个 Base URL 必须是 ${wallet.baseURLs.join(" 或 ")}`);
           else if (preset?.baseURLs && !preset.baseURLs.includes(base))
             add(scope, "baseURL", `${preset.name} 的首个 Base URL 必须是 ${preset.baseURLs.join(" 或 ")}`);
         }
@@ -766,27 +770,24 @@ declare var AutocompactLogic: PageLogic;
     return errors;
   }
 
-  const BALANCE_SPECS = {
-    openai: { name: "OpenAI style", tag: "可选", summary: "balance_key 可选，留空使用账号 API key 查询。", hint: "留空时使用该账号的 API key 查询余额；仅在余额接口需要专用令牌时填写。" },
-    sub2api: { name: "Sub2API style", tag: "可选", summary: "balance_key 可选，留空使用账号 API key 查询。", hint: "留空时使用该账号的 API key（Bearer）查询 usage；仅在需要专用令牌时填写。" },
-    newapi: { name: "NewAPI style", tag: "必填", summary: "balance_key 必填系统访问令牌，用户 ID 可选。", hint: "填写系统访问令牌，不要使用模型 key。站点提示 New-Api-User 错误时再填写用户 ID，保存为 JSON 字符串。" },
-    anyrouter: { name: "AnyRouter", tag: "必填", summary: "balance_key 必填系统访问令牌，用户 ID 可选。", hint: "填写系统访问令牌，不要使用模型 key。启用 wafer-ts 后自动获取动态 Cookie，无需填写登录凭据。" },
+  const BALANCE_SPECS: Record<string, BalanceSpec> = {
+    ...Object.fromEntries([...balances].map(([id, preset]) => [id, { ...preset, tag: preset.fallbackToApiKey ? "可选" : "必填" }])),
     custom: { name: "自定义", tag: "必填", summary: "填写 balance_key 供脚本查询。", hint: "脚本通过 ctx.key 和 ctx.userId 读取余额令牌与可选用户 ID。" },
     none: { name: "不获取", tag: "未使用", summary: "不查询余额，无需填写 balance_key。", hint: "余额查询已关闭，该值暂不使用。" },
   } as const;
   function balanceChoice(value: unknown) {
-    if (typeof value === "boolean") return value ? "openai" : "none";
+    if (typeof value === "boolean") return value ? defaultBalance : "none";
     if (isObj(value)) {
-      if (value.type === "preset" && value.preset !== "none" && BALANCE_STYLES.includes(value.preset)) return value.preset as LogicBalanceStyle;
+      if (value.type === "preset" && balances.has(value.preset)) return value.preset as string;
       if (["code", "upload", "module"].includes(value.type)) return "custom" as const;
     }
-    if (typeof value === "string" && BALANCE_STYLES.includes(value)) return value as keyof typeof BALANCE_SPECS;
+    if (typeof value === "string" && BALANCE_STYLES.includes(value)) return value;
     return undefined;
   }
   function mergedCheckin(inherited: unknown, own: unknown) {
     return mergeConfig({ checkin: clone(inherited) }, own === undefined ? {} : { checkin: own }).checkin as PageObject | undefined;
   }
-  globalThis.AutocompactLogic = { BALANCE_SPECS, balanceChoice, mergedCheckin, ID_RE, MAX_PROVIDERS, PROTOCOLS, PRESETS, CATALOG_URL, LEVELS, isObj, clone, mergeConfig, mergedFor, getPath, setPath, renameKey, asList,
+  globalThis.AutocompactLogic = { BALANCE_IDS, BALANCE_SPECS, balanceChoice, mergedCheckin, ID_RE, MAX_PROVIDERS, PROTOCOLS, PRESETS, CATALOG_URL, LEVELS, isObj, clone, mergeConfig, mergedFor, getPath, setPath, renameKey, asList,
     checkinCron, pruned, checkinAccount,
     hasLegacyCheckinCredentials, migrateLegacyCheckinCredentials, checkinForMode, modelProblems, findCatalogModel, catalogMetadata, fillModel, validateLayer, validateAll,
     takeoverProblems, effectiveRouteOrder, takeoverDerived };

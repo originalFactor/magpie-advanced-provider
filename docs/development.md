@@ -132,6 +132,7 @@ npm run service -- --stop           # 停止当前用户服务
 | `balance` | 行为 |
 | --- | --- |
 | `openai` | 查 OpenAI 兼容 billing 接口；未填 `balance_key` 时用账号 API key |
+| `deepseek` | 去掉首个 `baseURL` 末尾的 `/v1`，保留代理前缀。查询 `GET user/balance`，读取 `balance_infos` 中 `currency` 为 `USD` 的 `total_balance`，缺少 USD 时报告查询失败。Bearer 认证优先用 `balance_key`，留空用账号 API key |
 | `sub2api` | 查 `GET usage` 的 `remaining`；未填 `balance_key` 时用账号 API key |
 | `newapi` | 用 `balance_key` 中的系统访问令牌查 `/api/user/self`，余额为 `quota / 500000` 美元 |
 | `anyrouter` | 先获取动态 Cookie，再查 `/api/user/self` |
@@ -144,6 +145,44 @@ npm run service -- --stop           # 停止当前用户服务
 - 余额查询只使用首个 `baseURL`，超时 60 秒。
 - 池账号配置池级 `balance_key` 时只查询一次；否则按池内凭据去重查询并求和，最多 4 个并发。
 - 池内部分成功时显示部分余额；全部失败时不显示余额。不同凭据可能指向同一钱包，请确保单位相同且额度可相加。
+
+### 添加余额预设
+
+在插件目录的 `balance_presets/<id>/` 放入 `preset.json` 和 `index.ts`，参考 [DeepSeek](../balance_presets/deepseek/)。服务启动时扫描声明，配置页按 `order` 升序展示，同序按 ID 排列。首次查询才加载入口，入口以服务用户权限运行，只安装可信来源的代码。增删或修改后重启独立服务，重新加载插件并刷新配置页，无需编译。
+
+例如在 `balance_presets/wallet/` 下创建以下声明。
+
+```json
+{
+  "id": "wallet",
+  "name": "钱包余额",
+  "order": 60,
+  "fallbackToApiKey": true,
+  "summary": "查询钱包余额。",
+  "hint": "留空使用账号 API key。"
+}
+```
+
+ID 与目录名相同，使用小写字母、数字和单个连字符分隔的片段。`none` 和 `custom` 为保留名。`fallbackToApiKey` 为 false 时只查询显式配置的 `balance_key`。可用 `baseURLs` 数组限制首个 API 地址。未配置余额方式或配置为 true 时使用排序首个标有 `default: true` 的预设（内置 OpenAI），没有默认预设时关闭查询。
+
+在同目录的 `index.ts` 实现查询，再将供应商的 `balance` 设为 `{ "type": "preset", "preset": "wallet" }`。
+
+```ts
+import { amount, definePreset, httpFailure, responseBody, UpstreamBalanceError } from "../../src/lib/balance/sdk.ts";
+
+export default definePreset({
+  async run(ctx) {
+    const response = await ctx.fetch("wallet");
+    const { body, content } = await responseBody(response);
+    if (!response.ok) throw httpFailure(response, body, content);
+    const balance = amount(body?.balance, true);
+    if (balance === undefined) throw new UpstreamBalanceError("余额字段无效", content);
+    return balance;
+  },
+});
+```
+
+`ctx` 包含下方自定义余额查询的上下文字段，以及 `useWafer` 和请求选项 `options`。`ctx.fetch` 自动应用同源认证、超时、重定向限制和供应商网络设置。每次调用返回一个有限数值，账号池由服务汇总。
 
 ### 自定义余额查询
 
@@ -274,7 +313,7 @@ return (await response.json()).balance;
 
 ### 签到预设安装
 
-在插件安装目录的 `presets/<id>/` 放入 `preset.json` 和入口 `index.ts`，参考 [OmniAI](../presets/omniai/)。增删或修改后重启独立服务并刷新配置页，无需重新编译。只安装可信来源的预设：入口以服务用户权限运行。
+在插件安装目录的 `checkin_presets/<id>/` 放入 `preset.json` 和入口 `index.ts`，参考 [OmniAI](../checkin_presets/omniai/)。增删或修改后重启独立服务并刷新配置页，无需重新编译。只安装可信来源的预设：入口以服务用户权限运行。
 
 - 服务启动时读取声明，配置页使用同一份清单。
 - 目录名与 `id` 必须一致，使用小写字母、数字和单个连字符分段。

@@ -1,0 +1,8 @@
+{
+  "id": "newapi",
+  "name": "NewAPI style",
+  "order": 40,
+  "fallbackToApiKey": false,
+  "summary": "balance_key 必填系统访问令牌，用户 ID 可选。",
+  "hint": "填写系统访问令牌，不要使用模型 key。站点提示 New-Api-User 错误时再填写用户 ID，保存为 JSON 字符串。"
+}

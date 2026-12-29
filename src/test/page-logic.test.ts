@@ -7,6 +7,7 @@ import { configurations, prepareRuntime, type ProviderOptions } from "../lib/pro
 import { accountModels } from "../lib/provider-plugin.ts";
 import { providerAccounts, type ModelConfig } from "../lib/provider-config.ts";
 import { CONTEXT_WINDOW_PROMPT, DEFAULT_POST_COMPACTION_INPUT } from "../lib/compaction-prompts.ts";
+import { balancePresets } from "../lib/balance/registry.ts";
 import { presets } from "../lib/checkin/registry.ts";
 import { runInNewContext } from "node:vm";
 import { loadPage as pageDom } from "./page-dom.ts";
@@ -16,6 +17,7 @@ import "../page/checkin-cron.ts";
 import "../../page/telegram-config.js";
 
 // Match the page service's script order: runtime metadata precedes logic initialization.
+globalThis.BalancePresets = Array.from(balancePresets.values(), preset => preset.metadata);
 globalThis.CheckinPresets = Array.from(presets.values(), preset => preset.metadata);
 await import(new URL("../page/logic.ts", import.meta.url).href);
 
@@ -209,7 +211,7 @@ test("余额样式在供应商、全局与模板中的页面校验和服务端�
     (balance: unknown) => wrap({ ...base }, { defaultTemplate: { balance } }),
     (balance: unknown) => wrap({ ...base, templates: ["t"] }, { templates: { t: { balance } } }),
   ];
-  const valid = [undefined, true, false, "openai", "sub2api", "newapi", "none",
+  const valid = [undefined, true, false, "openai", "sub2api", "deepseek", "newapi", "none",
     { type: "preset", preset: "sub2api" }, { type: "code", source: "return 0;" }, { type: "module", source: "./balance.mjs" }];
   const invalid = [null, "true", "false", "OpenAI", "", 0, 1, {}, [], { type: "preset", preset: "none" },
     { type: "code", source: " " }, { type: "module", source: "https://example.test/a.js" }];
@@ -383,8 +385,8 @@ test("旧版 checkin 凭据仍通过配置校验以便升级迁移", async () =>
 });
 
 test("浏览器签到校验不编译、执行用户代码或导入本地模块", () => {
-  const sandbox: { URL: typeof URL; CheckinPresets: typeof CheckinPresets; Function(): never; eval(): never; AutocompactLogic?: typeof L; executed?: boolean } = {
-    URL, CheckinPresets, Function() { throw new Error("不能编译代码"); }, eval() { throw new Error("不能执行代码"); },
+  const sandbox: { URL: typeof URL; CheckinPresets: typeof CheckinPresets; BalancePresets: typeof BalancePresets; Function(): never; eval(): never; AutocompactLogic?: typeof L; executed?: boolean } = {
+    URL, CheckinPresets, BalancePresets, Function() { throw new Error("不能编译代码"); }, eval() { throw new Error("不能执行代码"); },
   };
   for (const script of [pageScript("checkin-cron"), readFileSync(new URL("../../page/telegram-config.js", import.meta.url), "utf8"), pageScript("logic")]) {
     runInNewContext(script, sandbox, {
@@ -788,6 +790,7 @@ test("余额样式 UI 支持全局、模板、供应商继承/覆盖/重置并�
   assert.deepEqual(select().children.slice(1).map((option) => option.textContent), ["不获取", "预设", "自定义"]);
 
   select().fire("change", "preset");
+  assert.deepEqual(page.byLabel("余额预设").children.map(option => option.value), [...balancePresets.keys()]);
   assert.equal(selected(page.byLabel("余额预设")).value, "sub2api");
   page.byLabel("余额预设").fire("change", "newapi");
   await page.roots.save.fire("click");
@@ -859,7 +862,7 @@ test("无效余额配置保持可见并阻止保存", async () => {
   assert.match(selector.children.find((option) => option.selected).textContent, /unknown-style/);
   await page.roots.save.fire("click");
   assert.equal(page.saved(), undefined);
-  assert.match(page.roots.status.textContent, /openai、sub2api、newapi、anyrouter、none 或布尔值/);
+  assert.ok(page.roots.status.textContent.includes([...balancePresets.keys(), "none"].join("、") + " 或布尔值"));
 });
 
  test("旧版签到凭据迁移按钮会绑定各账号凭据并自动保存", async () => {
