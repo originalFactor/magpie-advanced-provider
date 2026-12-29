@@ -6,6 +6,7 @@ import { state, touch, refreshMain, layerOf, errorsFor, scopeOf, isObj, renameEn
 import { FieldFrame, ListEditor, KvList, CronEditor, resetField } from "./fields.ts";
 import { CredentialBinding, BalanceBinding, KeyConfigField, CheckinAction } from "./accounts.ts";
 import { ModelsField } from "./models.ts";
+import { BalanceField } from "./balance.ts";
 import { CheckinField } from "./checkin.ts";
 import { Button } from "./components/ui/button.ts";
 import { Badge } from "./components/ui/badge.ts";
@@ -67,20 +68,7 @@ function BasicControl(ctx: FormCtx, def: SectionField): VNode | null {
         h("option", { value: "" }, inheritLabel(labels[choice(inheritedRaw) || "compaction"])),
         Object.entries(labels).map(([id, label]) => h("option", { value: id }, label)));
     }
-    case "balance": {
-      const specs = L.BALANCE_SPECS;
-      const inheritedChoice = L.balanceChoice(effectiveInherited);
-      const display = inheritedChoice ? specs[inheritedChoice].name : "无效配置";
-      const current = value === undefined ? "" : L.balanceChoice(value) ?? "__invalid_balance__";
-      return h(NativeSelect, { "aria-label": def.label, value: current, onChange: (e: Event) => {
-        const next = (e.target as HTMLSelectElement).value;
-        if (next === "__invalid_balance__") return;
-        ctx.set(def.path, next === "" ? undefined : next); refreshMain(); touch();
-      } },
-        h("option", { value: "" }, inheritedScope ? `继承（${display}）` : `默认（${display}）`),
-        Object.entries(specs).map(([id, spec]) => h("option", { value: id }, spec.name)),
-        current === "__invalid_balance__" ? h("option", { value: "__invalid_balance__" }, `无效配置（${String(value)}）`) : null);
-    }
+    case "balance": return h(BalanceField, { ctx, label: def.label });
     case "providerRef": {
       const providers = isObj(state.options.providers) ? state.options.providers : {};
       const ids = Object.entries(providers).filter(([, cfg]) => isObj(cfg) && cfg.enabled !== false).map(([id]) => id);

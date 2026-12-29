@@ -204,7 +204,10 @@
       // 最多 4 个凭据并发，共享 60 秒超时；不查询备用地址。
       // 部分失败显示“余额（部分）”及成功数/总数，全部失败不显示数值；不修改推理 fallback 队列，不影响注册、推理或路由。
       // 按令牌与用户 ID 组合去重；不同凭据仍可能指向同钱包并重复计数，请确保额度可相加且单位相同；不做钱包去重。
-      "balance": "openai",
+      // 可选预设 openai、sub2api、newapi、anyrouter。关闭查询用 false。
+      // 自定义查询需配置账号的 balance_key。函数体示例：
+      // "balance": { "type": "code", "source": "const res = await ctx.fetch('wallet'); return (await res.json()).balance;" },
+      "balance": { "type": "preset", "preset": "openai" },
       // 仅控制余额查询。签到脚本和预设默认使用 wafer-ts，模型列表和推理请求始终跳过 wafer-ts。
       "balanceUseWafer": false,
 
@@ -233,11 +236,11 @@
       // "key": { "key": "replace-with-api-key", "cred": "replace-with-access-token" },
       // 自动续期可填写 JSON 字符串，new_api_refresh 为可选 Cookie 值，仅在收到 401 后使用：
       // "key": { "key": "replace-with-api-key", "cred": "{\"access_token\":\"replace-with-access-token\",\"new_api_refresh\":\"replace-with-refresh-cookie\"}" },
-      // 读取本月签到状态，仅在今日未签到时提交一次；轮换后的令牌保存在私有 stateDir/checkin/。
+      // 读取本月签到状态，仅在今日未签到时提交一次。轮换后的 refresh cookie 回写到 cred 的 new_api_refresh 字段。
       // "checkin": { "type": "preset", "preset": "newapi", "timeoutMs": 15000 },
       // apikey.casa 每日签到使用对应 key 对象的 cred（网页 refresh token）；首次签到及明确 401 时获取/续期 access token，轮换令牌写入私有 stateDir/checkin/：
       // "checkin": { "type": "preset", "preset": "apikey-casa", "timeoutMs": 15000 },
-      // 查询同源 /api/v1/redeem/checkin，未签到且有奖励时领取；不携带推理认证或 Cookie，不回写配置。
+      // 查询同源 /api/v1/redeem/checkin，未签到且有奖励时领取。请求省略推理认证和 Cookie。轮换后的 refresh token 回写到对应 cred。
       // Zenshi 每日签到和点数宝箱：对应 key 对象的 cred 填写网页 Cookie（zenshi_session=…），仅向 https://zenshi.cc.cd 发送会话 Cookie；签到前校验已连接平台账户和今日状态，提交后回读确认，再开启最多 20 次免费机会。不购买机会；每个签到/宝箱提交均有北京时间自然日防重标记，结果未知时不重发；API Key 登录不支持。
       // "checkin": { "type": "preset", "preset": "zenshi", "timeoutMs": 15000 },
       // OmniAI 使用对应 key 对象的 cred（refresh token），自动获取并续期 access token，令牌对写入私有 stateDir/checkin/：
@@ -245,7 +248,7 @@
       // 访问同源 /api/v1/auth/refresh 与 /api/checkin；不自动网页登录。refresh token 失效后需手动更新配置。
       // OpenMinds 每日补满：首个 baseURL 须为 https://openminds.one；对应 key 对象的 cred 填官网 refresh token（不是聊天 API key）。
       // 固定访问 https://openminds.one 的 /api/v1/auth/refresh、/claim/api/status、/claim/api/daily；仅活动开启、今日未领且可补金额至少 $0.01 时提交一次。
-      // 结果不明时不重发，只回读状态确认；轮换令牌写入私有 stateDir/checkin/，不回写配置。
+      // 结果不明时只回读状态确认。轮换后的 refresh token 回写到对应 cred。
       // "checkin": { "type": "preset", "preset": "openminds", "timeoutMs": 15000 },
       // 12ZX 每日签到并兑换公益站额度：首个 baseURL 须为 12zx.net；对应 key 对象的 cred 填 12zx.net 官网 Cookie（不是 sk- 模型令牌）。
       // 先判断今日是否已签到，再提交一次 /api/users/me/checkin，随后调用 /api/user/exchange 兑换 public-ai；兑换带 requestId 并落盘，结果未知时不重复扣减。

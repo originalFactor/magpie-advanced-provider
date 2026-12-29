@@ -31,7 +31,7 @@ interface PiModelMetadata {
   limit: { context: number; output: number };
   variants: Record<string, PageObject>;
 }
-type LogicBalanceStyle = "openai" | "sub2api" | "newapi" | "anyrouter" | "none";
+type LogicBalanceStyle = "openai" | "sub2api" | "newapi" | "anyrouter" | "none" | "custom";
 interface BalanceSpec { name: string; tag: string; summary: string; hint: string }
 interface PageLogic {
   BALANCE_SPECS: Record<LogicBalanceStyle, BalanceSpec>;
@@ -110,7 +110,7 @@ declare var AutocompactLogic: PageLogic;
         target.headers = headers;
         continue;
       }
-      if (isObj(value) && isObj(target[key])) target[key] = mergeConfig({ ...target[key] }, value, false);
+      if (!(root && key === "balance") && isObj(value) && isObj(target[key])) target[key] = mergeConfig({ ...target[key] }, value, false);
       else target[key] = clone(value);
     }
     return target;
@@ -395,7 +395,13 @@ declare var AutocompactLogic: PageLogic;
     if (cfg.enabled !== undefined && typeof cfg.enabled !== "boolean") add("enabled", "必须是布尔值");
     for (const field of BOOLEANS) if (cfg[field] !== undefined && typeof cfg[field] !== "boolean") add(field, "必须是布尔值");
     if (cfg.checkinCron !== undefined && !checkinCron.parse(cfg.checkinCron)) add("checkinCron", checkinCron.invalidMessage);
-    if (cfg.balance !== undefined && typeof cfg.balance !== "boolean" && !BALANCE_STYLES.includes(cfg.balance)) add("balance", BALANCE_ERROR);
+    if (cfg.balance !== undefined && !balanceChoice(cfg.balance)) add("balance", BALANCE_ERROR + "，或预设、自定义查询对象");
+    if (balanceChoice(cfg.balance) === "custom") {
+      const { source, type } = cfg.balance;
+      if (typeof source !== "string" || !source.trim()) add("balance.source", "请填写余额查询代码或模块路径");
+      else if (type === "module" && /^[a-z][a-z0-9+.-]*:/i.test(source.trim()) && !/^[a-z]:[\\/]/i.test(source.trim()))
+        add("balance.source", "必须是本地模块路径");
+    }
     for (const field of TEXTS) text(field, cfg[field]);
     if (cfg.protocol !== undefined && !PROTOCOLS.includes(cfg.protocol)) add("protocol", "必须是 responses、chat 或 anthropic");
     int("maxMessages", cfg.maxMessages, { min: 0, max: 100000 });
@@ -712,11 +718,11 @@ declare var AutocompactLogic: PageLogic;
       // 必填项及依赖 type 的路径规则必须在递归合并后检查。
       for (const e of checkinProblems(cfg.checkin)) if (!errors.some((error) => error.scope === scope && error.field === e.field)) add(scope, e.field, e.message);
       const preset = cfg.checkin?.type === "preset" ? PRESETS.get(cfg.checkin.preset) : undefined;
-      if (cfg.balance === "anyrouter" || preset?.baseURLs) {
+      if (balanceChoice(cfg.balance) === "anyrouter" || preset?.baseURLs) {
         const first = asList(cfg.baseURL)[0];
         if (typeof first === "string" && !checkBase(first)) {
           const base = new URL(first).href.replace(/\/+$/, "");
-          if (cfg.balance === "anyrouter" && !["https://anyrouter.top", "https://anyrouter.top/v1"].includes(base))
+          if (balanceChoice(cfg.balance) === "anyrouter" && !["https://anyrouter.top", "https://anyrouter.top/v1"].includes(base))
             add(scope, "baseURL", "AnyRouter 的首个 Base URL 必须是 https://anyrouter.top/v1");
           else if (preset?.baseURLs && !preset.baseURLs.includes(base))
             add(scope, "baseURL", `${preset.name} 的首个 Base URL 必须是 ${preset.baseURLs.join(" 或 ")}`);
@@ -765,11 +771,16 @@ declare var AutocompactLogic: PageLogic;
     sub2api: { name: "Sub2API style", tag: "可选", summary: "balance_key 可选，留空使用账号 API key 查询。", hint: "留空时使用该账号的 API key（Bearer）查询 usage；仅在需要专用令牌时填写。" },
     newapi: { name: "NewAPI style", tag: "必填", summary: "balance_key 必填系统访问令牌，用户 ID 可选。", hint: "填写系统访问令牌，不要使用模型 key。站点提示 New-Api-User 错误时再填写用户 ID，保存为 JSON 字符串。" },
     anyrouter: { name: "AnyRouter", tag: "必填", summary: "balance_key 必填系统访问令牌，用户 ID 可选。", hint: "填写系统访问令牌，不要使用模型 key。启用 wafer-ts 后自动获取动态 Cookie，无需填写登录凭据。" },
+    custom: { name: "自定义", tag: "必填", summary: "填写 balance_key 供脚本查询。", hint: "脚本通过 ctx.key 和 ctx.userId 读取余额令牌与可选用户 ID。" },
     none: { name: "不获取", tag: "未使用", summary: "不查询余额，无需填写 balance_key。", hint: "余额查询已关闭，该值暂不使用。" },
   } as const;
   function balanceChoice(value: unknown) {
     if (typeof value === "boolean") return value ? "openai" : "none";
-    if (typeof value === "string" && Object.hasOwn(BALANCE_SPECS, value)) return value as keyof typeof BALANCE_SPECS;
+    if (isObj(value)) {
+      if (value.type === "preset" && value.preset !== "none" && BALANCE_STYLES.includes(value.preset)) return value.preset as LogicBalanceStyle;
+      if (["code", "upload", "module"].includes(value.type)) return "custom" as const;
+    }
+    if (typeof value === "string" && BALANCE_STYLES.includes(value)) return value as keyof typeof BALANCE_SPECS;
     return undefined;
   }
   function mergedCheckin(inherited: unknown, own: unknown) {

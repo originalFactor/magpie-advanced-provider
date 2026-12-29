@@ -71,8 +71,8 @@ export function buildSections(provider: boolean, protocol: PageProtocol | undefi
       { type: "int", path: ["retry", "initialDelayMs"], label: "首次退避（ms）", min: 0, max: 600000, def: 500, hint: "第 n 次重试等待 min(最大退避, 首次退避 × 2^(n-1))。" },
       { type: "int", path: ["retry", "maxDelayMs"], label: "最大退避（ms）", min: 0, max: 600000, def: 30000, hint: "单次等待上限；Retry-After 也受此限制。" },
     ] },
-    { title: "余额查询", desc: "选择余额接口样式，账号卡片里的 balance_key 随之切换。", fields: [
-      { type: "balance", path: ["balance"], label: "余额显示", def: "openai", hint: "选择余额查询接口样式；默认使用 OpenAI style。仅用于显示，不影响路由或推理。" },
+    { title: "余额查询", desc: "选择预设或编写自定义查询，按账号绑定 balance_key。", fields: [
+      { type: "balance", path: ["balance"], label: "余额显示", def: "openai", hint: "默认使用 OpenAI style。" },
       bool(["balanceUseWafer"], "通过 wafer-ts 查询余额", "开启后忽略固定请求头。AnyRouter 开启后会先访问首页获取动态 Cookie。", { def: false }),
     ] },
     { title: "供应商签到", desc: "选择签到方式，账号卡片里的 cred 随所选预设切换。", fields: [

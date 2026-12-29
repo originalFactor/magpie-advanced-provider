@@ -6,9 +6,10 @@ import type { CheckinContext } from "./types.ts";
 export function executePreset(preset: CheckinPreset, config: ProviderConfig, context: CheckinContext, secrets: string[]) {
   return preset.run({
     ...context,
+    get credential() { return context.credential; },
     http1Only: config.http1Only,
     get stateDir() { return providerStateDir(config); },
     redact(value) { secrets.push(value); },
-    withSession: run => withCheckinSession(config, context, secrets, run),
+    withSession: (run, refreshCredential) => withCheckinSession(config, context, secrets, run, refreshCredential),
   });
 }

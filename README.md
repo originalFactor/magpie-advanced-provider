@@ -135,6 +135,8 @@ Get-Content -Raw -Encoding utf8 examples/options.jsonc |
 | `checkinCron` | 服务自动签到时间，默认每天 00:05 |
 | `enablePack` | 省略 `compactionMode` 时启用最后的打包阶段，默认 `true` |
 
+支持轮换的签到预设会把最新的 refresh token 写回对应账号的 `cred`，配置导出会包含新值。
+
 “模板”页首项是固定的默认模板（`defaultTemplate`），所有供应商自动继承。随后按 `providers.<id>.templates` 的顺序应用命名模板，最后应用供应商自身配置。
 
 配置文件顶层的 `version` 当前为 `1`。服务启动时将无版本配置视为版本 0，把 `global` 中的 `telegramAccounts` 和 `takeoverRouting` 移到顶层，其余设置移入 `defaultTemplate`。校验通过后自动写回。导入旧文件时先迁移为草稿，点击“保存”后生效。完整选项见[配置示例](examples/options.jsonc)与[开发文档](docs/development.md)。
@@ -152,6 +154,8 @@ Get-Content -Raw -Encoding utf8 examples/options.jsonc |
 | `newapi` | `balance_key` 查 `/api/user/self` |
 | `anyrouter` | 动态 Cookie 查 `/api/user/self` |
 | `none` | 不查询 |
+
+在“余额显示”中选择“预设”后指定接口，例如 `"balance": { "type": "preset", "preset": "sub2api" }`。旧版字符串和布尔值仍可使用。选择“自定义”可填写异步函数体、上传 JS 模块或指定本地模块路径。脚本使用账号的 `balance_key`，返回有限数值。详见[自定义余额查询](docs/development.md#自定义余额查询)。
 
 NewAPI / AnyRouter 必须填写 `balance_key`。填用户 ID 时写成 JSON：
 

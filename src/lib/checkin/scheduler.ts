@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { createProviderCheckin } from "../provider-checkin.ts";
+import { createProviderCheckin, type ProviderCheckin } from "../provider-checkin.ts";
 import { providerStateDir, type ProviderAccount } from "../provider-config.ts";
 import { hash, SessionLocks, SessionStore } from "../session-store.ts";
 import type { TelegramBinding } from "../telegram/client.ts";
@@ -9,6 +9,8 @@ import type { CheckinResult } from "./types.ts";
 export interface ScheduledCheckin {
   account: ProviderAccount;
   telegram?: TelegramBinding;
+  checkin?: ProviderCheckin;
+  currentAccount?: () => ProviderAccount;
   baseURL: string;
   matches: (date: Date) => boolean;
   nextAt?: () => number | undefined;
@@ -19,12 +21,12 @@ const prefix = "[magpie-advanced-provider] advanced-checkin";
 const minuteMs = 60_000;
 const checkinConcurrency = 4;
 
-function prepare({ account, telegram, baseURL, matches, nextAt, onResult }: ScheduledCheckin) {
+function prepare({ account, telegram, checkin = createProviderCheckin(account.config, telegram), currentAccount = () => account,
+  baseURL, matches, nextAt, onResult }: ScheduledCheckin) {
   const { config, keyId } = account;
   const directory = join(providerStateDir(config), "checkin-schedule");
   const store = new SessionStore(directory), locks = new SessionLocks(directory);
   const id = hash(JSON.stringify([config.id, baseURL, keyId, config.cred!.trim()]));
-  const checkin = createProviderCheckin(config, telegram);
   return { matches, async run(minute: number, signal: AbortSignal) {
     const expired = () => signal.aborted || Math.floor(Date.now() / minuteMs) !== minute;
     try {
@@ -42,7 +44,7 @@ function prepare({ account, telegram, baseURL, matches, nextAt, onResult }: Sche
         if (expired()) return;
         const result = await checkin();
         onResult?.(result);
-        await writeCheckinStatus(account, baseURL, result, nextAt?.());
+        await writeCheckinStatus(currentAccount(), baseURL, result, nextAt?.());
         if (result.outcome === "failed") console.warn(prefix, config.id, keyId, result.outcome);
         else console.info(prefix, config.id, keyId, result.outcome);
       });

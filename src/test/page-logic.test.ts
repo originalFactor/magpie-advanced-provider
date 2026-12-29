@@ -209,14 +209,16 @@ test("余额样式在供应商、全局与模板中的页面校验和服务端�
     (balance: unknown) => wrap({ ...base }, { defaultTemplate: { balance } }),
     (balance: unknown) => wrap({ ...base, templates: ["t"] }, { templates: { t: { balance } } }),
   ];
-  const valid = [undefined, true, false, "openai", "sub2api", "newapi", "none"];
-  const invalid = [null, "true", "false", "OpenAI", "", 0, 1, {}, []];
+  const valid = [undefined, true, false, "openai", "sub2api", "newapi", "none",
+    { type: "preset", preset: "sub2api" }, { type: "code", source: "return 0;" }, { type: "module", source: "./balance.mjs" }];
+  const invalid = [null, "true", "false", "OpenAI", "", 0, 1, {}, [], { type: "preset", preset: "none" },
+    { type: "code", source: " " }, { type: "module", source: "https://example.test/a.js" }];
   for (const place of placements) for (const [values, expected] of [[valid, true], [invalid, false]] as const) for (const balance of values) {
     const options = place(balance);
     const errors = L.validateAll(options);
     assert.equal(errors.length === 0, expected, JSON.stringify(options));
     assert.equal(await serverAccepts(options), expected, JSON.stringify(options));
-    if (!expected) assert.ok(errors.some((e) => e.field === "balance" && e.message === "必须是 openai、sub2api、newapi、anyrouter、none 或布尔值"));
+    if (!expected) assert.ok(errors.some((e) => e.field === "balance" || e.field === "balance.source"));
   }
 });
 
@@ -772,7 +774,7 @@ test("WebSocket 传输开关仅对 responses 供应商可用，保存后不再�
   assert.equal(chat.field("WebSocket 传输")!.className.includes("disabled"), true);
 });
 
-test("余额样式 UI 支持全局、模板、供应商继承/覆盖/重置并保存字符串选项", async () => {
+test("余额样式 UI 支持全局、模板、供应商继承/覆盖/重置并保存预设", async () => {
   const defaultPage = await loadPage(wrap({ ...base }));
   assert.equal(defaultPage.byLabel("余额显示").children.find((option) => option.selected).textContent, "继承（OpenAI style）");
 
@@ -783,25 +785,27 @@ test("余额样式 UI 支持全局、模板、供应商继承/覆盖/重置并�
   const select = () => page.byLabel("余额显示");
   assert.equal(selected(select()).value, "", "供应商使用继承项而不是写入模板值");
   assert.equal(selected(select()).textContent, "继承（Sub2API style）", "供应商继承模板值");
-  assert.deepEqual(select().children.slice(1).map((option) => option.textContent), ["OpenAI style", "Sub2API style", "NewAPI style", "AnyRouter", "不获取"]);
+  assert.deepEqual(select().children.slice(1).map((option) => option.textContent), ["不获取", "预设", "自定义"]);
 
-  select().fire("change", "newapi");
+  select().fire("change", "preset");
+  assert.equal(selected(page.byLabel("余额预设")).value, "sub2api");
+  page.byLabel("余额预设").fire("change", "newapi");
   await page.roots.save.fire("click");
-  assert.equal(page.saved().providers.main.balance, "newapi");
+  assert.deepEqual(page.saved().providers.main.balance, { type: "preset", preset: "newapi" });
   page.field("余额显示").children[0].children.find((el) => el.tag === "button").fire("click");
   assert.equal(selected(select()).value, "", "供应商重置后恢复模板继承");
   await page.roots.save.fire("click");
   assert.equal(Object.hasOwn(page.saved().providers.main, "balance"), false);
 
   page.nav("t").fire("click");
-  assert.equal(selected(select()).value, "sub2api");
-  select().fire("change", "newapi");
+  assert.equal(selected(page.byLabel("余额预设")).value, "sub2api");
+  page.byLabel("余额预设").fire("change", "newapi");
   await page.roots.save.fire("click");
-  assert.equal(page.saved().templates.t.balance, "newapi");
+  assert.deepEqual(page.saved().templates.t.balance, { type: "preset", preset: "newapi" });
   page.nav("main").fire("click");
   assert.equal(selected(select()).textContent, "继承（NewAPI style）");
   page.nav("t").fire("click");
-  assert.equal(selected(select()).value, "newapi");
+  assert.equal(selected(page.byLabel("余额预设")).value, "newapi");
   page.field("余额显示").children[0].children.find((el) => el.tag === "button").fire("click");
   assert.equal(selected(select()).value, "");
   assert.equal(selected(select()).textContent, "继承（OpenAI style）", "模板界面继承全局值");
@@ -809,25 +813,38 @@ test("余额样式 UI 支持全局、模板、供应商继承/覆盖/重置并�
   assert.equal(Object.hasOwn(page.saved().templates.t, "balance"), false);
 
   page.nav("默认模板").fire("click");
-  assert.equal(selected(select()).value, "openai");
-  select().fire("change", "newapi");
+  assert.equal(selected(page.byLabel("余额预设")).value, "openai");
+  page.byLabel("余额预设").fire("change", "newapi");
   await page.roots.save.fire("click");
-  assert.equal(page.saved().defaultTemplate.balance, "newapi");
+  assert.deepEqual(page.saved().defaultTemplate.balance, { type: "preset", preset: "newapi" });
   page.nav("t").fire("click");
   assert.equal(selected(select()).textContent, "继承（NewAPI style）");
   page.nav("main").fire("click");
   assert.equal(selected(select()).textContent, "继承（NewAPI style）", "供应商继承模板和全局更新后的配置");
 });
 
+test("自定义余额查询在模板上编辑，供应商可以单独覆盖为预设", async () => {
+  const page = await loadPage(wrap({ ...base, templates: ["t"] }, { templates: { t: {} } }));
+  page.nav("t").fire("click");
+  page.byLabel("余额显示").fire("change", "custom");
+  page.byLabel("余额查询代码").fire("input", "return 42;");
+  page.nav("main").fire("click");
+  assert.equal(page.byLabel("余额显示").children.find(option => option.selected).textContent, "继承（自定义）");
+  page.byLabel("余额显示").fire("change", "preset");
+  await page.roots.save.fire("click");
+  assert.deepEqual(page.saved().templates.t.balance, { type: "code", source: "return 42;" });
+  assert.deepEqual(page.saved().providers.main.balance, { type: "preset", preset: "openai" });
+});
+
 test("旧余额布尔值显示等效选项且未编辑保存时保留原值", async () => {
   const enabled = await loadPage(wrap({ ...base, balance: true }));
   const selectedEnabled = enabled.byLabel("余额显示").children.find((option) => option.selected);
-  assert.equal(selectedEnabled.value, "openai");
+  assert.equal(selectedEnabled.value, "preset");
   await enabled.roots.save.fire("click");
   assert.equal(enabled.saved().providers.main.balance, true, "未编辑时不迁移旧值");
-  enabled.byLabel("余额显示").fire("change", "sub2api");
+  enabled.byLabel("余额预设").fire("change", "sub2api");
   await enabled.roots.save.fire("click");
-  assert.equal(enabled.saved().providers.main.balance, "sub2api");
+  assert.deepEqual(enabled.saved().providers.main.balance, { type: "preset", preset: "sub2api" });
 
   const disabled = await loadPage(wrap({ ...base, balance: false }));
   assert.equal(disabled.byLabel("余额显示").children.find((option) => option.selected).value, "none");
@@ -919,7 +936,8 @@ test("账号卡片的 cred 与 balance_key 随签到预设和余额方式切换�
   assert.ok(labels().includes("账号 1 cred 用户名") && labels().includes("账号 1 cred 登录口令"), "账号登录预设直接显示用户名与口令");
   page.byLabel("账号 1 cred 用户名").fire("input", "alice");
   page.byLabel("账号 1 cred 登录口令").fire("input", "pw");
-  page.byLabel("余额显示").fire("change", "newapi");
+  page.byLabel("余额显示").fire("change", "preset");
+  page.byLabel("余额预设").fire("change", "newapi");
   assert.ok(labels().includes("账号 1 balance_key 用户 ID"), "NewAPI style 显示令牌与用户 ID");
   page.byLabel("账号 1 balance_key").fire("input", "tok");
   page.byLabel("账号 1 balance_key 用户 ID").fire("input", "7");
@@ -932,13 +950,14 @@ test("账号卡片的 cred 与 balance_key 随签到预设和余额方式切换�
 
 test("AnyRouter 池内余额令牌与池账号的签到登录凭据独立保存", async () => {
   const page = await loadPage(wrap({ baseURL: "https://anyrouter.top/", key: { keys: ["a", "b"] } }));
-  page.byLabel("余额显示").fire("change", "anyrouter");
+  page.byLabel("余额显示").fire("change", "preset");
+  page.byLabel("余额预设").fire("change", "anyrouter");
   assert.equal(page.byLabel("账号 1 cred 用户名"), undefined);
   page.byLabel("账号 1 池密钥 1 balance_key").fire("input", "system");
   page.byLabel("账号 1 池密钥 1 balance_key 用户 ID").fire("input", "42");
   await page.roots.save.fire("click");
   const saved = page.saved().providers.main;
-  assert.equal(saved.balance, "anyrouter");
+  assert.deepEqual(saved.balance, { type: "preset", preset: "anyrouter" });
   assert.equal(saved.checkin, undefined);
   assert.deepEqual(saved.key, { keys: [{ key: "a", balance_key: JSON.stringify({ key: "system", user_id: "42" }) }, "b"] });
   page.byLabel("签到方式").fire("change", "preset");

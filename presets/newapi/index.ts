@@ -130,5 +130,8 @@ export default definePreset({ async run(ctx) {
   return ctx.withSession((context, session) => {
     if (!session.accessToken) Object.assign(session, tokens);
     return run(context, session);
+  }, (credential, refreshToken) => {
+    const value = JSON.parse(credential);
+    return refreshValue(value.new_api_refresh) === refreshToken ? credential : JSON.stringify({ ...value, new_api_refresh: refreshToken });
   });
 } });

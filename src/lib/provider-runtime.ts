@@ -10,7 +10,7 @@ import { createUpstreamWebSocket, type UpstreamWebSocket } from "./upstream-webs
 import { createSessionTransport, type SessionTransport } from "./session-transport.ts";
 import { enrichModels, loadModelCatalog } from "./model-metadata.ts";
 import { providerUsage, type ProviderUsage } from "./provider-balance.ts";
-import { createProviderCheckin, type ProviderCheckin } from "./provider-checkin.ts";
+import { createProviderCheckin, type ProviderCheckin, type SaveCheckinCredential } from "./provider-checkin.ts";
 import { cleanHeaders, modelHeader, type ProviderDescriptor } from "./service-contract.ts";
 import type { TelegramBinding } from "./telegram/client.ts";
 import { presets } from "./checkin/registry.ts";
@@ -66,7 +66,7 @@ function mergeConfig(target: JsonObject, source: JsonObject, root = true): JsonO
       target.headers = headers;
       continue;
     }
-    if (value && typeof value === "object" && !Array.isArray(value)
+    if (!(root && key === "balance") && value && typeof value === "object" && !Array.isArray(value)
       && target[key] && typeof target[key] === "object" && !Array.isArray(target[key])) {
       target[key] = mergeConfig({ ...target[key] }, value, false);
     } else target[key] = value;
@@ -254,7 +254,10 @@ function publicModels(models: ModelMap): ModelMap {
     headers && Object.keys(headers).length ? { ...model, headers: { [modelHeader]: encodeURIComponent(alias) } } : model]));
 }
 
-export function prepareRuntime(options: ProviderOptions, runtimeOptions: { requestHistoryFile?: string } = {}): ProviderRuntime {
+export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
+  requestHistoryFile?: string;
+  saveCheckinCredential?: (account: ProviderAccount, ...args: Parameters<SaveCheckinCredential>) => Promise<void>;
+} = {}): ProviderRuntime {
   const requestHistory = runtimeOptions.requestHistoryFile ? new RequestHistoryStore(runtimeOptions.requestHistoryFile) : undefined;
   const expanded = new Map<string, ProviderAccount[]>();
   const configs = mergeProviders(options, expanded);
@@ -263,6 +266,26 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: { reque
     throw new Error(`接管路由使用保留的供应商 ID ${TAKEOVER_PROVIDER_ID}，请修改该供应商的 ID`);
   }
   const registry: TelegramAccounts | undefined = options.telegramAccounts;
+  const checkinHandlers = new Map<string, ProviderCheckin>();
+  const checkinCredentials = new Map<string, string>();
+  const checkinKey = (account: ProviderAccount) => account.config.id + "\0" + account.keyId;
+  const currentCheckinAccount = (account: ProviderAccount): ProviderAccount => {
+    const cred = checkinCredentials.get(checkinKey(account));
+    return cred === undefined ? account : { ...account, config: { ...account.config, cred } };
+  };
+  const checkinFor = (account: ProviderAccount) => {
+    const key = checkinKey(account);
+    let handler = checkinHandlers.get(key);
+    if (!handler) {
+      const save = runtimeOptions.saveCheckinCredential;
+      handler = createProviderCheckin(account.config, telegramFor(account.config, registry), save && (async (previous, value, signal) => {
+        await save(account, previous, value, signal);
+        checkinCredentials.set(key, value);
+      }));
+      checkinHandlers.set(key, handler);
+    }
+    return handler;
+  };
   // Validate the whole file before any credential writes or registration. Each
   // provider owns its accounts; Magpie keeps account 1 under the provider id
   // and the rest under id#<key id>.
@@ -317,7 +340,7 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: { reque
           matches = checkinCron.compile(expression)!;
           schedules.set(expression, matches);
         }
-        jobs.push({ account, baseURL: settings.baseURL, matches, telegram: telegramFor(account.config, registry),
+        jobs.push({ account, baseURL: settings.baseURL, matches, checkin: checkinFor(account), currentAccount: () => currentCheckinAccount(account),
           nextAt: () => nextCheckinAt(expression),
           onResult: (result) => providerResults.set(account.keyId, result) });
       }
@@ -420,7 +443,6 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: { reque
       const catalog = await loadModelCatalog((config.catalogCacheHours ?? 24) * 3600000);
       return enrichModels(models, config, catalog);
     }
-    const checkinHandlers = new Map<string, ProviderCheckin>();
     const history = new Map<string, Map<number, RequestHistoryBucket>>();
     let historyWarningShown = false;
     const recordHistory = async (keyId: string, ok: boolean, at = Date.now()) => {
@@ -448,14 +470,6 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: { reque
     const historyId = (account: ProviderAccount) => {
       const pool = parseVirtualPoolKeyId(account.keyId);
       return pool ? `${pool.keyId}~${createHash("sha256").update(String(account.config.key)).digest("hex")}` : account.keyId;
-    };
-    const checkinFor = (account: ProviderAccount) => {
-      let handler = checkinHandlers.get(account.keyId);
-      if (!handler) {
-        handler = createProviderCheckin(account.config, telegramFor(account.config, registry));
-        checkinHandlers.set(account.keyId, handler);
-      }
-      return handler;
     };
     const failureRedaction = (provider: string, text: string) => {
       const redact = (key: string) => key ? text.split(key).join("[REDACTED]") : text;
@@ -607,7 +621,7 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: { reque
         const baseURL = checkinBaseURLs.get(id + "\0" + keyId) ?? providerBaseURLs(account.config)[0];
         const expression = config.checkinCron ?? checkinCron.defaultExpression;
         const scheduled = !Array.isArray(account.config.key) || hasCheckinCredential(account.config);
-        await writeCheckinStatus(account, baseURL, result, scheduled ? nextCheckinAt(expression) : undefined).catch(() => {
+        await writeCheckinStatus(currentCheckinAccount(account), baseURL, result, scheduled ? nextCheckinAt(expression) : undefined).catch(() => {
           console.warn("[advanced-provider] 签到状态保存失败", id, keyId);
         });
         return result;
@@ -618,7 +632,7 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: { reque
           if (result === undefined && item.config.checkin && hasCheckinCredential(item.config)) {
             const baseURL = checkinBaseURLs.get(id + "\0" + item.keyId) ?? providerBaseURLs(item.config)[0];
             try {
-              result = parseCheckinStatus(JSON.parse(await readFile(checkinCheckpointFile(item, baseURL), "utf8")));
+              result = parseCheckinStatus(JSON.parse(await readFile(checkinCheckpointFile(currentCheckinAccount(item), baseURL), "utf8")));
             } catch (error) {
               if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.warn("[advanced-provider] 签到状态读取失败", id, item.keyId);
             }

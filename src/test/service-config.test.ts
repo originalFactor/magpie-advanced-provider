@@ -13,9 +13,11 @@ import { TelegramLogins } from "../lib/telegram/login.ts";
 const registry = { apiId: 1, apiHash: "a".repeat(32), accounts: ["one"] };
 async function saveRotation(options: ProviderOptions, providerId: string, credential: string, refreshToken: string) {
   const provider = configurations(options).find(({ id }) => id === providerId)!;
-  const baseURL = providerBaseURLs(provider)[0];
+  const baseURL = providerBaseURLs(provider)[0].replace(/\/$/, "");
   const stateDir = providerStateDir(provider);
-  const namespace = hash(JSON.stringify([providerId, baseURL, "xingchi"]));
+  const checkin = provider.checkin;
+  assert.ok(checkin && checkin.type === "preset");
+  const namespace = hash(JSON.stringify([providerId, baseURL, checkin.preset]));
   const id = hash(JSON.stringify({ accessToken: "", refreshToken: credential.trim() }));
   const store = new SessionStore(join(stateDir, "checkin"));
   await store.start();
@@ -131,6 +133,123 @@ test("export ignores missing and stale check-in identities", async t => {
   assert.deepEqual(empty.warnings, []);
   await saveRotation(options, "main", "old-seed", "rotated");
   assert.deepEqual((await exportProviderOptions(options)).options, options);
+});
+
+test("presets migrate legacy refresh credentials on check-in and reuse the saved access token after restart", async t => {
+  const parent = await mkdtemp(join(tmpdir(), "service-legacy-checkin-"));
+  const directory = join(parent, "private");
+  const state = await createServiceState(directory, new TelegramLogins());
+  t.after(async () => { await state.close(); await rm(parent, { recursive: true, force: true }); });
+  const newapi = { access_token: "original-access", new_api_refresh: "session.seed", extra: true };
+  const cases = [
+    { preset: "xingchi", seed: "seed-refresh", rotated: "rotated-refresh", expected: "rotated-refresh" },
+    { preset: "newapi", seed: JSON.stringify(newapi), rotated: "session.rotated",
+      expected: JSON.stringify({ ...newapi, new_api_refresh: "session.rotated" }) },
+  ];
+  const providers = Object.fromEntries(cases.map(({ preset, seed }) => [preset, {
+    baseURL: "https://panel.example/v1", models: ["m"], balance: false, stateDir: join(parent, preset),
+    key: { key: "inference-key", cred: seed }, checkin: { type: "preset", preset },
+  }]));
+  await state.save({ providers }, state.current.revision);
+  const { options, runtime, revision, registrationRevision } = state.current;
+  for (const { preset, seed, rotated } of cases) await saveRotation(options, preset, seed, rotated);
+
+  const paths: string[] = [];
+  t.mock.method(globalThis, "fetch", async (request: Request) => {
+    const { pathname } = new URL(request.url);
+    paths.push(pathname);
+    assert.equal(request.headers.get("authorization"), "Bearer private-access");
+    if (pathname === "/api/user/checkin")
+      return Response.json({ success: true, data: { enabled: true, stats: { checked_in_today: true } } });
+    if (pathname === "/api/v1/user/checkin") return Response.json({ code: 0, data: { claimed_today: true } });
+    assert.equal(pathname, "/api/v1/lottery");
+    return Response.json({ code: 0, data: { enabled: false } });
+  });
+
+  for (const { preset } of cases) {
+    const result = await runtime.checkin(preset, "key-1");
+    assert.equal(result.outcome, "done", JSON.stringify({ preset, result, paths }));
+  }
+  const disk = await readOptions(directory);
+  for (const { preset, expected } of cases)
+    assert.deepEqual(disk.providers?.[preset].key, { key: "inference-key", cred: expected });
+  assert.deepEqual((await state.exportOptions()).options, disk);
+  assert.equal(state.current.runtime, runtime);
+  assert.equal(state.current.registrationRevision, registrationRevision);
+  assert.notEqual(state.current.revision, revision);
+
+  await state.close();
+  const restarted = await createServiceState(directory, new TelegramLogins());
+  try {
+    const restartedRevision = restarted.current.revision;
+    for (const { preset } of cases) assert.equal((await restarted.current.runtime.checkin(preset, "key-1")).outcome, "done");
+    assert.equal(restarted.current.revision, restartedRevision);
+    const panelPaths = ["/api/v1/user/checkin", "/api/v1/lottery", "/api/user/checkin"];
+    assert.deepEqual(paths, [...panelPaths, ...panelPaths]);
+  } finally { await restarted.close(); }
+});
+
+test("NewAPI writes the rotated refresh cookie to its pool member and reuses the session after restart", async t => {
+  const parent = await mkdtemp(join(tmpdir(), "service-checkin-refresh-"));
+  const directory = join(parent, "private");
+  const state = await createServiceState(directory, new TelegramLogins());
+  t.after(async () => { await state.close(); await rm(parent, { recursive: true, force: true }); });
+  const credential = { access_token: "old-access", new_api_refresh: "session.old", extra: true };
+  const pool = { id: "key-3", keys: ["other-api", "other-api", { key: "target-api", cred: JSON.stringify(credential) }] };
+  await state.save({ templates: { accounts: { apiKey: [pool, "separate-api"] } }, providers: { main: {
+    templates: ["accounts"], baseURL: "https://panel.example/v1", models: ["m"], balance: false,
+    checkin: { type: "preset", preset: "newapi" }, stateDir: join(parent, "panel"),
+  } } }, state.current.revision);
+  const { runtime, revision, registrationRevision } = state.current;
+  let refreshes = 0;
+  t.mock.method(globalThis, "fetch", async (request: Request) => {
+    if (new URL(request.url).pathname === "/api/user/auth/refresh") {
+      refreshes++;
+      assert.match(request.headers.get("cookie")!, /new_api_refresh=session\.old/);
+      return Response.json({ success: true, data: { access_token: "new-access", session: { sid: "session" } } },
+        { headers: { "set-cookie": "new_api_refresh=session.new; Path=/" } });
+    }
+    if (request.headers.get("authorization") !== "Bearer new-access") return new Response(null, { status: 401 });
+    return Response.json({ success: true, data: { enabled: true, stats: { checked_in_today: true } } });
+  });
+  assert.equal((await runtime.checkin("main", "key-3~1")).outcome, "done");
+  const disk = await readOptions(directory);
+  const expected = structuredClone(pool);
+  (expected.keys[2] as { cred: string }).cred = JSON.stringify({ ...credential, new_api_refresh: "session.new" });
+  assert.deepEqual(disk.providers?.main.apiKey, [expected, "separate-api"]);
+  assert.deepEqual(disk.templates?.accounts.apiKey, [pool, "separate-api"]);
+  assert.deepEqual((await state.exportOptions()).options, disk);
+  assert.equal(state.current.runtime, runtime);
+  assert.equal(state.current.registrationRevision, registrationRevision);
+  assert.notEqual(state.current.revision, revision);
+  assert.equal((await runtime.checkin("main", "key-3~1")).outcome, "done");
+  await state.close();
+  const restarted = await createServiceState(directory, new TelegramLogins());
+  try {
+    assert.equal((await restarted.current.runtime.checkin("main", "key-3~1")).outcome, "done");
+    assert.equal(refreshes, 1);
+  } finally { await restarted.close(); }
+});
+
+test("scheduled scripts write back credentials and keep stale page revisions from overwriting them", async t => {
+  const parent = await mkdtemp(join(tmpdir(), "service-scheduled-credential-"));
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: new Date(2026, 0, 5, 12, 5, 30) });
+  const state = await createServiceState(join(parent, "private"), new TelegramLogins());
+  t.after(async () => { await state.close(); await rm(parent, { recursive: true, force: true }); });
+  const saved = await state.save({ providers: { main: {
+    key: "inference-key", cred: "old-credential", baseURL: "https://panel.example/v1", models: ["m"], balance: false,
+    stateDir: join(parent, "panel"), checkinCron: "* * * * *", checkin: { type: "code", source: 'await ctx.saveCredential("new-credential"); return { outcome: "done", message: "new-credential" };' }
+  } } }, state.current.revision);
+  const completed = Promise.withResolvers<void>();
+  t.mock.method(console, "info", () => completed.resolve());
+  t.mock.method(console, "warn", () => completed.reject(new Error("定时签到失败")));
+  state.activate();
+  t.mock.timers.tick(0);
+  await completed.promise;
+  assert.deepEqual(state.current.options.providers?.main.key, { key: "inference-key", cred: "new-credential" });
+  const [entry] = await state.current.runtime.overview();
+  assert.deepEqual(entry.checkin.result, { outcome: "done", message: "[REDACTED]" });
+  await assert.rejects(state.save(saved.options, saved.revision), /配置已被修改/);
 });
 
 

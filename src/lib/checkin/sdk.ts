@@ -1,5 +1,5 @@
 import type { JsonObject } from "../types.ts";
-import type { CheckinContext, CheckinResult, PanelCheckin } from "./types.ts";
+import type { CheckinContext, CheckinResult, PanelCheckin, RefreshCredential } from "./types.ts";
 
 export type { JsonObject } from "../types.ts";
 export type { CheckinContext, CheckinResult, CheckinSession } from "./types.ts";
@@ -8,7 +8,7 @@ export interface PresetContext extends CheckinContext {
   readonly stateDir: string;
   readonly http1Only?: boolean;
   redact(value: string): void;
-  withSession(run: PanelCheckin): Promise<CheckinResult>;
+  withSession(run: PanelCheckin, refreshCredential?: RefreshCredential): Promise<CheckinResult>;
 }
 
 export interface CheckinPreset {
@@ -20,7 +20,8 @@ export function definePreset(preset: CheckinPreset): CheckinPreset {
 }
 
 export function definePanelPreset(run: PanelCheckin): CheckinPreset {
-  return definePreset({ run: ctx => ctx.withSession(run) });
+  return definePreset({ run: ctx => ctx.withSession(run, (credential, refreshToken) =>
+    credential.trim() === refreshToken ? credential : refreshToken) });
 }
 
 export type PanelResponse = { status: number; message: string; reason: string } & (

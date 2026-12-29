@@ -84,7 +84,7 @@ npm run service -- --stop           # 停止当前用户服务
 | `protocol` | `responses`、`chat`、`anthropic` |
 | `baseURL` | API 根地址，单个或数组 |
 | `key` | 密钥、账号对象或密钥池；`apiKey` 为兼容别名 |
-| `balance` | `openai`、`sub2api`、`newapi`、`anyrouter`、`none` |
+| `balance` | 预设、自定义查询或 `false`，兼容旧字符串及布尔值 |
 | `balance_key` | 账号级余额查询凭据 |
 | `checkin` | 签到配置 |
 | `checkinCron` | 服务自动签到 Cron，默认 `5 0 * * *` |
@@ -144,6 +144,20 @@ npm run service -- --stop           # 停止当前用户服务
 - 余额查询只使用首个 `baseURL`，超时 60 秒。
 - 池账号配置池级 `balance_key` 时只查询一次；否则按池内凭据去重查询并求和，最多 4 个并发。
 - 池内部分成功时显示部分余额；全部失败时不显示余额。不同凭据可能指向同一钱包，请确保单位相同且额度可相加。
+
+### 自定义余额查询
+
+默认模板、引用模板和供应商中的 `balance` 按层整体覆盖。预设写作 `{"type":"preset","preset":"openai"}`，预设 ID 见上表。关闭查询使用 `false`。旧字符串和布尔值可直接读取。
+
+自定义查询以服务权限执行。`type: "code"` 的 `source` 是异步函数体，`upload` 保存 JS 模块源码，`module` 指定相对于插件根目录的本地模块路径。模块默认导出接收 `ctx` 的函数。例如函数体可以写成
+
+```js
+const response = await ctx.fetch("wallet");
+if (!response.ok) throw new Error("读取余额失败");
+return (await response.json()).balance;
+```
+
+每个去重后的显式 `balance_key` 调用一次，返回有限数值。`ctx` 提供供应商 `id`、首个 `baseURL`、余额令牌 `key`、可选的 `userId`、`headers`、共享的 `signal` 和 `fetch(path, init?)`。相对路径按首个 API 地址解析，同源请求默认使用余额令牌的 Bearer 认证，显式传入 headers 会替换默认请求头。脚本与预设共用 60 秒超时、最多四路并发、按池汇总和部分失败处理。
 
 ## 多地址、密钥池与重试
 
@@ -271,7 +285,9 @@ npm run service -- --stop           # 停止当前用户服务
 - `login` 可设 `credential.validateLogin: true` 在保存时检查用户名和口令。
 - `telegram: true` 启用独立的 Telegram 账号选择；`baseURLs` 可限定首个 API 根地址。
 - 入口默认导出带 `run(ctx)` 的对象，仅在签到时加载；可使用 [签到 SDK](../src/lib/checkin/sdk.ts) 的 `definePreset` 或 `definePanelPreset`。
-- Sub2API 面板登录（refresh token 换取并轮换 access token）使用 SDK 的 `openSub2ApiSession` / `connectSub2ApiSession`：首次签到刷新、401 时各刷新一次并重试一次，轮换后的令牌由宿主持久化。
+- Sub2API 面板登录使用 SDK 的 `openSub2ApiSession` / `connectSub2ApiSession`。首次签到获取令牌，401 时刷新并重试一次。服务保存签到会话，并把轮换后的 refresh token 回写到对应账号的 `cred`。
+- 升级后首次执行对应预设时，SDK 读取与当前凭据匹配的旧 `panel-auth` 会话。存在轮换值时，先以新凭据保存同一令牌对，再回写配置。NewAPI 仅更新 JSON 凭据中的 `new_api_refresh`。
+- 预设和自定义签到可调用 `ctx.saveCredential(credential)` 保存完整的账号凭据。回写与页面保存共用写入队列，只更新配置修订号，继续使用现有运行时和注册修订号。
 - NewAPI 账号口令登录（`api/status` 探测、Turnstile 拦截、`api/user/login?turnstile=`）使用 SDK 的 `newApiLogin`，凭据经 `parseNewApiAccount` 解析。
 - TypeScript 入口使用可擦除的类型语法；`npm run typecheck` 同时检查主体和预设，不生成文件。
 
