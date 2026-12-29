@@ -199,8 +199,10 @@ NewAPI / AnyRouter 必须填写 `balance_key`。填用户 ID 时写成 JSON：
 `retry` 可选，默认关闭：
 
 ```jsonc
-"retry": { "maxRetries": 2, "initialDelayMs": 500, "maxDelayMs": 30000 }
+"retry": { "sameKeyRetries": 2, "initialDelayMs": 500, "maxDelayMs": 30000 }
 ```
+
+在供应商编辑器的「连接 → 失败重试」中，`retry.sameKeyRetries` 统一设置单账号和账号池中每把密钥的额外重试次数（0–20，默认 0）。展开「按账号类型覆盖重试次数」可分别设置单账号的 `maxRetries` 和账号池的 `pool.sameKeyRetries`。独立值优先，包括从模板继承的值和显式的 0。旧配置可直接使用。
 
 ## 接管路由
 
@@ -222,7 +224,7 @@ NewAPI / AnyRouter 必须填写 `balance_key`。填用户 ID 时写成 JSON：
 - 同一会话优先使用上次成功的 key。
 - 协议不同时会转换请求，常见文本、图像与函数工具调用支持。
 - 失败时按顺序尝试下一候选。
-- 上游返回 2xx 后若流在终态前报错，把已经生成的内容作为 assistant 输入继续重试补全；重试预算沿用每个上游的 `retry` 配置（单账号 `maxRetries`，池 `pool.sameKeyRetries`），没有配置时按顺序切换候选。
+- 上游返回 2xx 后若流在终态前报错，把已经生成的内容作为 assistant 输入继续重试补全；重试预算沿用每个上游的 `retry` 配置（通用 `sameKeyRetries` 或对应的独立值），没有配置时按顺序切换候选。
 - 无法恢复时返回最后一次错误的详情（优先上游 `error.message`，否则 HTTP 状态码或连接错误码）。
 - 失败记录详情按入站请求、出站请求、上游响应、网关响应展示脱敏后的头和正文。重试或回退时，每次失败对应自己的出站请求和上游响应，共享最终网关响应。
 - 切换可能重复执行上游请求，注意计费。

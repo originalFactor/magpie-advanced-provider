@@ -454,6 +454,7 @@ declare var AutocompactLogic: PageLogic;
         const delay = (field: string, value: unknown) => {
           if (value !== undefined && (!Number.isSafeInteger(value) || (value as number) < 0 || (value as number) > 600000)) add(field, "必须是 0–600000 的整数");
         };
+        count("retry.sameKeyRetries", cfg.retry.sameKeyRetries);
         count("retry.maxRetries", cfg.retry.maxRetries);
         delay("retry.initialDelayMs", cfg.retry.initialDelayMs);
         delay("retry.maxDelayMs", cfg.retry.maxDelayMs);

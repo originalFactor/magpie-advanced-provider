@@ -298,16 +298,17 @@
       // 网络异常/单次尝试超时、HTTP 408、429、5xx 触发指数退避；其他 4xx 不原地重试，仍按现有 fallback 换地址或 key。
       // 429/503 等失败响应带有效 Retry-After（秒数或 HTTP-date）时优先使用该值，仍受 maxDelayMs 限制。
       // 收到 2xx 后不重试（正文/SSE 中途错误不重试）；重试与 fallback 都可能重复执行已到达上游的请求，注意重复执行和计费风险。
-      // 单账号（key 为单个密钥字符串或单密钥对象）使用 maxRetries；账号池使用 pool.sameKeyRetries 与 pool.switchKeyRetries。
+      // sameKeyRetries 统一配置单账号和池内密钥的原地重试次数（0–20，默认 0）。
+      // 单账号 maxRetries 和池内 pool.sameKeyRetries 可分别覆盖通用值，继承的独立值和显式 0 同样优先。
       // 第 n 次重试前等待 min(maxDelayMs, initialDelayMs × 2^(n-1))；n 为本次请求内的重试序号。
       // 每次尝试一个 key 时会先按顺序试完该 key 的全部 baseURL，全部失败后才退避并重试该 key。
       // 账号池每个 key 最多尝试一次；pool.switchKeyRetries 省略时保持现有“尝试所有 key”，设置后限制换 key 次数（0 只用当前 key）。
       // 同一 key 原地重试复用上游 session ID；换 key 仍生成新 session ID；只有 2xx 才更新会话 key 绑定。
       // "retry": {
-      //   "maxRetries": 2,
+      //   "sameKeyRetries": 2,
       //   "initialDelayMs": 500,
       //   "maxDelayMs": 30000,
-      //   "pool": { "sameKeyRetries": 1, "switchKeyRetries": 2 }
+      //   "pool": { "switchKeyRetries": 2 }
       // },
       // 固定上游请求头：正常推理、同供应商摘要、原生压缩、alpha 搜索、模型发现（GET /models）、关闭 balanceUseWafer 的余额查询都会沿用。
       // 全局 < 模板 < 供应商按请求头名称逐项覆盖，同名时以更靠近供应商的一层为准。

@@ -2,11 +2,10 @@
 import { defineComponent, ref, type PropType, type VNode } from "vue";
 import { h } from "./vnode.ts";
 import { SecretInput } from "./fields.ts";
-import { pageFetch, chrome, token, showStatus, touch, refreshMain, dirtyNow, uniqueName, isObj, state } from "./runtime.ts";
+import { pageFetch, chrome, token, touch, refreshMain, dirtyNow, isObj, state } from "./runtime.ts";
 import { Button } from "./components/ui/button.ts";
 import { Badge } from "./components/ui/badge.ts";
 import { Input } from "./components/ui/input.ts";
-import { Textarea } from "./components/ui/textarea.ts";
 import { NativeSelect } from "./components/ui/native-select.ts";
 import { cn } from "./lib/utils.ts";
 import Icon from "./icons.ts";
@@ -128,74 +127,6 @@ export const BalanceBinding = defineComponent({
         h("p", { class: unused ? "hint warn" : "hint" }, spec().hint),
         props.note ? h("p", { class: "hint" }, props.note) : null,
         h(Button, { variant: "link", size: "xs", class: "binding-clear", onClick: () => { props.write(undefined); touch(); } }, systemToken ? `清除 ${props.label}` : `清除 ${props.label}（使用默认余额凭据）`));
-    };
-  },
-});
-
-/** 任意嵌套选项按实际类型编辑；对象键与数组位置不解析为路径，保留自定义字段。 */
-export const ValueEditor = defineComponent({
-  name: "ValueEditor",
-  props: {
-    read: { type: Function as PropType<() => PageObject[string]>, required: true },
-    write: { type: Function as PropType<(value: PageObject[string]) => void>, required: true },
-    label: { type: String, required: true },
-  },
-  setup(props) {
-    const kindOf = (value: unknown) => (value === null ? "null" : Array.isArray(value) ? "array" : typeof value);
-    const defaults: Record<string, unknown> = { string: "", number: 0, boolean: false, null: null, object: {}, array: [] };
-    const types: Record<string, string> = { string: "文本", number: "数值", boolean: "布尔", null: "空值", object: "对象", array: "列表" };
-    return () => {
-      const value = props.read(), kind = kindOf(value);
-      if (kind === "object" || kind === "array") {
-        const entries: [string, unknown][] = kind === "array" ? (value as unknown[]).map((item, index) => [String(index), item]) : Object.entries(value as PageObject);
-        const put = (key: string, next: unknown) => {
-          const current = props.read();
-          if (kind === "array") props.write((current as unknown[]).map((item, index) => String(index) === key ? next : item));
-          else props.write(Object.fromEntries(Object.entries(current as PageObject).map(([name, item]) => [name, name === key ? next : item])));
-        };
-        const writeChild = (key: string, next: unknown) => { put(key, next); refreshMain(); touch(); };
-        return h("div", { class: "value-editor stack" },
-          ...entries.map(([key, item]) => {
-            const childLabel = `${props.label}.${key}`;
-            const name = kind === "array" ? h("span", { class: "inline-title grow" }, `第 ${Number(key) + 1} 项`)
-              : h(Input, { type: "text", value: key, "aria-label": `${childLabel} 名称`, spellcheck: "false", onChange: (e: Event) => {
-                const next = (e.target as HTMLInputElement).value;
-                if (!next.trim() || (next !== key && Object.hasOwn(props.read() as PageObject, next))) { (e.target as HTMLInputElement).value = key; showStatus("名称不能为空或重复", "error"); return; }
-                props.write(Object.fromEntries(Object.entries(props.read() as PageObject).map(([n, entry]) => [n === key ? next : n, entry]))); refreshMain(); touch();
-              } });
-            const type = h(NativeSelect, { "aria-label": `${childLabel} 类型`, value: kindOf(item), onChange: (e: Event) => { put(key, L.clone(defaults[(e.target as HTMLSelectElement).value])); refreshMain(); touch(); } },
-              Object.entries(types).map(([id, text]) => h("option", { value: id }, text)));
-            return h("div", { class: "value-entry stack" }, h("div", { class: "row" }, name, type,
-              h(Button, { variant: "ghost", size: "icon-xs", class: "ghost-icon", "aria-label": `移除 ${childLabel}`, onClick: () => {
-                if (kind === "array") props.write((props.read() as unknown[]).filter((_, index) => String(index) !== key));
-                else props.write(Object.fromEntries(Object.entries(props.read() as PageObject).filter(([n]) => n !== key)));
-                refreshMain(); touch();
-              } }, h(Icon, { name: "close" }))), h(ValueEditor, { read: () => (props.read() as PageObject)[key], write: (next: unknown) => writeChild(key, next), label: childLabel }));
-          }),
-          h(Button, { variant: "ghost", size: "sm", class: "add-button", onClick: () => {
-            if (kind === "array") props.write([...(props.read() as unknown[]), ""]);
-            else props.write({ ...(props.read() as PageObject), [uniqueName("option", props.read() as PageObject)]: "" });
-            refreshMain(); touch();
-          } }, kind === "array" ? `添加 ${props.label} 列表项` : `添加 ${props.label} 字段`));
-      }
-      if (kind === "boolean") return h("div", { class: "value-editor stack" }, h(NativeSelect, { "aria-label": props.label, value: String(value), onChange: (e: Event) => { props.write((e.target as HTMLSelectElement).value === "true"); touch(); } },
-        h("option", { value: "true" }, "是"), h("option", { value: "false" }, "否")));
-      if (kind === "null") return h("div", { class: "value-editor stack" }, h("span", { class: "hint" }, "null"));
-      if (kind === "string") return h("div", { class: "value-editor stack" },
-        h(Textarea, {
-          rows: 2, value: value as string, "aria-label": props.label, spellcheck: "false",
-          onInput: (e: Event) => { props.write((e.target as HTMLTextAreaElement).value); touch(); },
-        }));
-      if (kind === "number") return h("div", { class: "value-editor stack" },
-        h(Input, {
-          type: "number", step: "any", value: value as number, "aria-label": props.label, spellcheck: "false",
-          onInput: (e: Event) => {
-            const raw = (e.target as HTMLInputElement).value;
-            if (!raw.trim() || !Number.isFinite(Number(raw))) return;
-            props.write(Number(raw)); touch();
-          },
-        }));
-      return null;
     };
   },
 });

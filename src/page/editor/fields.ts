@@ -64,6 +64,75 @@ export const SecretInput = defineComponent({
   },
 });
 
+/** 已选项由父级持有，输入框只保留尚未确认的文字。 */
+export const TagList = defineComponent({
+  name: "TagList",
+  props: {
+    label: { type: String, required: true },
+    items: { type: Array as PropType<string[]>, required: true },
+    choices: Object as PropType<Record<string, string>>,
+    placeholder: String,
+    onChange: { type: Function as PropType<(items: string[]) => void>, required: true },
+  },
+  setup(props) {
+    const draft = ref("");
+    const separators = /[,，\r\n\t]+/;
+    function add(raw: string) {
+      const next = [...props.items];
+      for (const part of raw.split(separators)) {
+        const item = part.trim();
+        if (item && !next.includes(item)) next.push(item);
+      }
+      draft.value = "";
+      if (next.length !== props.items.length) props.onChange(next);
+    }
+    return () => h("div", { class: "tag-list" },
+      h("div", { class: "tag-items" },
+        ...Object.entries(props.choices ?? {}).map(([id, title]) => {
+          const selected = props.items.includes(id);
+          return h("button", { key: id, type: "button", class: "tag-option", "aria-label": props.label + " " + title,
+            "aria-pressed": selected, onClick: () => props.onChange(selected ? props.items.filter(item => item !== id) : [...props.items, id]),
+          }, selected ? h(Icon, { name: "check", size: 13 }) : null, title);
+        }),
+        ...props.items.map((item, index) => props.choices && Object.hasOwn(props.choices, item) ? null :
+          h("span", { class: "tag-item", key: index }, h("span", {}, item),
+            h(Button, { variant: "ghost", size: "icon-xs", "aria-label": "移除 " + props.label + " " + item,
+              onClick: () => props.onChange(props.items.filter((_, i) => i !== index)),
+            }, h(Icon, { name: "close", size: 13 }))))),
+      h("div", { class: "row" },
+        h(Input, {
+          type: "text", value: draft.value, "aria-label": props.label, placeholder: props.placeholder ?? "输入后回车，或粘贴多项",
+          autocomplete: "off", spellcheck: "false",
+          onInput: (e: Event) => { draft.value = (e.target as HTMLInputElement).value; },
+          onChange: (e: Event) => add((e.target as HTMLInputElement).value),
+          onKeydown: (e: KeyboardEvent) => {
+            if (e.isComposing || !["Enter", ",", "，"].includes(e.key)) return;
+            e.preventDefault();
+            add(draft.value);
+          },
+          onPaste: (e: ClipboardEvent) => {
+            const text = e.clipboardData?.getData("text/plain");
+            if (!text || !separators.test(text)) return;
+            e.preventDefault();
+            const input = e.target as HTMLInputElement;
+            add(input.value.slice(0, input.selectionStart ?? 0) + text + input.value.slice(input.selectionEnd ?? 0));
+          },
+        }),
+        h(Button, { variant: "outline", size: "sm", "aria-label": "添加" + props.label,
+          onMousedown: (e: MouseEvent) => e.preventDefault(), onClick: () => add(draft.value),
+        }, h(Icon, { name: "plus", size: 14 }), "添加")));
+  },
+});
+
+const outputTypes = { text: "文本", image: "图片", audio: "音频", video: "视频" };
+const inputTypes = { ...outputTypes, pdf: "PDF" };
+
+export function modalityField(alias: string, kind: "input" | "output", items: string[], onChange: (items: string[]) => void) {
+  const label = kind === "input" ? "输入模态" : "输出模态";
+  return h("fieldset", { class: "modality-field" }, h("legend", {}, label),
+    h(TagList, { label: alias + " " + label, items, choices: kind === "input" ? inputTypes : outputTypes, placeholder: "自定义模态", onChange }));
+}
+
 export const ListEditor = defineComponent({
   name: "ListEditor",
   props: {

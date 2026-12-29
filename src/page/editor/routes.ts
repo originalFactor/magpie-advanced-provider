@@ -1,14 +1,14 @@
 // 路由管理页：接管路由开关、供应商优先级拖动与公开模型声明覆盖。
 import { computed, defineComponent, ref, type VNode } from "vue";
 import { h } from "./vnode.ts";
-import { state, chrome, touch, refreshMain, isObj, showStatus, cardOpen, setCardOpen } from "./runtime.ts";
+import { state, chrome, touch, refreshMain, isObj, cardOpen, setCardOpen } from "./runtime.ts";
 import Icon from "./icons.ts";
-import { FieldFrame } from "./fields.ts";
+import { FieldFrame, modalityField } from "./fields.ts";
 import { PageHead } from "./components/page-shell.ts";
 import { Button } from "./components/ui/button.ts";
 import { Badge } from "./components/ui/badge.ts";
 import { Input } from "./components/ui/input.ts";
-import { Textarea } from "./components/ui/textarea.ts";
+import { ValueEditor } from "./value-editor.ts";
 import { NativeSelect } from "./components/ui/native-select.ts";
 
 const L = globalThis.AutocompactLogic;
@@ -143,27 +143,21 @@ export default defineComponent({
           writeMeta(alias, path, Object.keys(previous).length ? previous : undefined);
         } }));
     }
-    function listControl(alias: string, key: "input" | "output", label: string): VNode {
+    function listControl(alias: string, key: "input" | "output"): VNode {
       const parent = readMeta(alias, "modalities");
-      const value = isObj(parent) && Array.isArray((parent as PageObject)[key]) ? ((parent as PageObject)[key] as string[]).join(", ") : "";
-      return h("label", { class: "inline" }, label, h(Input, { type: "text", value, placeholder: "推导", "aria-label": `${alias} ${label}`, onChange: (e: Event) => {
-        const items = (e.target as HTMLInputElement).value.split(",").map((item) => item.trim()).filter(Boolean);
-        writeModalities(alias, key, items);
-        refreshMain();
-      } }));
+      const value = isObj(parent) ? parent[key] : undefined;
+      return modalityField(alias, key, Array.isArray(value) ? value : [], items => writeModalities(alias, key, items));
     }
-    function jsonControl(alias: string, key: "options" | "variants"): VNode {
-      const value = readMeta(alias, key);
-      return h(Textarea, { rows: 3, spellcheck: "false", placeholder: "推导；留空清除", "aria-label": `${alias} ${key}`, value: value === undefined ? "" : JSON.stringify(value, null, 2), onChange: (e: Event) => {
-        const target = e.target as HTMLTextAreaElement;
-        const raw = target.value.trim();
-        if (!raw) { writeMeta(alias, key, undefined); return; }
-        try {
-          const parsed = JSON.parse(raw);
-          if (!isObj(parsed)) throw new Error("必须是对象");
-          writeMeta(alias, key, parsed);
-        } catch (error) { showStatus(`${alias}.${key}：${(error as Error).message}`, "error"); target.value = value === undefined ? "" : JSON.stringify(value, null, 2); }
-      } });
+    function objectControl(alias: string, key: "options" | "variants", title: string): VNode {
+      return h("div", { class: "stack" },
+        h("div", { class: "field-head" }, h("strong", { class: "inline-title" }, title),
+          readMeta(alias, key) !== undefined ? h(Button, { variant: "ghost", size: "xs",
+            "aria-label": alias + " 恢复推导" + title, onClick: () => writeMeta(alias, key, undefined),
+          }, "恢复推导") : null),
+        h(ValueEditor, {
+          variants: key === "variants", label: alias + " " + key, read: () => readMeta(alias, key) ?? {},
+          write: (value: PageObject) => writeMeta(alias, key, value),
+        }));
     }
 
     return () => {
@@ -201,7 +195,7 @@ export default defineComponent({
         const status = candidates
           ? `由 ${candidates.providers.join(" → ")} 提供 · 注册主协议 ${effectiveProtocol}${candidates.protocols.length > 1 ? `（上游协议：${candidates.protocols.join("、")}）` : ""}`
           : "暂不生效：当前没有供应商提供这个别名";
-        return h("details", { class: "override-card", open: isObj(override) },
+        return h("details", { class: "override-card", key: alias, open: isObj(override) },
           h("summary", {}, h("strong", {}, alias), h("span", { class: "hint" }, `· ${candidates ? (override ? "已覆盖声明" : "推导声明") : "暂不生效"}`)),
           h("div", { class: "override-card-body" },
             h("p", { class: "hint" }, status),
@@ -213,11 +207,11 @@ export default defineComponent({
               boolControl(alias, "tool_call", "工具调用"), boolControl(alias, "reasoning", "推理"),
               boolControl(alias, "temperature", "温度参数"), boolControl(alias, "attachment", "附件"),
               numberControl(alias, "context", "上下文限额", "limit"), numberControl(alias, "output", "输出限额", "limit"),
-              listControl(alias, "input", "输入模态"), listControl(alias, "output", "输出模态"),
               numberControl(alias, "input", "输入费用", "cost"), numberControl(alias, "output", "输出费用", "cost")),
             h("div", { class: "stack" },
-              h("label", { class: "inline" }, "options", jsonControl(alias, "options")),
-              h("label", { class: "inline" }, "variants", jsonControl(alias, "variants")),
+              h("div", { class: "model-grid wide-chips" }, listControl(alias, "input"), listControl(alias, "output")),
+              objectControl(alias, "options", "模型选项"),
+              objectControl(alias, "variants", "推理档位"),
               isObj(override) ? h("div", {}, h(Button, { variant: "outline", size: "sm", onClick: () => resetMeta(alias) }, "恢复推导声明")) : null)));
       });
 

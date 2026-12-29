@@ -736,14 +736,17 @@ test("账号和池可独立多选协议，字符串账号升级保留继承凭�
   ]);
 });
 
-test("供应商基本页按身份和协议排列字段，通用搜索统一控制搜索", async () => {
+test("供应商首屏展示接入信息，模型能力与请求处理分别保存", async () => {
   const page = await loadPage(wrap(base));
   page.nav("main").fire("click");
-  const fields = page.all().filter(el => el.children[0]?.className.includes("field-head"));
-  assert.deepEqual(fields.slice(0, 8).map(el => el.children[0].children[0].textContent),
-    ["启用", "供应商 ID", "显示名称", "通用搜索", "使用 Codex 风格的请求", "剥离子代理特征", "WebSocket 传输", "引用模板"]);
+  const panel = () => page.document.querySelector('dialog[open] [role="tabpanel"]:not([hidden])')!;
+  assert.match(panel().textContent!, /供应商 ID.*Base URL.*引用模板/);
+  page.all().find(el => el.attrs.role === "tab" && el.textContent === "模型")!.fire("click");
+  assert.match(panel().textContent!, /通用搜索/);
   assert.equal(page.field("Alpha 搜索"), undefined);
   page.field("通用搜索").children.find(el => el.tag === "select").fire("change", "true");
+  page.all().find(el => el.attrs.role === "tab" && el.textContent === "请求")!.fire("click");
+  assert.match(panel().textContent!, /剥离子代理特征/);
   page.field("剥离子代理特征").children.find(el => el.tag === "select").fire("change", "true");
   page.field("使用 Codex 风格的请求").children.find(el => el.tag === "select").fire("change", "true");
   await page.roots.save.fire("click");
@@ -752,12 +755,52 @@ test("供应商基本页按身份和协议排列字段，通用搜索统一控�
   assert.equal(page.saved().providers.main.stripSubagent, true);
 });
 
-test("供应商连接页单独保存请求头和请求体策略，支持覆盖继承名单", async () => {
+test("连接页可设置通用重试次数，保留继承和账号池覆盖", async () => {
+  const page = await loadPage(wrap({ ...base, retry: { pool: { sameKeyRetries: 0 } } },
+    { defaultTemplate: { retry: { maxRetries: 1 } } }));
+  page.nav("main").fire("click");
+  page.byLabel("同一密钥重试次数").fire("input", "21");
+  assert.match(page.field("同一密钥重试次数").textContent, /20/);
+  page.byLabel("同一密钥重试次数").fire("input", "3");
+  await page.roots.save.fire("click");
+  assert.deepEqual(page.saved().providers.main.retry, { sameKeyRetries: 3, pool: { sameKeyRetries: 0 } });
+});
+
+test("模型 ID 标签批量添加时去重并保持已有顺序", async () => {
+  const page = await loadPage(wrap({ ...base, models: ["a", "b"] }));
+  page.nav("main").fire("click");
+  page.byLabel("模型 ID").fire("change", "a，c, d, c");
+  page.byLabel("移除 模型 ID b").fire("click");
+  await page.roots.save.fire("click");
+  assert.deepEqual(page.saved().providers.main.models, ["a", "c", "d"]);
+});
+
+test("路由覆盖用表单编辑推理档位、模态和嵌套列表", async () => {
+  const page = await loadPage({ ...wrap({ ...base, models: ["m"] }),
+    takeoverRouting: { enabled: true, metadata: { m: { options: { items: [1, false] }, modalities: { output: ["text"] } } } },
+  });
+  page.nav("路由管理").fire("click");
+  page.byLabel("m 输入模态 图片").fire("click");
+  page.byLabel("m 输出模态 文本").fire("click");
+  page.byLabel("m 输入模态").fire("change", "custom");
+  page.byLabel("下移 m options.items.0").fire("click");
+  page.byLabel("m variants 添加推理档位").fire("change", "high");
+  page.byLabel("添加 m variants.high 字段").fire("click");
+  page.byLabel("m variants.high.option").fire("input", "value");
+  await page.roots.save.fire("click");
+  assert.deepEqual(page.saved().takeoverRouting.metadata.m, {
+    modalities: { input: ["image", "custom"] }, options: { items: [false, 1] }, variants: { high: { option: "value" } },
+  });
+});
+
+test("供应商请求页单独保存请求头和请求体策略，支持覆盖继承名单", async () => {
   const page = await loadPage(wrap(base, { defaultTemplate: { gateway: { body: { fields: ["debug"] } } } }));
   page.nav("main").fire("click");
   page.byLabel("请求头透传策略").fire("change", "permissive");
+  assert.equal(page.byLabel("请求头透传策略字段"), undefined);
   page.byLabel("请求体透传策略").fire("change", "blacklist");
   page.byLabel("请求体透传策略字段").fire("change", "trace, internal");
+  page.byLabel("移除 请求体透传策略字段 debug").fire("click");
   await page.roots.save.fire("click");
   assert.deepEqual(page.saved().providers.main.gateway, {
     headers: { mode: "permissive" }, body: { mode: "blacklist", fields: ["trace", "internal"] },
@@ -797,12 +840,13 @@ test("全局和模板显示公共配置并正确呈现继承值，供应商保�
     for (const label of ["启用", "显示名称", "Base URL", "API key / 账号池", "模型列表"]) {
       assert.equal(!!page.field(label), provider, `${label} 字段仅属于供应商表单`);
     }
-    const tab = page.all().find(el => el.attrs.role === "tab" && el.textContent === "高级")!;
-    tab.fire("click");
-    const panel = page.all().find(el => el.attrs.id === tab.attrs["aria-controls"])!;
-    assert.ok(panel);
-    assert.ok(page.all(panel).includes(page.field(imageTool)));
-    assert.ok(page.all(panel).includes(page.field("诊断日志")));
+    const openPanel = (title: string) => {
+      const tab = page.all().find(el => el.attrs.role === "tab" && el.textContent === title)!;
+      tab.fire("click");
+      return page.all(page.all().find(el => el.attrs.id === tab.attrs["aria-controls"])!);
+    };
+    assert.ok(openPanel("请求").includes(page.field("诊断日志")));
+    assert.ok(openPanel(provider ? "模型" : "基本").includes(page.field(imageTool)));
     assert.equal(page.field("状态目录"), undefined);
     assert.equal(page.field("图标 URL / 路径"), undefined, "供应商图标字段已移除");
   };
@@ -2089,15 +2133,15 @@ test("模型 options 和 variants 表单编辑嵌套类型、自定义名称及�
   page.byLabel("m options.a.b.items.3").fire("input", "new");
   page.byLabel("m variants.custom.effort").fire("input", "high");
   page.byLabel("m 其他元数据.family").fire("input", "new-family");
-  clickButton(page, "添加 m options 字段");
+  page.byLabel("添加 m options 字段").fire("click");
   page.byLabel("m options.option 名称").fire("change", "nested");
   page.byLabel("m options.nested 类型").fire("change", "object");
-  clickButton(page, "添加 m options.nested 字段");
+  page.byLabel("添加 m options.nested 字段").fire("click");
   page.byLabel("m options.nested.option 类型").fire("change", "array");
-  clickButton(page, "添加 m options.nested.option 列表项");
+  page.byLabel("添加 m options.nested.option 列表项").fire("click");
   page.byLabel("m options.nested.option.0 类型").fire("change", "null");
-  page.byLabel("m 添加推理档位").fire("change", "high");
-  clickButton(page, "添加 m variants.high 字段");
+  page.byLabel("m variants 添加推理档位").fire("change", "high");
+  page.byLabel("添加 m variants.high 字段").fire("click");
   page.byLabel("m variants.high.option 名称").fire("change", "budget");
   page.byLabel("m variants.high.budget 类型").fire("change", "number");
   page.byLabel("m variants.high.budget").fire("input", "1024");

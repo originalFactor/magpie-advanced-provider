@@ -19,7 +19,8 @@
 | `components/page-shell.ts` | 页面标题与空状态版式 |
 | `lib/utils.ts` | `cn()`（`clsx` + `tailwind-merge`） |
 | `icons.ts` | Lucide 图标适配组件 |
-| `fields.ts` | 基础字段控件：`FieldFrame`、`SecretInput`、`ListEditor`、`KvList`、`CronEditor` 与 `BasicField` |
+| `fields.ts` | 基础字段控件：`FieldFrame`、`SecretInput`、`TagList`、`ListEditor`、`KvList`、`CronEditor` 与 `BasicField` |
+| `value-editor.ts` | 模型与路由共用的嵌套表单，支持推理档位、字段类型和列表排序 |
 | `entries.ts` | 供应商与模板的列表和卡片布局、拖拽排序、编辑弹窗和保存状态 |
 | `form.ts` | 默认模板、命名模板与供应商标签页、继承与错误展示 |
 | `accounts.ts` | API key / 账号池、`cred` 与 `balance_key` 绑定、立即签到 |

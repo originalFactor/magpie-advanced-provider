@@ -1252,7 +1252,43 @@ body:has(.entry-editor[open]) {
   padding: 20px;
 }
 .editor-sections .card-desc {
-  margin: 0 0 16px;
+  margin: 4px 0 0;
+  line-height: 1.6;
+}
+.editor-sections [role="tab"] {
+  gap: 10px;
+  margin-bottom: 3px;
+}
+.editor-sections [aria-selected="true"] .icon {
+  color: var(--primary);
+}
+.form-group + .form-group {
+  margin-top: 22px;
+  padding-top: 18px;
+  border-top: 1px solid var(--border);
+}
+.form-group .group-title {
+  font-size: 15px;
+  font-weight: 620;
+  line-height: 1.5;
+}
+.form-group summary {
+  cursor: pointer;
+  color: var(--primary);
+}
+.form-group > .grid {
+  margin-top: 14px;
+}
+.form-group > .grid:not(.basic-grid) {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.form-group .field-reset {
+  opacity: 1;
+}
+@media (max-width: 940px) {
+  .form-group > .grid:not(.basic-grid), .form-group > .grid.basic-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .entry-row:focus-visible, .editor-sections :is([role="tab"], [role="tabpanel"]):focus-visible {
   outline: 2px solid var(--ring);
@@ -1301,7 +1337,11 @@ body:has(.entry-editor[open]) {
   }
   .editor-form .page-head {
     padding: 12px;
-    align-items: flex-start;
+    flex-direction: row;
+    gap: 8px;
+  }
+  .editor-form .page-head .actions {
+    width: auto;
   }
   .editor-form .page-head-copy {
     max-width: 100%;
@@ -1318,6 +1358,9 @@ body:has(.entry-editor[open]) {
   }
   .editor-sections [role="tab"] {
     width: auto;
+    flex: none;
+    margin: 0;
+    gap: 5px;
   }
   .editor-sections [role="tabpanel"], .editor-footer {
     padding: 12px;
@@ -1921,6 +1964,10 @@ details textarea {
 .model.account {
   gap: 12px;
 }
+.model-content {
+  margin-top: 14px;
+  gap: 14px;
+}
 .model-toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -1943,7 +1990,7 @@ details textarea {
   gap: 10px 12px;
 }
 .model-grid.wide-chips {
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
 }
 .model-actions {
   justify-content: flex-end;
@@ -1971,6 +2018,56 @@ fieldset.chips legend {
   font-size: 12px;
   font-weight: 550;
 }
+.tag-list, .modality-field {
+  min-width: 0;
+}
+.modality-field legend {
+  font-size: 13px;
+  font-weight: 550;
+  margin-bottom: 8px;
+}
+.tag-items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.tag-items:not(:empty) {
+  margin-bottom: 8px;
+}
+.tag-option, .tag-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 3px 10px;
+  min-height: 30px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 13px;
+}
+.tag-option {
+  cursor: pointer;
+}
+.tag-option:hover {
+  background: var(--accent);
+}
+.tag-item, .tag-option[aria-pressed="true"] {
+  color: var(--sidebar-accent-foreground);
+  background: var(--sidebar-accent);
+  border-color: var(--primary);
+  @supports (color: color-mix(in lab, red, red)) {
+    border-color: color-mix(in srgb, var(--primary) 35%, var(--border));
+  }
+}
+.tag-item {
+  padding: 2px 3px 2px 10px;
+}
+.tag-item > span {
+  overflow-wrap: anywhere;
+}
+.tag-list .row {
+  align-items: center;
+}
 .value-editor {
   gap: 6px;
 }
@@ -1984,13 +2081,15 @@ fieldset.chips legend {
 }
 .value-entry > .row {
   align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
 }
 .value-entry > .row > .ui-select {
   flex: 0 0 92px;
   height: 32px;
 }
 .value-entry > .row > input {
-  flex: 1;
+  flex: 1 1 64px;
 }
 .binding-summary {
   display: flex;
@@ -3078,15 +3177,15 @@ details code, details .hint code {
   .grid {
     grid-template-columns: minmax(0, 1fr);
   }
-  .row:not(.checks):not(.cron-tools) {
+  .row:not(.checks, .cron-tools, .value-entry > .row, .tag-list > .row) {
     flex-wrap: wrap;
   }
-  .row:not(.checks):not(.cron-tools) > [data-slot="input"], .row:not(.checks):not(.cron-tools) > .inline {
+  .row:not(.checks, .cron-tools, .value-entry > .row, .tag-list > .row) > [data-slot="input"], .row:not(.checks, .cron-tools, .value-entry > .row, .tag-list > .row) > .inline {
     flex: 1 1 170px;
     min-width: 0;
     width: auto;
   }
-  .row:not(.checks):not(.cron-tools) > button {
+  .row:not(.checks, .cron-tools, .value-entry > .row, .tag-list > .row) > button {
     flex: 0 0 auto;
   }
   .model-toolbar.add {

@@ -1,9 +1,9 @@
 // 默认模板/模板/供应商表单：按 sections 渲染分区卡片、字段与错误。
 import { defineComponent, ref, type PropType, type VNode } from "vue";
 import { h } from "./vnode.ts";
-import { buildSections, type Section, type SectionField } from "./sections.ts";
+import { buildSections, type SectionField } from "./sections.ts";
 import { state, touch, refreshMain, layerOf, errorsFor, scopeOf, isObj, renameEntry, duplicateProvider, removeEntry, type FormSelection } from "./runtime.ts";
-import { FieldFrame, ListEditor, KvList, CronEditor, resetField } from "./fields.ts";
+import { FieldFrame, TagList, ListEditor, KvList, CronEditor, resetField } from "./fields.ts";
 import { CredentialBinding, BalanceBinding, KeyConfigField, CheckinAction } from "./accounts.ts";
 import { ModelsField } from "./models.ts";
 import { BalanceField } from "./balance.ts";
@@ -43,13 +43,9 @@ function BasicControl(ctx: FormCtx, def: SectionField): VNode | null {
     ? inheritLabel(effectiveInherited) : (inheritedScope ? "继承：" : "默认：") + String(effectiveInherited));
   const commit = (v: unknown) => { ctx.set(def.path, v); if (def.rerender) refreshMain(); touch(); };
   switch (def.type) {
-    case "fieldNames": return h(Input, { type: "text", "aria-label": def.label, spellcheck: "false",
-      value: Array.isArray(value) ? value.join(", ") : "",
-      placeholder: Array.isArray(inheritedRaw) ? inheritLabel(inheritedRaw.join(", ")) : "空名单",
-      onChange: (e: Event) => commit((e.target as HTMLInputElement).value.split(",").map((x) => x.trim()).filter(Boolean)) });
-    case "text": return h(Input, { type: "text", value: value ?? "", placeholder, spellcheck: "false", onInput: (e: Event) => { const raw = (e.target as HTMLInputElement).value; commit(raw === "" ? undefined : raw); } });
-    case "textarea": return h(Textarea, { rows: def.rows ?? 4, placeholder, spellcheck: "false", value: value ?? "", onInput: (e: Event) => { const raw = (e.target as HTMLTextAreaElement).value; commit(raw === "" ? undefined : raw); } });
-    case "int": case "ratio": return h(Input, { type: "number", value: value ?? "", placeholder, min: def.min, max: def.max, step: def.type === "ratio" ? "0.05" : "1",
+    case "text": return h(Input, { type: "text", "aria-label": def.label, value: value ?? "", placeholder, spellcheck: "false", onInput: (e: Event) => { const raw = (e.target as HTMLInputElement).value; commit(raw === "" ? undefined : raw); } });
+    case "textarea": return h(Textarea, { "aria-label": def.label, rows: def.rows ?? 4, placeholder, spellcheck: "false", value: value ?? "", onInput: (e: Event) => { const raw = (e.target as HTMLTextAreaElement).value; commit(raw === "" ? undefined : raw); } });
+    case "int": case "ratio": return h(Input, { type: "number", "aria-label": def.label, value: value ?? "", placeholder, min: def.min, max: def.max, step: def.type === "ratio" ? "0.05" : "1",
       onInput: (e: Event) => { const raw = (e.target as HTMLInputElement).value; commit(raw.trim() === "" ? undefined : Number(raw)); } });
     case "intRange": {
       const inheritedRange = Array.isArray(effectiveInherited) ? effectiveInherited : undefined;
@@ -83,7 +79,7 @@ function BasicControl(ctx: FormCtx, def: SectionField): VNode | null {
       const current = value === undefined ? "" : String(value);
       const labels = def.labels ?? { true: "开启", false: "关闭" };
       const base = inheritLabel(labels[String(effectiveInherited)]);
-      return h(NativeSelect, { "aria-label": def.label, value: current, onChange: (e: Event) => { const next = (e.target as HTMLSelectElement).value; commit(next === "" ? undefined : next === "true"); } },
+      return h(NativeSelect, { "aria-label": def.label, value: current, disabled: def.disabled, onChange: (e: Event) => { const next = (e.target as HTMLSelectElement).value; commit(next === "" ? undefined : next === "true"); } },
         h("option", { value: "" }, base), h("option", { value: "true" }, labels.true), h("option", { value: "false" }, labels.false));
     }
     case "select": return h(NativeSelect, { "aria-label": def.label, value: value === undefined ? "" : String(value), onChange: (e: Event) => { const next = (e.target as HTMLSelectElement).value; commit(next === "" ? undefined : next); } },
@@ -149,6 +145,25 @@ export default defineComponent({
         { label: override?.label ?? def.label, wide: def.wide, disabled: def.disabled, hint: override?.hint ?? def.hint, own, noReset: override?.noReset ?? def.noReset, error, reset },
         [control]);
       switch (def.type) {
+        case "gateway": {
+          const inherited = L.getPath(ctx.inherited, def.path);
+          const permissive = (value?.mode ?? inherited?.mode) === "permissive";
+          const fields = [...def.path, "fields"];
+          return frame(h("div", { class: "stack" },
+            BasicControl(ctx, {
+              type: "select", path: [...def.path, "mode"], label: def.label, def: "whitelist",
+              options: ["whitelist", "blacklist", "permissive"], labels: { whitelist: "白名单", blacklist: "黑名单", permissive: "宽松" },
+            }),
+            !permissive || error ? h(TagList, {
+              label: def.label + "字段", items: L.asList<string>(value?.fields ?? inherited?.fields),
+              onChange: (items: string[]) => { ctx.set(fields, items); touch(); },
+            }) : null,
+            !permissive && value?.fields !== undefined ? h(Button, {
+              size: "xs", variant: "ghost", onClick: () => resetField(ctx.set, fields),
+            }, "恢复名单") : null),
+            { hint: permissive ? "宽松模式下名单不生效。" : value?.fields !== undefined
+              ? "当前使用自定义名单，移除全部标签可覆盖继承值。" : inherited?.fields?.length ? "正在使用继承名单，编辑后单独保存。" : "可批量粘贴，用逗号或换行分隔。" });
+        }
         case "urls": {
           const list = L.asList<string>(value).map(String);
           const write = (items: string[]) => { ctx.set(def.path, items.length === 0 || (items.length === 1 && items[0] === "") ? undefined : items.length === 1 ? items[0] : items); touch(); };
@@ -183,18 +198,19 @@ export default defineComponent({
       const protocols = L.providerProtocols({ ...ctx.inherited, ...layer });
       const title = kind === "defaultTemplate" ? "默认模板" : kind === "template" ? `模板：${name}` : String(layer.name || name);
       const intro = kind === "defaultTemplate" ? "所有供应商共用的默认值，供应商或模板中的同名选项优先。"
-        : kind === "template" ? "可复用的配置片段，由供应商引用。" : `供应商 ID：${name}`;
+        : kind === "template" ? "可复用的配置片段，由供应商引用。" : layer.name && layer.name !== name ? `供应商 ID：${name}` : "";
       const scope = scopeOf(sel);
       const scopeErrors = errorsFor(scope);
       const sections = buildSections(provider, protocols, layer.compactionMode ?? ctx.inherited.compactionMode,
         { ...ctx.inherited.summary, ...layer.summary }, layer.sessionRotationFormat ?? ctx.inherited.sessionRotationFormat,
         layer.messageLimitFormat ?? ctx.inherited.messageLimitFormat);
       const ids = sections.map((_, i) => `sec-${i}`);
-      const sectionHasError = (section: Section) => scopeErrors.some((e) => section.fields.some((f) => {
-        const key = f.path.join(".");
-        return e.field === key || e.field.startsWith(`${key}.`);
-      }));
-      const firstErrorTitle = sections.find((section) => sectionHasError(section))?.title;
+      const sectionErrors = sections.map((section) => scopeErrors.filter((e) =>
+        section.groups.some((group) => group.fields.some((f) => {
+          const key = f.path.join(".");
+          return e.field === key || e.field.startsWith(key + ".");
+        }))));
+      const firstErrorTitle = sections[sectionErrors.findIndex((errors) => errors.length)]?.title;
       function rename(to: string): boolean {
         if (!name || to.trim() === name) return true;
         return renameEntry(kind === "provider" ? "provider" : "template", name, to) !== false;
@@ -205,7 +221,7 @@ export default defineComponent({
         hint: kind === "provider" ? "小写字母、数字、_ 或 -；修改后旧会话状态将无法恢复。" : "重命名会同步更新引用它的供应商。",
       }, [
         h(Input, {
-          type: "text", value: name, spellcheck: "false",
+          type: "text", "aria-label": provider ? "供应商 ID" : "模板名称", value: name, spellcheck: "false",
           onChange: (e: Event) => { const input = e.target as HTMLInputElement; if (!rename(input.value)) input.value = name ?? ""; },
         }),
       ]);
@@ -229,11 +245,8 @@ export default defineComponent({
       }
       const tabs: VNode[] = [];
       const cards = sections.map((section, index) => {
-        const sectionErrors = scopeErrors.filter((e) => section.fields.some((f) => {
-          const key = f.path.join(".");
-          return e.field === key || e.field.startsWith(`${key}.`);
-        }));
-        const badge = sectionErrors.length ? h(Badge, { variant: "destructive", class: "section-error-count", title: sectionErrors.length + " 个问题" }, String(sectionErrors.length)) : null;
+        const count = sectionErrors[index].length;
+        const badge = count ? h(Badge, { variant: "destructive", class: "section-error-count", title: count + " 个问题" }, String(count)) : null;
         const selected = section.title === active;
         const tabId = "tab-" + ids[index];
         tabs.push(h("button", {
@@ -250,15 +263,23 @@ export default defineComponent({
               activate(next[event.key]);
             }
           },
-        }, section.title, badge));
+        }, h(Icon, { name: section.icon }), section.title, badge));
         return h("section", {
           role: "tabpanel", key: section.title, id: ids[index], "aria-labelledby": tabId, hidden: !selected, tabindex: 0,
         },
-          section.desc ? h("p", { class: "card-desc" }, section.desc) : null,
-          section.note ? h("p", { class: "hint warn" }, section.note) : null,
-          h("div", { class: index === 0 ? "grid basic-grid" : "grid" },
-            index === 0 && !provider ? identityField : null,
-            ...section.fields.map((f) => f.type === "identity" ? identityField : renderField(ctx, f, scopeErrors))));
+          index === 0 && !provider && identityField ? h("div", { class: "form-group" }, identityField) : null,
+          ...section.groups.map((group, i) => {
+            const expanded = group.optional && group.fields.some(({ path }) =>
+              L.getPath(layer, path) !== undefined || L.getPath(ctx.inherited, path) !== undefined);
+            const identity = provider && index === 0 && i === 0;
+            return h(group.optional ? "details" : "div", {
+              key: group.title, class: "form-group", open: expanded || undefined,
+            },
+              h(group.optional ? "summary" : "h3", { class: "group-title" }, group.title),
+              group.desc ? h("p", { class: "card-desc" }, group.desc) : null,
+              h("div", { class: identity ? "grid basic-grid" : "grid" },
+                ...group.fields.map((f) => f.type === "identity" ? identityField : renderField(ctx, f, scopeErrors))));
+          }));
       });
 
       return h("div", { class: "editor-form" },

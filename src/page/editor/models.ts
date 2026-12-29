@@ -2,12 +2,11 @@
 import { defineComponent, ref, type PropType, type VNode } from "vue";
 import { h } from "./vnode.ts";
 import { state, chrome, touch, refreshMain, isObj, uniqueName } from "./runtime.ts";
-import { ListEditor, KvList } from "./fields.ts";
-import { ValueEditor } from "./accounts.ts";
+import { TagList, modalityField, KvList } from "./fields.ts";
+import { ValueEditor } from "./value-editor.ts";
 import type { FormCtx } from "./form.ts";
 import { Button } from "./components/ui/button.ts";
 import { Input } from "./components/ui/input.ts";
-import { Textarea } from "./components/ui/textarea.ts";
 import { NativeSelect } from "./components/ui/native-select.ts";
 import Icon from "./icons.ts";
 
@@ -20,7 +19,6 @@ function loadCatalog(): PiCatalogData {
 }
 
 const catalogIds = (catalog: PiCatalogData) => [...new Set(Object.values(catalog).flatMap((models) => (isObj(models) ? Object.keys(models) : [])))].sort();
-const MODALITIES: Record<"input" | "output", string[]> = { input: ["text", "image", "audio", "video", "pdf"], output: ["text", "image", "audio", "video"] };
 const KNOWN_FIELDS: Record<string, true> = {
   id: true, name: true, keys: true, tool_call: true, reasoning: true, temperature: true, attachment: true,
   limit: true, modalities: true, cost: true, variants: true, headers: true, options: true,
@@ -46,7 +44,8 @@ export const ModelsField = defineComponent({
         h("option", { value: "list" }, "模型 ID 列表"),
         h("option", { value: "object" }, "手动声明"));
       const body = mode === "list"
-        ? h(ListEditor, { items: L.asList<string>(value).map(String), addLabel: "添加模型 ID", placeholder: "上游实际模型 ID", onChange: (items: string[]) => { ctx.set(["models"], items); } })
+        ? h(TagList, { items: value, label: "模型 ID", placeholder: "输入模型 ID，支持粘贴多行",
+          onChange: (items: string[]) => { ctx.set(["models"], items); touch(); } })
         : mode === "object" ? h(ObjectModels, { ctx }) : h("p", { class: "hint" }, "从上游 /models 获取模型，并自动补齐元数据。");
       return h("div", { class: "stack" }, picker, body);
     };
@@ -106,26 +105,16 @@ const ObjectModels = defineComponent({
           if (on) selected.push(keyId);
           L.setPath(cur(), ["keys"], selected.length ? selected : undefined);
         }) : null;
-        const modality = (kind: "input" | "output", label: string) => {
+        const modality = (kind: "input" | "output") => {
           const path = ["modalities", kind];
-          return chips(label, MODALITIES[kind], L.asList(L.getPath(model, path)).map(String), (value, on) => {
-            const list = L.asList(L.getPath(cur(), path)).map(String).filter((v) => v !== value);
-            if (on) list.push(value);
-            L.setPath(cur(), path, list.length ? list : undefined);
+          return modalityField(alias, kind, L.asList<string>(L.getPath(model, path)), (items) => {
+            L.setPath(cur(), path, items.length ? items : undefined);
+            sync();
           });
         };
         const variants = h("div", { class: "stack" },
           h("span", { class: "inline-title" }, "推理档位（variants）"),
-          h(NativeSelect, { "aria-label": `${alias} 添加推理档位`, value: "", onChange: (e: Event) => {
-            const level = (e.target as HTMLSelectElement).value;
-            if (!level) return;
-            const current = isObj(cur().variants) ? cur().variants as PageObject : {};
-            cur().variants = { ...current, [level]: current[level] ?? {} };
-            refreshMain(); sync();
-          } },
-            h("option", { value: "" }, "添加标准推理档位…"),
-            L.LEVELS.map((level) => h("option", { value: level }, level))),
-          h(ValueEditor, { read: () => (cur().variants as PageObject) ?? {}, write: (value: PageObject[string]) => { cur().variants = value; refreshMain(); sync(); }, label: `${alias} variants` }));
+          h(ValueEditor, { variants: true, read: () => (cur().variants as PageObject) ?? {}, write: (value: PageObject[string]) => { cur().variants = value; sync(); }, label: `${alias} variants` }));
         const headers = h(KvList, { entries: isObj(cur().headers) ? Object.entries(cur().headers as PageObject) as [string, unknown][] : [], addLabel: "添加请求头", onChange: (entries: [string, unknown][]) => { L.setPath(cur(), ["headers"], entries.length ? Object.fromEntries(entries) : undefined); sync(); } });
         const options = h(ValueEditor, { read: () => (cur().options as PageObject) ?? {}, write: (value: PageObject[string]) => { cur().options = value; sync(); }, label: `${alias} options` });
         const extraFields = h(ValueEditor, { read: () => Object.fromEntries(Object.entries(cur()).filter(([key]) => !Object.hasOwn(KNOWN_FIELDS, key))), write: (value: PageObject[string]) => {
@@ -138,34 +127,29 @@ const ObjectModels = defineComponent({
           if (!to || (to !== alias && Object.hasOwn(models(), to))) { (e.target as HTMLInputElement).value = alias; chrome.statusText = !to ? "别名不能为空" : `别名 ${to} 已存在`; chrome.statusClass = "error"; return; }
           if (to !== alias) { L.renameKey(models(), alias, to); refreshMain(); touch(); }
         } }));
-        const json = h(Textarea, { rows: 10, spellcheck: "false", value: JSON.stringify(model, null, 2), class: "mono", "aria-label": `${alias} 完整 JSON`,
-          onChange: (e: Event) => {
-            try { const parsed = JSON.parse((e.target as HTMLTextAreaElement).value); if (!isObj(parsed)) throw new Error("必须是对象"); models()[alias] = parsed; refreshMain(); touch(); }
-            catch (error) { chrome.statusText = `模型 ${alias} 的 JSON 无效：${(error as Error).message}`; chrome.statusClass = "error"; }
-          } });
         const openKey = `model:${ctx.kind}:${ctx.name ?? ""}:${alias}`;
         return h("details", { class: "model collapsible", open: state.open.has(openKey) ? state.open.get(openKey) : false, onToggle: (e: Event) => { state.open.set(openKey, (e.target as HTMLDetailsElement).open); } },
           h("summary", { class: "model-summary row" }, h("span", { class: "model-summary-title" }, alias)),
-          label,
-          text("上游模型 ID", ["id"], alias), text("显示名称", ["name"], alias),
-          keySelection,
-          h("div", { class: "model-grid" }, tri("工具调用", "tool_call", true), tri("推理", "reasoning", false), tri("temperature", "temperature", true), tri("附件", "attachment", false)),
-          h("div", { class: "model-grid" }, num("上下文上限（token）", ["limit", "context"]), num("输出上限（token）", ["limit", "output"])),
-          h("div", { class: "model-grid wide-chips" }, modality("input", "输入模态"), modality("output", "输出模态")),
-          h("div", { class: "model-grid" }, num("输入价格", ["cost", "input"], "any"), num("输出价格", ["cost", "output"], "any"), num("缓存读取价格", ["cost", "cache", "read"], "any"), num("缓存写入价格", ["cost", "cache", "write"], "any")),
-          h("p", { class: "hint" }, "价格为每百万 token 的美元数。"),
-          variants,
-          h("div", { class: "stack" }, h("span", { class: "inline-title" }, "请求头（headers）"), h("p", { class: "hint" }, "请求头仅由服务发送给上游，不交给 Magpie。"), headers),
-          h("div", { class: "stack" }, h("span", { class: "inline-title" }, "选项（options）"), h("p", { class: "hint warn" }, "模型选项、档位和其他元数据对 Magpie 可见，密钥请填账号或请求头。"), options),
-          h("details", {}, h("summary", {}, "其他元数据"), extraFields),
-          h("div", { class: "row model-actions" },
-            h(Button, { variant: "outline", size: "sm", onClick: (e: MouseEvent) => run(e.currentTarget as HTMLButtonElement, () => {
-              const found = lookup(loadCatalog(), alias);
-              if (!found) { say(`catalog 中没有 ${cur().id ?? alias}，可尝试“供应商/模型 ID”。`, true); return; }
-              const count = L.fillModel(cur(), found.meta, overwrite.value);
-              done(count ? `已补全 ${alias} 的 ${count} 项（${found.provider}）。` : `${alias} 没有可补全的字段。`);
-            }) }, "补全"),
-            h("details", {}, h("summary", {}, "完整 JSON"), json)));
+          h("div", { class: "stack model-content" },
+            label,
+            text("上游模型 ID", ["id"], alias), text("显示名称", ["name"], alias),
+            keySelection,
+            h("div", { class: "model-grid" }, tri("工具调用", "tool_call", true), tri("推理", "reasoning", false), tri("temperature", "temperature", true), tri("附件", "attachment", false)),
+            h("div", { class: "model-grid" }, num("上下文上限（token）", ["limit", "context"]), num("输出上限（token）", ["limit", "output"])),
+            h("div", { class: "model-grid wide-chips" }, modality("input"), modality("output")),
+            h("div", { class: "model-grid" }, num("输入价格", ["cost", "input"], "any"), num("输出价格", ["cost", "output"], "any"), num("缓存读取价格", ["cost", "cache", "read"], "any"), num("缓存写入价格", ["cost", "cache", "write"], "any")),
+            h("p", { class: "hint" }, "价格为每百万 token 的美元数。"),
+            variants,
+            h("div", { class: "stack" }, h("span", { class: "inline-title" }, "请求头（headers）"), h("p", { class: "hint" }, "请求头仅由服务发送给上游，不交给 Magpie。"), headers),
+            h("div", { class: "stack" }, h("span", { class: "inline-title" }, "选项（options）"), h("p", { class: "hint warn" }, "模型选项、档位和其他元数据对 Magpie 可见，密钥请填账号或请求头。"), options),
+            h("details", {}, h("summary", {}, "其他元数据"), extraFields),
+            h("div", { class: "row model-actions" },
+              h(Button, { variant: "outline", size: "sm", onClick: (e: MouseEvent) => run(e.currentTarget as HTMLButtonElement, () => {
+                const found = lookup(loadCatalog(), alias);
+                if (!found) { say(`catalog 中没有 ${cur().id ?? alias}，可尝试“供应商/模型 ID”。`, true); return; }
+                const count = L.fillModel(cur(), found.meta, overwrite.value);
+                done(count ? `已补全 ${alias} 的 ${count} 项（${found.provider}）。` : `${alias} 没有可补全的字段。`);
+              }) }, "补全"))));
       }
 
       // 删除按钮放在 summary 外的兄弟节点上，避免点击删除时触发折叠。

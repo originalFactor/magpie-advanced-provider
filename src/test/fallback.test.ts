@@ -4,7 +4,7 @@ import { mkdtemp, rm, readdir, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import plugin, { Provider02 } from "./runtime-fixture.ts";
-import { providerBaseURLs, providerCredentials, providerSettings, type ProviderConfig } from "../lib/provider-config.ts";
+import { retrySettings, providerBaseURLs, providerCredentials, providerSettings, type ProviderConfig } from "../lib/provider-config.ts";
 import type { Policy } from "../lib/core.ts";
 import { createUpstreamFallback, type Affinity, type AffinityBinding, type UpstreamFetch } from "../lib/upstream-fallback.ts";
 import { configurations } from "../lib/provider-runtime.ts";
@@ -34,6 +34,14 @@ test("list configuration validates every entry, normalizes duplicates and preser
     createUpstreamFallback({ ...config, key: { id: "pool", keys: ["key-one", "different"] } }, "test").identityScope);
 });
 
+test("单账号和池内密钥共享重试次数，独立覆盖保留显式零值", () => {
+  const retry = { sameKeyRetries: 3 };
+  for (const pool of [false, true]) assert.equal(retrySettings({ retry }, pool).retries, 3);
+  const config = { retry: { ...retry, maxRetries: 0, pool: { sameKeyRetries: 1 } } };
+  assert.equal(retrySettings(config, false).retries, 0);
+  assert.equal(retrySettings(config, true).retries, 1);
+});
+
 test("retry configuration validates bounds, merges through layers and stays out of the transport policy", () => {
   const valid = [
     { maxRetries: 0 },
@@ -44,7 +52,7 @@ test("retry configuration validates bounds, merges through layers and stays out 
   for (const retry of valid) assert.doesNotThrow(() => providerSettings({ ...config, retry }, "test"));
   const invalid: unknown[] = [
     null, [], "retry", 1, true,
-    { maxRetries: -1 }, { maxRetries: 21 }, { maxRetries: 1.5 }, { maxRetries: "1" },
+    { sameKeyRetries: 21 }, { maxRetries: -1 }, { maxRetries: 21 }, { maxRetries: 1.5 }, { maxRetries: "1" },
     { initialDelayMs: -1 }, { initialDelayMs: 600001 }, { maxDelayMs: 1.5 }, { maxDelayMs: 600001 },
     { pool: null }, { pool: [] }, { pool: { sameKeyRetries: -1 } }, { pool: { sameKeyRetries: 21 } }, { pool: { switchKeyRetries: 1.5 } },
   ];

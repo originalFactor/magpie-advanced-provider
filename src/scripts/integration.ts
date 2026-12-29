@@ -1647,6 +1647,7 @@ async function testFallback() {
   // changes the provider's shared fallback order. Short inputs avoid compaction.
   await setOptions({ providers: { fallback_sessions: {
     ...fallbackConfig, stateDir: join(sandbox, "fallback-session-state"),
+    gateway: { body: { mode: "whitelist", fields: ["session_id"] } },
   } } });
   fallbackSessionSuccess.set("affinity-A", new Set([initialPairs[0]]));
   fallbackSessionSuccess.set("affinity-B", new Set([initialPairs[3]]));
@@ -1726,7 +1727,7 @@ async function testFallback() {
   await setOptions({ providers: { fallback_retry: {
     ...fallbackConfig,
     key: { id: "retrypool", keys: ["local-fallback-key-2"] },
-    retry: { initialDelayMs: 1, maxDelayMs: 1, pool: { sameKeyRetries: 1 } },
+    retry: { sameKeyRetries: 1, initialDelayMs: 1, maxDelayMs: 1 },
     stateDir: join(sandbox, "fallback-retry-state"),
   } } });
   await restartService();

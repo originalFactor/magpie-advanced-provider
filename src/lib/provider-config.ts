@@ -39,6 +39,7 @@ interface NormalizedKey {
 }
 
 export interface RetryConfig extends JsonObject {
+  sameKeyRetries?: number;
   maxRetries?: number;
   initialDelayMs?: number;
   maxDelayMs?: number;
@@ -177,7 +178,7 @@ export function modelMap(value: unknown): ModelMap {
 export function retrySettings(config: Pick<ProviderConfig, "retry">, pool: boolean) {
   const retry = config.retry;
   return {
-    retries: pool ? retry?.pool?.sameKeyRetries ?? 0 : retry?.maxRetries ?? 0,
+    retries: (pool ? retry?.pool?.sameKeyRetries : retry?.maxRetries) ?? retry?.sameKeyRetries ?? 0,
     switchKeyRetries: pool ? retry?.pool?.switchKeyRetries : undefined,
     initialDelayMs: retry?.initialDelayMs ?? RETRY_LIMITS.initialDelayMs,
     maxDelayMs: retry?.maxDelayMs ?? RETRY_LIMITS.maxDelayMs,
@@ -196,6 +197,7 @@ export function validateRetry(retry: unknown, path = "retry"): asserts retry is 
     if (entry !== undefined && (!Number.isSafeInteger(entry) || (entry as number) < 0 || (entry as number) > RETRY_LIMITS.delayMs))
       throw new Error(`${path}.${field} 必须是 0–${RETRY_LIMITS.delayMs} 的整数`);
   };
+  checkCount("sameKeyRetries", value.sameKeyRetries);
   checkCount("maxRetries", value.maxRetries);
   checkDelay("initialDelayMs", value.initialDelayMs);
   checkDelay("maxDelayMs", value.maxDelayMs);
