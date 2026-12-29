@@ -45,7 +45,9 @@ npm pack
 - 业务配置：`$XDG_CONFIG_HOME/advanced-provider/options.json`，未设置时为 `~/.config/advanced-provider/options.json`。
 - 连接信息：`service.json`，含端口与私有令牌，关闭服务时清理。
 - 会话状态：`~/.local/state/magpie-autocompact/<供应商 ID>`，可用 `XDG_STATE_HOME` 或 `stateDir` 指定。
-- 合并顺序：默认值 < `global` < 模板 < provider。对象字段递归合并，数组和其他值整项替换。
+- 顶层 `version` 记录配置迁移版本。启动时服务持有目录锁，按 `src/lib/config-migration.ts` 将无版本或版本 0 的配置迁移至版本 1，校验后原子替换 `options.json`。版本过高、字段冲突或校验失败时停止启动并保留原文件。服务停止时可在项目目录运行 `pnpm run migrate:config` 单独执行同一迁移。
+- 旧 `global.telegramAccounts` 和 `global.takeoverRouting` 移至顶层，其余字段移至 `defaultTemplate`。默认模板固定在“模板”页首位，命名模板的名称、引用和显示顺序独立管理。
+- 合并顺序：内置默认值 < `defaultTemplate` < 依次引用的 `templates` < 供应商自身配置。对象字段递归合并，数组和其他值整项替换。
 - Pi 模型目录默认缓存 24 小时，可用 `catalogCacheHours` 调整，范围 `0`–`8760`。
 
 **页面是可信管理入口，无独立登录密码。** 能打开页面或 Magpie Web 代理页面的用户可读取密钥、配置签到代码。请限制宿主与代理页面的访问权限。
@@ -82,7 +84,7 @@ npm run service -- --stop           # 停止当前用户服务
 | `protocol` | `responses`、`chat`、`anthropic` |
 | `baseURL` | API 根地址，单个或数组 |
 | `key` | 密钥、账号对象或密钥池；`apiKey` 为兼容别名 |
-| `balance` | `openai`、`sub2api`、`newapi`、`anyrouter`、`none` |
+| `balance` | 预设、自定义查询或 `false`，兼容旧字符串及布尔值 |
 | `balance_key` | 账号级余额查询凭据 |
 | `checkin` | 签到配置 |
 | `checkinCron` | 服务自动签到 Cron，默认 `5 0 * * *` |
@@ -111,7 +113,7 @@ npm run service -- --stop           # 停止当前用户服务
 | `rejectUnauthorized` | HTTPS 证书校验，默认 `true` |
 | `timeoutMs` | 请求级静默超时，默认 `120000` 毫秒；`0` 关闭 |
 | `retry` | 上游瞬时失败重试 |
-| `headers` | 固定上游请求头；全局 < 模板 < 供应商按名称覆盖 |
+| `headers` | 固定上游请求头；默认模板 < 引用模板 < 供应商按名称覆盖 |
 | `diagnostics` | 默认关闭；输出请求结构与耗时，不记录正文或凭据 |
 
 - 在「搜索与传输」中开启「将用户图片转为工具结果」后，插件在发送推理请求前为用户消息中的每张图片生成一对 `view_image` 调用和结果。调用参数 `path` 取自宿主的 `<image path="…">` 标记，缺省时用 `image-1`、`image-2` 等编号。结果直接使用请求中的图片数据。接管路由按最终选中的供应商配置和协议转换。
@@ -121,9 +123,9 @@ npm run service -- --stop           # 停止当前用户服务
   - 重试与回退：在任何响应事件之前到达的 `error` 事件按其 `status`（缺省时按 `error.code`/`type`）映射为 HTTP 状态，与 HTTP 错误一样参与 `retry` 的原地重试和 key 池切换；握手失败（超时 30 秒、非 101、代理或 TLS 错误）时同一次尝试改走 HTTP，并记录 `WEBSOCKET_UNAVAILABLE` 失败，该连接组随后 60 秒内直接走 HTTP。复用的连接在首个事件前断开时自动换新连接重发一次。
   - 握手遵循 `rejectUnauthorized`，并像 HTTP 请求一样读取 `HTTPS_PROXY`/`HTTP_PROXY`/`NO_PROXY`（仅支持 HTTP CONNECT 代理）。`stream: false` 请求读到终止事件后返回其中的 response JSON。
   - 宿主侧下游 WebSocket 经 `auth.loader.webSocket` 暴露，服务端在 `/internal/providers/<id>/accounts/<keyId>/v1/responses` 接受升级。
-- 模型列表和推理请求始终跳过 wafer-ts。余额查询默认关闭 wafer-ts，可在全局、模板或供应商中设置 `balanceUseWafer: true` 开启。开启后的余额查询和默认的签到请求通过 `wafer-ts` 的 `withWaf` 自动处理 ACW、阿里云 WAF、Baxia 与 Cloudflare 挑战。阿里云 WAF 验证码由纯 JavaScript 求解器在本地 `happy-dom` 仿真环境中处理，无需浏览器；完成后缓存同源 WAF Cookie 并重放原请求。求解请求使用内置的 Windows 桌面 Chrome UA 随机列表，读取服务启动环境中的 `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`，并按 `NO_PROXY` 跳过直连地址。Cloudflare 求解需要可选依赖 `patchright` 与 Chromium。
+- 模型列表和推理请求始终跳过 wafer-ts。余额查询默认关闭 wafer-ts，可在默认模板、引用模板或供应商中设置 `balanceUseWafer: true` 开启。开启后的余额查询和默认的签到请求通过 `wafer-ts` 的 `withWaf` 自动处理 ACW、阿里云 WAF、Baxia 与 Cloudflare 挑战。阿里云 WAF 验证码由纯 JavaScript 求解器在本地 `happy-dom` 仿真环境中处理，无需浏览器；完成后缓存同源 WAF Cookie 并重放原请求。求解请求使用内置的 Windows 桌面 Chrome UA 随机列表，读取服务启动环境中的 `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`，并按 `NO_PROXY` 跳过直连地址。Cloudflare 求解需要可选依赖 `patchright` 与 Chromium。
 - `retry` 字段：`maxRetries`、`pool.sameKeyRetries`、`pool.switchKeyRetries`、`initialDelayMs`（默认 `500`）、`maxDelayMs`（默认 `30000`）。
-- 直接请求按全局、模板声明顺序和供应商逐层应用 `headers`，同名请求头忽略大小写，后者覆盖前者。经过 wafer-ts 时忽略固定请求头和 `checkin.headers`，保留协议要求的请求头、认证、会话 Cookie 和脚本或预设显式传入的请求头。
+- 直接请求按默认模板、引用模板声明顺序和供应商逐层应用 `headers`，同名请求头忽略大小写，后者覆盖前者。经过 wafer-ts 时忽略固定请求头和 `checkin.headers`，保留协议要求的请求头、认证、会话 Cookie 和脚本或预设显式传入的请求头。
 
 ## 余额查询
 
@@ -143,6 +145,20 @@ npm run service -- --stop           # 停止当前用户服务
 - 池账号配置池级 `balance_key` 时只查询一次；否则按池内凭据去重查询并求和，最多 4 个并发。
 - 池内部分成功时显示部分余额；全部失败时不显示余额。不同凭据可能指向同一钱包，请确保单位相同且额度可相加。
 
+### 自定义余额查询
+
+默认模板、引用模板和供应商中的 `balance` 按层整体覆盖。预设写作 `{"type":"preset","preset":"openai"}`，预设 ID 见上表。关闭查询使用 `false`。旧字符串和布尔值可直接读取。
+
+自定义查询以服务权限执行。`type: "code"` 的 `source` 是异步函数体，`upload` 保存 JS 模块源码，`module` 指定相对于插件根目录的本地模块路径。模块默认导出接收 `ctx` 的函数。例如函数体可以写成
+
+```js
+const response = await ctx.fetch("wallet");
+if (!response.ok) throw new Error("读取余额失败");
+return (await response.json()).balance;
+```
+
+每个去重后的显式 `balance_key` 调用一次，返回有限数值。`ctx` 提供供应商 `id`、首个 `baseURL`、余额令牌 `key`、可选的 `userId`、`headers`、共享的 `signal` 和 `fetch(path, init?)`。相对路径按首个 API 地址解析，同源请求默认使用余额令牌的 Bearer 认证，显式传入 headers 会替换默认请求头。脚本与预设共用 60 秒超时、最多四路并发、按池汇总和部分失败处理。
+
 ## 多地址、密钥池与重试
 
 - 先试完当前 key 的全部 URL，再切换下一个 key。
@@ -151,7 +167,7 @@ npm run service -- --stop           # 停止当前用户服务
 - 地址与密钥须属于可互换的同一服务；网络断开或 5xx 可能已在上游执行，注意重复执行与计费风险。
 - fallback 顺序只保存在内存中，重载后按配置顺序重新开始。
 
-`retry` 默认关闭，可继承自 `global` 或模板：
+`retry` 默认关闭，可继承自默认模板或引用模板：
 
 ```jsonc
 "retry": {
@@ -195,10 +211,11 @@ npm run service -- --stop           # 停止当前用户服务
 
 ## 接管路由
 
-`global.takeoverRouting.enabled` 为 `true` 时，只向 Magpie 注册固定 ID 为 `advanced-provider` 的一个供应商和一个合成账号。配置只允许位于 `global`，不会被模板或供应商继承；关闭后恢复每个供应商独立注册。`providers` 中不能使用 `advanced-provider` 作为 ID。
+`takeoverRouting.enabled` 为 `true` 时，只向 Magpie 注册固定 ID 为 `advanced-provider` 的一个供应商和一个合成账号。接管路由配置位于顶层；关闭后恢复每个供应商独立注册。`providers` 中不能使用 `advanced-provider` 作为 ID。
 
 ```jsonc
-"global": {
+{
+  "version": 1,
   "takeoverRouting": {
     "enabled": true,
     "perProvider": false,
@@ -269,7 +286,9 @@ npm run service -- --stop           # 停止当前用户服务
 - `login` 可设 `credential.validateLogin: true` 在保存时检查用户名和口令。
 - `telegram: true` 启用独立的 Telegram 账号选择；`baseURLs` 可限定首个 API 根地址。
 - 入口默认导出带 `run(ctx)` 的对象，仅在签到时加载；可使用 [签到 SDK](../src/lib/checkin/sdk.ts) 的 `definePreset` 或 `definePanelPreset`。
-- Sub2API 面板登录（refresh token 换取并轮换 access token）使用 SDK 的 `openSub2ApiSession` / `connectSub2ApiSession`：首次签到刷新、401 时各刷新一次并重试一次，轮换后的令牌由宿主持久化。
+- Sub2API 面板登录使用 SDK 的 `openSub2ApiSession` / `connectSub2ApiSession`。首次签到获取令牌，401 时刷新并重试一次。服务保存签到会话，并把轮换后的 refresh token 回写到对应账号的 `cred`。
+- 升级后首次执行对应预设时，SDK 读取与当前凭据匹配的旧 `panel-auth` 会话。存在轮换值时，先以新凭据保存同一令牌对，再回写配置。NewAPI 仅更新 JSON 凭据中的 `new_api_refresh`。
+- 预设和自定义签到可调用 `ctx.saveCredential(credential)` 保存完整的账号凭据。回写与页面保存共用写入队列，只更新配置修订号，继续使用现有运行时和注册修订号。
 - NewAPI 账号口令登录（`api/status` 探测、Turnstile 拦截、`api/user/login?turnstile=`）使用 SDK 的 `newApiLogin`，凭据经 `parseNewApiAccount` 解析。
 - TypeScript 入口使用可擦除的类型语法；`npm run typecheck` 同时检查主体和预设，不生成文件。
 

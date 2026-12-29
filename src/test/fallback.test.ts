@@ -52,7 +52,7 @@ test("retry configuration validates bounds, merges through layers and stays out 
   const settings = providerSettings({ ...config, retry: { maxRetries: 2 } }, "test");
   assert.equal(settings.transportOptions.providers.test.retry, undefined);
   const merged = configurations({
-    global: { retry: { initialDelayMs: 100, pool: { sameKeyRetries: 1 } } },
+    defaultTemplate: { retry: { initialDelayMs: 100, pool: { sameKeyRetries: 1 } } },
     templates: { t: { retry: { maxDelayMs: 2000 } } },
     providers: { test: { ...config, templates: ["t"], retry: { pool: { switchKeyRetries: 3 } } } },
   })[0];

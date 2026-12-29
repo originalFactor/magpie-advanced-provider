@@ -1,3 +1,4 @@
+import { migrateOptions } from "../../lib/config-migration.ts";
 // 签到代码编辑器；配置导入/导出页面。
 import { defineComponent, ref, type PropType } from "vue";
 import { h } from "./vnode.ts";
@@ -81,7 +82,7 @@ export default defineComponent({
         if (file.size > 16 * 1024 * 1024) throw new Error("文件超过 16 MiB 限制");
         const parsed: unknown = JSON.parse(await decryptTransfer(await file.text(), currentPassword()));
         if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("最外层必须是 JSON 对象");
-        state.options = parsed as PageObject;
+        state.options = migrateOptions(parsed as PageObject);
         refreshMain();
         showStatus("配置已载入为未保存草稿。", "ok");
       } catch (error) {

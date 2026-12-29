@@ -14,7 +14,7 @@ import type { FormCtx } from "./form.ts";
 
 const L = globalThis.AutocompactLogic;
 
-export type BalanceStyle = "openai" | "sub2api" | "newapi" | "anyrouter" | "none";
+export type BalanceStyle = "openai" | "sub2api" | "newapi" | "anyrouter" | "none" | "custom";
 type CredentialSpec = { title: string } & (PagePreset["credential"] | { mode: "none" | "free"; hint?: string });
 
 const presetTitle = (preset: PagePreset) => `${preset.name}（${preset.description}）`;
@@ -113,7 +113,7 @@ export const BalanceBinding = defineComponent({
     return () => {
       const style = props.style;
       const unused = style === "none";
-      const systemToken = style === "newapi" || style === "anyrouter";
+      const systemToken = style === "newapi" || style === "anyrouter" || style === "custom";
       if (unused && props.read() === undefined) return null;
       const entry = parsed(), key = entry ? entry.key : props.read();
       const text = typeof key === "string" ? key : JSON.stringify(key);
@@ -283,7 +283,7 @@ export const KeyConfigField = defineComponent({
       const poolOnly = preset?.credential.scope === "account";
       const spec = credSpec(checkin, preset);
       const custom = customOrLegacy(checkin);
-      const registry = state.options.global?.telegramAccounts;
+      const registry = state.options.telegramAccounts;
       const memberSpec = custom ? { ...spec, hint: "池成员的 cred 单独保留，自定义签到使用池外层的 cred。" } : spec;
       const telegramIds = (custom || preset?.telegram) && registry && !globalThis.AutocompactTelegramConfig.problem(registry)
         ? (registry as { accounts: string[] }).accounts : undefined;

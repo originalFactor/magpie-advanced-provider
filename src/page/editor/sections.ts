@@ -1,4 +1,4 @@
-// 表单分区定义：全局/模板/供应商三层的字段布局（顺序按依赖排列：余额与签到先于账号）。
+// 表单分区定义：默认模板/命名模板/供应商三层的字段布局（顺序按依赖排列：余额与签到先于账号）。
 import { CONTEXT_WINDOW_PROMPT, DEFAULT_POST_COMPACTION_INPUT } from "../../lib/compaction-prompts.ts";
 
 const L = globalThis.AutocompactLogic;
@@ -55,11 +55,11 @@ export function buildSections(provider: boolean, protocol: PageProtocol | undefi
         { type: "text", path: ["name"], label: "显示名称", hint: "默认使用供应商 ID。" },
       ] : []),
       { type: "select", path: ["protocol"], label: "上游协议", options: ["responses", "chat", "anthropic"], def: "responses", rerender: true, hint: "决定请求路径：/responses、/chat/completions 或 /messages。" },
-      ...(provider ? [{ type: "templates", path: ["templates"], label: "引用模板", wide: true, hint: "按顺序覆盖全局设置，供应商自身优先。" }] : []),
+      ...(provider ? [{ type: "templates", path: ["templates"], label: "引用模板", wide: true, hint: "按顺序覆盖默认模板，供应商自身优先。" }] : []),
     ] },
     { title: "连接", desc: provider ? "上游地址、请求头与传输选项。" : "请求头、超时与传输选项。", fields: [
       ...(provider ? [{ type: "urls", path: ["baseURL"], label: "Base URL", wide: true, addLabel: "添加备用地址", placeholder: "https://example.com/v1", hint: "API 根地址（如 /v1），多个地址按顺序故障转移。" }] : []),
-      { type: "headers", path: ["headers"], label: "固定请求头", wide: true, hint: "按全局、模板、供应商顺序覆盖，经过 wafer-ts 时忽略。认证使用密钥。" },
+      { type: "headers", path: ["headers"], label: "固定请求头", wide: true, hint: "按默认模板、引用模板、供应商顺序覆盖，经过 wafer-ts 时忽略。认证使用密钥。" },
       bool(["http1Only"], "强制 HTTP/1.1", "仅对本供应商生效。", { def: false }),
       bool(["rejectUnauthorized"], "校验 HTTPS 证书", "关闭会跳过证书校验，仅用于自签名的开发环境。", { def: true }),
       { type: "int", path: ["timeoutMs"], label: "静默超时（ms）", min: 0, def: 120000, hint: "两个事件之间的最长等待，0 为不限。" },
@@ -71,12 +71,12 @@ export function buildSections(provider: boolean, protocol: PageProtocol | undefi
       { type: "int", path: ["retry", "initialDelayMs"], label: "首次退避（ms）", min: 0, max: 600000, def: 500, hint: "第 n 次重试等待 min(最大退避, 首次退避 × 2^(n-1))。" },
       { type: "int", path: ["retry", "maxDelayMs"], label: "最大退避（ms）", min: 0, max: 600000, def: 30000, hint: "单次等待上限；Retry-After 也受此限制。" },
     ] },
-    { title: "余额查询", desc: "选择余额接口样式，账号卡片里的 balance_key 随之切换。", fields: [
-      { type: "balance", path: ["balance"], label: "余额显示", def: "openai", hint: "选择余额查询接口样式；默认使用 OpenAI style。仅用于显示，不影响路由或推理。" },
+    { title: "余额查询", desc: "选择预设或编写自定义查询，按账号绑定 balance_key。", fields: [
+      { type: "balance", path: ["balance"], label: "余额显示", def: "openai", hint: "默认使用 OpenAI style。" },
       bool(["balanceUseWafer"], "通过 wafer-ts 查询余额", "开启后忽略固定请求头。AnyRouter 开启后会先访问首页获取动态 Cookie。", { def: false }),
     ] },
     { title: "供应商签到", desc: "选择签到方式，账号卡片里的 cred 随所选预设切换。", fields: [
-      { type: "checkin", path: ["checkin"], label: "签到方式", wide: true, hint: "签到策略可全局或按模板继承；签到凭据需通过每个 API key 对象的 cred 单独绑定，有凭据的账号参与签到。" },
+      { type: "checkin", path: ["checkin"], label: "签到方式", wide: true, hint: "签到策略可从默认模板和引用模板继承。签到凭据需通过每个 API key 对象的 cred 单独绑定，有凭据的账号参与签到。" },
       { type: "cron", path: ["checkinCron"], label: "签到 Cron", def: L.checkinCron.defaultExpression, wide: true, hint: "独立服务后台调度；配置签到方式及账号或池外层 cred 即启用。点击各项选择时间，或填写五段表达式。按服务本地时间执行，错过不补，失败不重试。" },
     ] },
     ...(provider ? [

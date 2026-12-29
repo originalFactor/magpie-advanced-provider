@@ -32,7 +32,7 @@ async function host(options: ProviderOptions) {
 
 function options(overrides: ProviderOptions = {}): ProviderOptions {
   return {
-    global: { takeoverRouting: { enabled: true, order: ["a", "b"], metadata: { coder: { protocol: "responses", name: "Coder", tool_call: true } } } },
+    takeoverRouting: { enabled: true, order: ["a", "b"], metadata: { coder: { protocol: "responses", name: "Coder", tool_call: true } } },
     providers: {
       a: { protocol: "responses", baseURL: "https://a.example/v1", key: "key-a", models: { coder: { id: "a-real" } } },
       b: { protocol: "responses", baseURL: "https://b.example/v1", key: "key-b", models: { coder: { id: "b-real" } } },
@@ -44,7 +44,7 @@ function options(overrides: ProviderOptions = {}): ProviderOptions {
 test("接管只注册一个供应商，公开模型从所有上游推导并应用元数据覆盖", async (t) => {
   await withMock(t, async () => new Response("unused", { status: 500 }));
   const runtimeOptions = options({
-    global: { takeoverRouting: { enabled: true, provider: { name: "统一入口" }, metadata: { coder: { protocol: "chat", name: "Coder override" } } } },
+    takeoverRouting: { enabled: true, provider: { name: "统一入口" }, metadata: { coder: { protocol: "chat", name: "Coder override" } } },
     providers: {
       a: { protocol: "responses", baseURL: "https://a.example/v1", key: "ka", models: { coder: { id: "a-real" }, onlyA: {} } },
       b: { protocol: "anthropic", baseURL: "https://b.example/v1", key: "kb", models: { coder: { id: "b-real" }, onlyB: {} } },
@@ -75,8 +75,8 @@ test("分供应商路由隔离同名模型、保留上游别名并限制失败�
     return Response.json({ id: "r", object: "response", status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: "ok" }] }] });
   });
   const runtimeOptions = options({
-    global: { takeoverRouting: { enabled: true, perProvider: true, order: ["b", "a"],
-      metadata: { coder: { name: "共享" }, "b/coder": { name: "乙模型" } } } },
+    takeoverRouting: { enabled: true, perProvider: true, order: ["b", "a"],
+      metadata: { coder: { name: "共享" }, "b/coder": { name: "乙模型" } } },
     providers: {
       a: { protocol: "responses", baseURL: "https://a.example/v1", key: "ka", models: { coder: { id: "a-real" } } },
       b: { protocol: "responses", baseURL: "https://b.example/v1", key: { id: "pool", keys: ["b1", "b2"] } },
@@ -249,13 +249,13 @@ test("previous_response_id 使用公开会话历史而不依赖上游响应 ID",
   await retireRuntime(runtimeOptions);
 });
 
-test("接管配置校验拒绝非 global 位置、保留 ID 和非法元数据", async (t) => {
+test("接管配置校验拒绝非顶层位置、保留 ID 和非法元数据", async (t) => {
   await withMock(t, async () => new Response("", { status: 500 }));
-  assert.throws(() => prepareRuntime({ global: { takeoverRouting: { enabled: true } }, templates: { t: { takeoverRouting: {} } }, providers: {} }), /只能配置在 global/);
-  assert.throws(() => prepareRuntime({ global: { takeoverRouting: { enabled: true } }, providers: { "advanced-provider": { baseURL: "https://a.example/v1", key: "k", models: [] } } }), /保留/);
-  assert.throws(() => prepareRuntime({ global: { takeoverRouting: { enabled: true, metadata: { m: { protocol: "bad" } } } }, providers: {} }), /protocol/);
-  assert.throws(() => prepareRuntime({ global: { takeoverRouting: { enabled: true, metadata: { m: { keys: ["x"] } } } }, providers: {} }), /不是支持/);
-  assert.doesNotThrow(() => prepareRuntime({ global: { takeoverRouting: { enabled: false } }, providers: { "advanced-provider": { baseURL: "https://a.example/v1", key: "k", models: ["m"] } } }));
+  assert.throws(() => prepareRuntime({ takeoverRouting: { enabled: true }, templates: { t: { takeoverRouting: {} } }, providers: {} }), /只能配置在顶层/);
+  assert.throws(() => prepareRuntime({ takeoverRouting: { enabled: true }, providers: { "advanced-provider": { baseURL: "https://a.example/v1", key: "k", models: [] } } }), /保留/);
+  assert.throws(() => prepareRuntime({ takeoverRouting: { enabled: true, metadata: { m: { protocol: "bad" } } }, providers: {} }), /protocol/);
+  assert.throws(() => prepareRuntime({ takeoverRouting: { enabled: true, metadata: { m: { keys: ["x"] } } }, providers: {} }), /不是支持/);
+  assert.doesNotThrow(() => prepareRuntime({ takeoverRouting: { enabled: false }, providers: { "advanced-provider": { baseURL: "https://a.example/v1", key: "k", models: ["m"] } } }));
 });
 
 test("流内 mid-response 失败且未配置 retry 时返回最后错误详情", async (t) => {
@@ -522,7 +522,7 @@ test("公开模型清单包含自动发现结果，发现失败的上游不阻�
     return Response.json({ data: [] });
   });
   const runtimeOptions = options({
-    global: { takeoverRouting: { enabled: true, order: ["broken", "auto", "manual"] } },
+    takeoverRouting: { enabled: true, order: ["broken", "auto", "manual"] },
     providers: {
       broken: { protocol: "responses", baseURL: "https://broken.example/v1", key: "k1" },
       auto: { protocol: "responses", baseURL: "https://auto.example/v1", key: "k2" },
@@ -547,7 +547,7 @@ test("跨协议工具调用经公开响应引用继续到同一会话", async (t
       content: [{ type: "text", text: "result 42" }], stop_reason: "end_turn", usage: { input_tokens: 2, output_tokens: 3 } });
   });
   const runtimeOptions = options({
-    global: { takeoverRouting: { enabled: true, metadata: { coder: { protocol: "responses" } } } },
+    takeoverRouting: { enabled: true, metadata: { coder: { protocol: "responses" } } },
     providers: { b: { protocol: "anthropic", baseURL: "https://b.example/v1", key: "kb", models: { coder: { id: "b-real" } } } },
   });
   const { loader } = await host(runtimeOptions);

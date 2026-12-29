@@ -4,9 +4,12 @@ import { presets } from "./checkin/registry.ts";
 import type { Policy, RequestLimit, StatefulPolicy } from "./core.ts";
 import type { JsonObject, Protocol } from "./types.ts";
 
+export type CustomScript = { type: "module" | "upload" | "code"; source: string };
+export type BalanceConfig = boolean | string | { type: "preset"; preset: string } | CustomScript;
+
 export type CheckinConfig = { timeoutMs?: number; refreshToken?: string; headers?: Record<string, string> } & (
   | { type: "preset"; preset: string }
-  | { type: "module" | "upload" | "code"; source: string }
+  | CustomScript
 );
 
 interface CredentialBinding {
@@ -78,7 +81,7 @@ export interface ProviderConfig extends JsonObject {
   telegramAccount?: string;
   credentialBindings?: CredentialBinding[];
   accountBalanceKey?: string;
-  balance?: boolean | string;
+  balance?: BalanceConfig;
   balanceUseWafer?: boolean;
   checkin?: false | CheckinConfig;
   checkinCron?: string;
@@ -394,8 +397,16 @@ export function providerStateDir(config: ProviderConfig, id = config.id!) {
   return resolve(config.stateDir ?? join(process.env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "magpie-autocompact", id));
 }
 
-export function balanceStyle(config: JsonObject): "openai" | "sub2api" | "newapi" | "anyrouter" | "none" {
+export function balanceStyle(config: JsonObject): "openai" | "sub2api" | "newapi" | "anyrouter" | "none" | "custom" {
   const value = config.balance;
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    if (value.type === "preset" && ["openai", "sub2api", "newapi", "anyrouter"].includes(value.preset)) return value.preset;
+    if (!["code", "upload", "module"].includes(value.type)) throw new Error("balance 必须指定有效预设或自定义方式");
+    if (typeof value.source !== "string" || !value.source.trim()) throw new Error("balance.source 必须是非空字符串");
+    if (value.type === "module" && /^[a-z][a-z0-9+.-]*:/i.test(value.source.trim()) && !/^[a-z]:[\\/]/i.test(value.source.trim()))
+      throw new Error("balance.source 必须是本地模块路径");
+    return "custom";
+  }
   if (value === undefined || value === true) return "openai";
   if (value === false) return "none";
   if (["openai", "sub2api", "newapi", "anyrouter", "none"].includes(value)) return value;
@@ -413,7 +424,7 @@ export function providerSettings(raw: JsonObject, id: string) {
   if (config.http1Only !== undefined && typeof config.http1Only !== "boolean") throw new Error("http1Only 必须是布尔值");
   if (config.catalogCacheHours !== undefined && (!Number.isSafeInteger(config.catalogCacheHours) || config.catalogCacheHours < 0 || config.catalogCacheHours > 8760)) throw new Error("catalogCacheHours 必须是 0–8760 的整数");
   if (config.balanceUseWafer !== undefined && typeof config.balanceUseWafer !== "boolean") throw new Error("balanceUseWafer 必须是布尔值");
-  balanceStyle(config);
+  const balance = balanceStyle(config);
   rejectProviderBalanceKey(config, id);
   if (config.credentialBindings === undefined && (config.key ?? config.apiKey) !== undefined) providerAccounts(config, id);
   if (config.accountBalanceKey !== undefined) balanceCredential(config.accountBalanceKey, `${id}.key.balance_key`);
@@ -442,7 +453,7 @@ export function providerSettings(raw: JsonObject, id: string) {
   if (config.enableAlphaSearch !== undefined && typeof config.enableAlphaSearch !== "boolean") throw new Error("enableAlphaSearch 必须是布尔值");
   if (config.enableSearch !== undefined && typeof config.enableSearch !== "boolean") throw new Error("enableSearch 必须是布尔值");
   const base = new URL(providerBaseURLs(config)[0]);
-  if (config.balance === "anyrouter" && base.href !== "https://anyrouter.top/v1/") throw new Error("AnyRouter 的首个 Base URL 必须是 https://anyrouter.top/v1");
+  if (balance === "anyrouter" && base.href !== "https://anyrouter.top/v1/") throw new Error("AnyRouter 的首个 Base URL 必须是 https://anyrouter.top/v1");
   if (config.checkin && config.checkin.type === "preset") {
     const { name, baseURLs, credential } = presets.get(config.checkin.preset)!.metadata;
     if (baseURLs && !baseURLs.includes(base.href.slice(0, -1))) throw new Error(`${name} 的首个 Base URL 必须是 ${baseURLs.join(" 或 ")}`);

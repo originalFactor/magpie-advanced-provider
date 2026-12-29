@@ -38,7 +38,7 @@ before(() => {
 
 test("Telegram application credentials never become provider or account defaults", () => {
   const telegramAccounts = { apiId: 12345, apiHash: "0123456789abcdef0123456789abcdef", accounts: ["personal"] };
-  const configs = configurations({ global: { telegramAccounts, maxMessages: 10 }, templates: { shared: { timeoutMs: 1000 } },
+  const configs = configurations({ telegramAccounts, defaultTemplate: { maxMessages: 10 }, templates: { shared: { timeoutMs: 1000 } },
     providers: { active: { templates: ["shared"], key: { keys: [{ key: "a", cred: "other" }], cred: "personal" } }, disabled: { enabled: false } } });
   for (const config of configs) {
     assert.equal(config.maxMessages, 10);
@@ -50,7 +50,7 @@ test("Telegram application credentials never become provider or account defaults
 });
 
 test("global and ordered templates merge before provider overrides", () => {
-  const options = { global: { maxMessages: 10, summary: { enabled: true, maxTokens: 100 } },
+  const options = { defaultTemplate: { maxMessages: 10, summary: { enabled: true, maxTokens: 100 } },
     templates: { base: { maxMessages: 20, summary: { maxInputChars: 500 } }, strict: { maxMessages: 30, summary: { enabled: false } } },
     providers: { test: { templates: ["base", "strict"], maxMessages: 40, summary: { maxTokens: 200 }, key: "configured-key" } } };
   assert.deepEqual(configurations(options).map(({ id, maxMessages, summary }) => ({ id, maxMessages, summary })), [{ id: "test", maxMessages: 40,
@@ -67,7 +67,7 @@ test("Agent headers pass through and configured headers override in global-templ
     return Response.json({ data: [] });
   };
   t.after(() => { globalThis.fetch = original; });
-  const hooks = await plugin.server(client, { global: { headers: { "x-layer": "global", "x-global": "global" } },
+  const hooks = await plugin.server(client, { defaultTemplate: { headers: { "x-layer": "global", "x-global": "global" } },
     templates: { base: { headers: { "x-layer": "template", "x-template": "template" } } },
     providers: { test: { templates: ["base"], baseURL: inputs.baseURL, key: "configured-key", models: ["test"],
       headers: { "x-layer": "provider", "x-provider": "provider" } } } });
@@ -114,7 +114,7 @@ test("model discovery sends the merged global-template-provider headers", async 
     return target.endsWith("/models") ? Response.json({ data: [{ id: "model-a" }] }) : Response.json({});
   };
   t.after(() => { globalThis.fetch = original; });
-  const hooks = await plugin.server(client, { global: { headers: { "x-layer": "global", "x-global": "global" } },
+  const hooks = await plugin.server(client, { defaultTemplate: { headers: { "x-layer": "global", "x-global": "global" } },
     templates: { base: { headers: { "x-layer": "template", "x-template": "template" } } },
     providers: { test: { templates: ["base"], baseURL: inputs.baseURL, key: "configured-key",
       headers: { "x-layer": "provider", "x-provider": "provider" } } } });
@@ -138,7 +138,7 @@ test("pool model discovery sends the merged headers with every key", async (t) =
     return target.endsWith("/models") ? Response.json({ data: [{ id: "model-a" }] }) : Response.json({});
   };
   t.after(() => { globalThis.fetch = original; });
-  const hooks = await plugin.server(client, { global: { headers: { "x-global": "global" } },
+  const hooks = await plugin.server(client, { defaultTemplate: { headers: { "x-global": "global" } },
     templates: { base: { headers: { "x-template": "template" } } },
     providers: { test: { templates: ["base"], baseURL: inputs.baseURL, key: { id: "pool", keys: ["key-a", "key-b"] },
       headers: { "x-provider": "provider" } } } });

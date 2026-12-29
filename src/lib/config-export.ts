@@ -13,7 +13,7 @@ function layersFor(options: ProviderOptions, id: string) {
   const provider = object(options.providers?.[id]);
   const templates = options.templates ?? {};
   const referenced = Array.isArray(provider?.templates) ? provider.templates.filter((name): name is string => typeof name === "string") : [];
-  return [options.global, ...referenced.map((name) => templates[name]), provider]
+  return [options.defaultTemplate, ...referenced.map((name) => templates[name]), provider]
     .filter((layer): layer is Record<string, unknown> => !!layer && typeof layer === "object" && !Array.isArray(layer));
 }
 
@@ -65,14 +65,17 @@ function credentialValue(seed: string, refresh: string): string {
   try {
     const value: unknown = JSON.parse(seed);
     const parsed = object(value);
-    if (parsed && typeof parsed.new_api_refresh === "string") return JSON.stringify({ ...parsed, new_api_refresh: refresh });
+    if (parsed && typeof parsed.new_api_refresh === "string") {
+      if (parsed.new_api_refresh.trim().replace(/^new_api_refresh=/i, "").split(";", 1)[0].trim() === refresh) return seed;
+      return JSON.stringify({ ...parsed, new_api_refresh: refresh });
+    }
   } catch { /* Plain refresh-token credentials are stored as strings. */ }
   return refresh;
 }
 
 export async function exportProviderOptions(saved: ProviderOptions): Promise<{ options: ProviderOptions; warnings: string[] }> {
   const options = structuredClone(saved);
-  const rotations = new Map<Location, Rotation[]>();
+  const rotations = new Map<Record<string, unknown>, { field: string; values: Rotation[] }>();
   async function collect(provider: ProviderConfig & { id: string }, baseURL: string, config: ProviderConfig, keyId: string, seed: string, member?: number) {
     const credential = seed.trim();
     if (!credential) return;
@@ -80,12 +83,14 @@ export async function exportProviderOptions(saved: ProviderOptions): Promise<{ o
     const checkin = provider.checkin;
     if (!checkin || checkin.type !== "preset") return;
     const record = await readCheckinSession({ config, providerId, baseURL, preset: checkin.preset, credential });
-    if (!record || record.refreshToken === credential) return;
+    if (!record) return;
+    const value = credentialValue(credential, record.refreshToken);
+    if (value === credential) return;
     const location = credentialLocation(options, providerId, keyId, member);
     if (!location) return;
-    const values = rotations.get(location) ?? [];
-    values.push({ providerId, value: credentialValue(credential, record.refreshToken) });
-    rotations.set(location, values);
+    const rotation = rotations.get(location.layer) ?? { field: location.field, values: [] };
+    rotation.values.push({ providerId, value });
+    rotations.set(location.layer, rotation);
   }
 
   for (const provider of configurations(saved)) {
@@ -111,13 +116,13 @@ export async function exportProviderOptions(saved: ProviderOptions): Promise<{ o
   }
 
   const warnings: string[] = [];
-  for (const [location, values] of rotations) {
+  for (const [layer, { field, values }] of rotations) {
     const distinct = new Set(values.map(({ value }) => value));
     if (distinct.size !== 1) {
       warnings.push(`共享签到凭据存在冲突，未导出轮换值：${[...new Set(values.map(({ providerId }) => providerId))].join(", ")}`);
       continue;
     }
-    location.layer[location.field] = values[0].value;
+    layer[field] = values[0].value;
   }
   return { options, warnings };
 }

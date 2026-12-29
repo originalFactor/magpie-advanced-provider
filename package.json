@@ -15,6 +15,7 @@
   "files": [
     "src/autocompact.provider.ts",
     "src/service.ts",
+    "src/scripts/migrate-config.ts",
     "src/bun.d.ts",
     "src/lib",
     "src/page",
@@ -33,6 +34,7 @@
   ],
   "scripts": {
     "service": "bun src/service.ts",
+    "migrate:config": "node --experimental-strip-types src/scripts/migrate-config.ts",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json && tsc -p tsconfig.editor.json",
     "test": "node --experimental-strip-types --test src/test/*.test.ts",
     "test:integration": "node --experimental-strip-types src/scripts/integration.ts",

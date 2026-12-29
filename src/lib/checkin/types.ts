@@ -27,6 +27,7 @@ export interface CheckinContext {
   key: string;
   keys: string[];
   credential: string;
+  saveCredential?: (credential: string) => Promise<void>;
   refreshToken: string;
   headers: Headers;
   provider: unknown;
@@ -71,3 +72,4 @@ export interface CheckinSession extends CheckinTokens {
 }
 
 export type PanelCheckin = (ctx: CheckinContext, session: CheckinSession) => Promise<CheckinResult>;
+export type RefreshCredential = (credential: string, refreshToken: string) => string;

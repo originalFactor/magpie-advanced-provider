@@ -109,15 +109,15 @@ export type Selection =
   | { kind: "templates" }
   | { kind: "overview" }
   | { kind: "failures" }
-  | { kind: "global" }
+  | { kind: "defaultTemplate" }
   | { kind: "routes" }
   | { kind: "telegram" }
   | { kind: "transfer" }
   | { kind: "template"; name: string }
   | { kind: "provider"; name: string };
-export type FormSelection = { kind: "global" } | { kind: "template"; name: string } | { kind: "provider"; name: string };
+export type FormSelection = { kind: "defaultTemplate" } | { kind: "template"; name: string } | { kind: "provider"; name: string };
 export type EntryKind = "provider" | "template";
-export type Scope = "global" | "root" | `template:${string}` | `provider:${string}`;
+export type Scope = "defaultTemplate" | "telegram" | "routes" | "root" | `template:${string}` | `provider:${string}`;
 export interface ValidationError { scope: Scope; field: string; message: string }
 
 export interface PageState {
@@ -159,7 +159,7 @@ export const chrome = reactive({
   discoveredCatalog: {} as Record<string, string[]>,
 });
 
-export const portWarning = "pagePort 仅用于启动服务和连接插件，未写入私有配置。";
+const portWarning = "pagePort 仅用于启动服务和连接插件，未写入私有配置。";
 
 export function showStatus(message: string, kind = ""): void {
   chrome.statusText = message;
@@ -171,7 +171,7 @@ export function isObj(value: unknown): value is PageObject {
 }
 
 export function scopeOf(sel: Selection): Scope {
-  if (sel.kind === "global" || sel.kind === "routes" || sel.kind === "telegram" || sel.kind === "overview" || sel.kind === "failures" || sel.kind === "transfer") return "global";
+  if (sel.kind === "defaultTemplate" || sel.kind === "routes" || sel.kind === "telegram") return sel.kind;
   if (sel.kind === "template") return `template:${sel.name}`;
   if (sel.kind === "provider") return `provider:${sel.name}`;
   return "root";
@@ -179,7 +179,7 @@ export function scopeOf(sel: Selection): Scope {
 
 export function layerOf(sel: Selection): PageObject | undefined {
   const o = state.options;
-  if (sel.kind === "global" || sel.kind === "telegram") return (o.global ??= {});
+  if (sel.kind === "defaultTemplate") return (o.defaultTemplate ??= {});
   if (sel.kind === "template") return o.templates?.[sel.name] as PageObject | undefined;
   if (sel.kind === "provider") return o.providers?.[sel.name] as PageObject | undefined;
   return undefined;
@@ -258,7 +258,7 @@ export function listFor(kind: EntryKind) {
 export function navCount(sel: Selection): number {
   if (sel.kind === "providers" || sel.kind === "templates") {
     const prefix = sel.kind === "providers" ? "provider:" : "template:";
-    return state.errors.filter((error) => error.scope.startsWith(prefix)).length;
+    return state.errors.filter((error) => error.scope.startsWith(prefix) || (sel.kind === "templates" && error.scope === "defaultTemplate")).length;
   }
   return sel.kind === "transfer" ? 0 : errorsFor(scopeOf(sel)).length;
 }
@@ -322,8 +322,8 @@ export function duplicateProvider(id: string): void {
 }
 
 function updateSummaryProvider(from: string, to?: string): void {
-  const { global, templates, providers } = state.options;
-  for (const cfg of [global, ...Object.values(templates ?? {}), ...Object.values(providers ?? {})]) {
+  const { defaultTemplate, templates, providers } = state.options;
+  for (const cfg of [defaultTemplate, ...Object.values(templates ?? {}), ...Object.values(providers ?? {})]) {
     if (!isObj(cfg?.summary) || cfg.summary.provider !== from) continue;
     if (to) cfg.summary.provider = to;
     else delete cfg.summary.provider;
@@ -394,10 +394,11 @@ export async function save(): Promise<void> {
   touch();
   if (state.errors.length) {
     const first = state.errors[0];
-    showStatus(`有 ${state.errors.length} 个问题，无法保存：${first.scope === "root" ? "" : first.scope.replace(/^[a-z]+:?/, "") + " · "}${first.field ? first.field + " " : ""}${first.message}`, "error");
     const cut = first.scope.indexOf(":"), kind = cut < 0 ? first.scope : first.scope.slice(0, cut), name = cut < 0 ? "" : first.scope.slice(cut + 1);
+    const location = [name, first.field].filter(Boolean).join(" · ");
+    showStatus("有 " + state.errors.length + " 个问题，无法保存：" + (location ? location + " " : "") + first.message, "error");
     if (kind !== "root" && (scopeOf(state.sel) !== first.scope || "name" in state.sel)) {
-      select(kind === "global" ? { kind: "global" } : kind === "template" ? { kind: "template", name } : { kind: "provider", name }, true);
+      select(kind === "defaultTemplate" || kind === "telegram" || kind === "routes" ? { kind } : kind === "template" ? { kind: "template", name } : { kind: "provider", name }, true);
     }
     return;
   }
@@ -498,5 +499,5 @@ export async function initialize(): Promise<boolean> {
 
 // 页面级 hooks 供 Telegram 页面注册（隐藏/离开时暂停或停止扫码会话）。
 declare global {
-  var AutocompactEditor: { portWarning?: string; pauseTelegram?: () => void; stopTelegram?: () => void } | undefined;
+  var AutocompactEditor: { pauseTelegram?: () => void; stopTelegram?: () => void } | undefined;
 }

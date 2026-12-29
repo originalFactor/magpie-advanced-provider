@@ -234,7 +234,7 @@ export async function loadPage(options: TestOptions, runtime: Runtime = {}): Pro
   const nav = (name: string): Shim => {
     const found = all(rootsEl.sidebar).find((el) => el.tag === "button" && el.children.some((child) => child.className === "nav-label" && child.textContent === name));
     if (found) return found;
-    const template = Object.hasOwn((options.templates ?? {}) as object, name);
+    const template = name === "默认模板" || Object.hasOwn((options.templates ?? {}) as object, name);
     nav(template ? "模板" : "供应商").fire("click");
     const row = byLabel((template ? "编辑模板 " : "编辑供应商 ") + name);
     assert.ok(row, "未找到配置项 " + name);

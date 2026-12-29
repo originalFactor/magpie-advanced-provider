@@ -63,9 +63,9 @@ function strings(value: unknown, path: string) {
 }
 
 function parseMetadata(value: unknown, alias: string): TakeoverModelMetadata {
-  const source = object(value, `global.takeoverRouting.metadata.${alias}`);
+  const source = object(value, `takeoverRouting.metadata.${alias}`);
   for (const key of Object.keys(source)) {
-    if (!METADATA_FIELDS.has(key)) throw new Error(`global.takeoverRouting.metadata.${alias}.${key} 不是支持的声明字段`);
+    if (!METADATA_FIELDS.has(key)) throw new Error(`takeoverRouting.metadata.${alias}.${key} 不是支持的声明字段`);
   }
   const result: TakeoverModelMetadata = {};
   if (source.protocol !== undefined) {
@@ -117,29 +117,29 @@ const disabled = (): TakeoverRoutingConfig => ({ enabled: false, perProvider: fa
 
 export function parseTakeoverRouting(value: unknown): TakeoverRoutingConfig {
   if (value === undefined) return disabled();
-  const source = object(value, "global.takeoverRouting");
+  const source = object(value, "takeoverRouting");
   for (const key of Object.keys(source)) {
-    if (!["enabled", "perProvider", "provider", "order", "metadata"].includes(key)) throw new Error(`global.takeoverRouting.${key} 不是支持的配置字段`);
+    if (!["enabled", "perProvider", "provider", "order", "metadata"].includes(key)) throw new Error(`takeoverRouting.${key} 不是支持的配置字段`);
   }
-  const enabled = source.enabled === undefined ? false : boolean(source.enabled, "global.takeoverRouting.enabled");
-  const perProvider = source.perProvider === undefined ? false : boolean(source.perProvider, "global.takeoverRouting.perProvider");
+  const enabled = source.enabled === undefined ? false : boolean(source.enabled, "takeoverRouting.enabled");
+  const perProvider = source.perProvider === undefined ? false : boolean(source.perProvider, "takeoverRouting.perProvider");
   const provider: TakeoverRoutingConfig["provider"] = {};
   if (source.provider !== undefined) {
-    const entry = object(source.provider, "global.takeoverRouting.provider");
-    for (const key of Object.keys(entry)) if (key !== "name") throw new Error(`global.takeoverRouting.provider.${key} 不是支持的声明字段`);
-    if (entry.name !== undefined) provider.name = nonEmpty(entry.name, "global.takeoverRouting.provider.name");
+    const entry = object(source.provider, "takeoverRouting.provider");
+    for (const key of Object.keys(entry)) if (key !== "name") throw new Error(`takeoverRouting.provider.${key} 不是支持的声明字段`);
+    if (entry.name !== undefined) provider.name = nonEmpty(entry.name, "takeoverRouting.provider.name");
   }
   const order: string[] = [];
   if (source.order !== undefined) {
     if (!Array.isArray(source.order) || source.order.some((entry) => typeof entry !== "string" || !entry.trim())) {
-      throw new Error("global.takeoverRouting.order 必须是供应商 ID 字符串数组");
+      throw new Error("takeoverRouting.order 必须是供应商 ID 字符串数组");
     }
     for (const entry of source.order) if (!order.includes(entry.trim())) order.push(entry.trim());
   }
   const metadata = new Map<string, TakeoverModelMetadata>();
   if (source.metadata !== undefined) {
-    for (const [alias, entry] of Object.entries(object(source.metadata, "global.takeoverRouting.metadata"))) {
-      if (!alias.trim()) throw new Error("global.takeoverRouting.metadata 的模型别名不能为空");
+    for (const [alias, entry] of Object.entries(object(source.metadata, "takeoverRouting.metadata"))) {
+      if (!alias.trim()) throw new Error("takeoverRouting.metadata 的模型别名不能为空");
       metadata.set(alias, parseMetadata(entry, alias));
     }
   }

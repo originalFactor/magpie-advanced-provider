@@ -534,7 +534,6 @@ details:not(.card):not(.model):not(.override-card) > summary { color: var(--mute
 details:not(.card):not(.model):not(.override-card) > summary:hover { color: var(--foreground); }
 details textarea { margin-top: 8px; }
 
-.config-notices { margin-bottom: 14px; }
 .notice {
   display: flex;
   align-items: flex-start;
@@ -549,21 +548,6 @@ details textarea { margin-top: 8px; }
 }
 .notice.muted { border-color: var(--border); color: var(--muted-foreground); background: color-mix(in srgb, var(--card) 70%, transparent); }
 .notice > .icon { margin-top: 1px; }
-.jump { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
-.chip-link {
-  height: 26px;
-  padding: 0 10px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  color: var(--muted-foreground);
-  background: color-mix(in srgb, var(--card) 72%, transparent);
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 24px;
-  transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
-}
-.chip-link:hover { color: var(--primary); border-color: color-mix(in srgb, var(--primary) 45%, transparent); background: var(--accent); }
-.chip-link:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
 
 /* ---------- 列表、账号绑定与密钥池 ---------- */
 .models { display: flex; flex-direction: column; gap: 10px; }
@@ -929,7 +913,6 @@ details code, details .hint code { padding: 1px 4px; border-radius: 4px; backgro
   .model-toolbar.add { align-items: stretch; }
   .model-toolbar.add input { flex-basis: 100%; }
   .route-row { align-items: flex-start; }
-  .jump { gap: 4px; }
   .brand h1 { font-size: 14px; }
   .topbar { flex-wrap: wrap; }
   .top-actions { width: 100%; justify-content: flex-start; }

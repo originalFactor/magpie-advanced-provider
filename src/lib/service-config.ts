@@ -1,8 +1,10 @@
+import { ConfigMigrationError, configVersion, migrateOptions } from "./config-migration.ts";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ensurePrivateDirectory, securePrivateFile } from "./private-files.ts";
-import { prepareRuntime, type ProviderOptions, type ProviderRuntime } from "./provider-runtime.ts";
+import { configurations, parseVirtualPoolKeyId, prepareRuntime, resolveVirtualPoolAccount, type ProviderOptions, type ProviderRuntime } from "./provider-runtime.ts";
+import { providerAccounts, type ProviderAccount } from "./provider-config.ts";
 import { writePrivateFile, PrivateWriteError } from "./session-store.ts";
 import { serviceDirectory } from "./service-contract.ts";
 import { exportProviderOptions } from "./config-export.ts";
@@ -18,15 +20,24 @@ export class ConfigurationError extends Error {
 function importedOptions(value: unknown): ProviderOptions {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new ConfigurationError(422, "配置校验失败，请检查配置");
   const { pagePort: _port, ...input } = value as ProviderOptions;
-  const options = structuredClone(input);
+  const options = structuredClone(migrateOptions(input)) as ProviderOptions;
   const strip = (layer: unknown) => {
     if (layer && typeof layer === "object" && !Array.isArray(layer)) delete (layer as Record<string, unknown>).advancedAutoCheckin;
   };
-  strip(options.global);
+  strip(options.defaultTemplate);
   for (const layers of [options.templates, options.providers]) {
     if (layers && typeof layers === "object" && !Array.isArray(layers)) for (const layer of Object.values(layers)) strip(layer);
   }
   return options;
+}
+
+async function persistOptions(path: string, options: ProviderOptions): Promise<void> {
+  try {
+    await writePrivateFile(path, JSON.stringify(options, null, 2) + "\n");
+  } catch (error) {
+    if (!(error instanceof PrivateWriteError && error.committed)) throw error;
+    console.warn("[advanced-provider] 配置已提交，目录同步失败");
+  }
 }
 
 export async function readOptions(directory: string): Promise<ProviderOptions> {
@@ -34,13 +45,15 @@ export async function readOptions(directory: string): Promise<ProviderOptions> {
   try {
     await ensurePrivateDirectory(directory);
     try { await securePrivateFile(path); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return { providers: {} }; throw error; }
-    const options = importedOptions(JSON.parse(await readFile(path, "utf8")));
+    catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return { version: configVersion, providers: {} }; throw error; }
+    const raw = JSON.parse(await readFile(path, "utf8"));
+    const options = importedOptions(raw);
     // Preparation is side-effect free; callers receive the layered JSON.
     prepareRuntime(options);
+    if (raw.version !== configVersion) await persistOptions(path, options);
     return options;
   } catch (error) {
-    const category = error instanceof SyntaxError ? "JSON 无效" : error instanceof ConfigurationError ? "配置无效"
+    const category = error instanceof ConfigMigrationError ? error.message : error instanceof SyntaxError ? "JSON 无效" : error instanceof ConfigurationError ? "配置无效"
       : ["EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "") ? "权限错误" : "读取或校验失败";
     throw new Error(`${path}：${category}`);
   }
@@ -61,14 +74,60 @@ export interface ServiceState {
   close(): Promise<void>;
 }
 
+function withCheckinCredential(options: ProviderOptions, account: ProviderAccount, previous: string, credential: string): ProviderOptions {
+  const id = account.config.id;
+  const effective = configurations(options).find(provider => provider.id === id)!;
+  const target = parseVirtualPoolKeyId(account.keyId);
+  const accounts = providerAccounts(effective, id);
+  const index = accounts.findIndex(item => item.keyId === (target?.keyId ?? account.keyId));
+  const resolved = target ? resolveVirtualPoolAccount(effective, id, account.keyId) : accounts[index];
+  if (!resolved || (resolved.config.cred ?? "") !== previous) throw new ConfigurationError(409, "签到凭据已被修改");
+
+  const source = effective.key ?? effective.apiKey;
+  const entries = structuredClone(Array.isArray(source) ? source : [source]);
+  const entry = entries[index]!;
+  if (target) {
+    if (typeof entry !== "object" || !("keys" in entry)) throw new ConfigurationError(409, "签到账号池已被修改");
+    // Virtual slots enumerate unique API keys; the first matching binding owns its credential.
+    const member = entry.keys.findIndex(value =>
+      (typeof value === "string" ? value : value.key).trim() === resolved.config.key);
+    const binding = entry.keys[member];
+    entry.keys[member] = typeof binding === "string" ? { key: binding, cred: credential } : { ...binding, cred: credential };
+  } else {
+    entries[index] = typeof entry === "string" ? { key: entry, cred: credential } : { ...entry, cred: credential };
+  }
+  const key = Array.isArray(source) ? entries : entries[0];
+  const provider = { ...options.providers![id] };
+  if (effective.key !== undefined) provider.key = key;
+  if (effective.apiKey !== undefined) provider.apiKey = key;
+  return { ...options, providers: { ...options.providers, [id]: provider } };
+}
+
 export async function createServiceState(directory: string, logins: TelegramLogins): Promise<ServiceState> {
   const options = await readOptions(directory);
-  const makeRuntime = (value: ProviderOptions) => prepareRuntime(value, { requestHistoryFile: join(directory, "request-history", "requests.sqlite") });
-  let current: ServiceSnapshot = { options, revision: randomUUID(), registrationRevision: randomUUID(), runtime: makeRuntime(options) };
   let pending = Promise.resolve();
   let closing = false, activated = false;
+  const enqueue = <T>(write: () => Promise<T>): Promise<T> => {
+    const operation = pending.then(write);
+    pending = operation.then(() => {}, () => {});
+    return operation;
+  };
+  const path = join(directory, "options.json");
+  const makeRuntime = (value: ProviderOptions): ProviderRuntime => {
+    const runtime = prepareRuntime(value, { requestHistoryFile: join(directory, "request-history", "requests.sqlite"),
+      saveCheckinCredential: (account, previous, credential, signal) => enqueue(async () => {
+        signal.throwIfAborted();
+        if (closing || current.runtime !== runtime) throw new ConfigurationError(409, "签到配置已更新或服务正在停止");
+        const options = withCheckinCredential(current.options, account, previous, credential);
+        await persistOptions(path, options);
+        current = { ...current, options, revision: randomUUID() };
+      }),
+    });
+    return runtime;
+  };
+  let current: ServiceSnapshot = { options, revision: randomUUID(), registrationRevision: randomUUID(), runtime: makeRuntime(options) };
   const retired = new Set<Promise<void>>();
-  logins.configure(options.global?.telegramAccounts);
+  logins.configure(options.telegramAccounts);
   return {
     get current() { return current; },
     async exportOptions() {
@@ -78,33 +137,28 @@ export async function createServiceState(directory: string, logins: TelegramLogi
     },
     activate() { activated = true; current.runtime.activate(); },
     save(input, revision) {
-      const operation = pending.then(async () => {
+      return enqueue(async () => {
         if (closing) throw new ConfigurationError(503, "服务正在停止");
         if (revision !== current.revision) throw new ConfigurationError(409, "配置已被修改，请复制草稿后刷新页面");
         let options: ProviderOptions, runtime: ProviderRuntime;
         try { options = importedOptions(input); runtime = makeRuntime(options); }
         catch { throw new ConfigurationError(422, "配置校验失败，请检查配置"); }
         try {
-          await writePrivateFile(join(directory, "options.json"), JSON.stringify(options, null, 2) + "\n");
-        } catch (error) {
-          if (!(error instanceof PrivateWriteError && error.committed)) {
-            await runtime.retire();
-            throw new ConfigurationError(500, "私有配置保存失败");
-          }
-          console.warn("[advanced-provider] 配置已提交，目录同步失败");
+          await persistOptions(path, options);
+        } catch {
+          await runtime.retire();
+          throw new ConfigurationError(500, "私有配置保存失败");
         }
         const old = current.runtime;
         const registrationChanged = old.registrationShape !== runtime.registrationShape;
         current = { options, revision: randomUUID(), registrationRevision: registrationChanged ? randomUUID() : current.registrationRevision, runtime };
-        logins.configure(options.global?.telegramAccounts);
+        logins.configure(options.telegramAccounts);
         const retiring = old.retire();
         retired.add(retiring);
         retiring.finally(() => retired.delete(retiring)).catch(() => {});
         if (activated) runtime.activate();
         return { options: structuredClone(options), revision: current.revision, registrationChanged };
       });
-      pending = operation.then(() => {}, () => {});
-      return operation;
     },
     async close() {
       closing = true;

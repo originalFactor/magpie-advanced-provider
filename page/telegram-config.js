@@ -1,7 +1,7 @@
 globalThis.AutocompactTelegramConfig = {
   problem(value) {
     if (value === undefined) return;
-    const path = "global.telegramAccounts";
+    const path = "telegramAccounts";
     if (!value || typeof value !== "object" || Array.isArray(value)
       || Object.keys(value).some((key) => !["apiId", "apiHash", "accounts"].includes(key))) {
       return `${path} 必须是只包含 apiId、apiHash、accounts 的对象`;

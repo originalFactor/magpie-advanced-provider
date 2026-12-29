@@ -6,39 +6,41 @@
 {
   // 独立服务仅监听 127.0.0.1，默认 37461；pagePort 只写在 Magpie 插件 options 中。
   // 使用整数型 ID 或模板名时，配置页按需生成 pageEntryOrder，记录 providers 或 templates 的显示顺序。
-  // 可选：所有供应商共用的设置。单个供应商中的同名选项优先于此处；未设置时使用插件默认值。
-  // 适合放置压缩策略、超时、诊断等通用选项；不要在此配置 baseURL、key/apiKey、models 或 name。
-  "global": {
-    // 仅限全局：个人账号共用来自 my.telegram.org 的应用凭据。账号 ID 不是手机号，API Hash 会写入配置。
-    // "telegramAccounts": { "apiId": 12345, "apiHash": "0123456789abcdef0123456789abcdef", "accounts": ["personal", "work"] },
-    // 保存后，在侧栏 Telegram Accounts 页面点击扫码登录，用 Telegram → 设置 → 设备 → 连接桌面设备扫码。
-    // 明文 HTTP 会暴露配置、二维码和两步验证密码；仅在可信网络使用，建议 HTTPS。不要把会话或密码写进配置。
-    // 会话明文保存在宿主 $XDG_STATE_HOME/magpie-autocompact/_telegram/（默认 ~/.local/state 下），迁移后重新扫码。
-    // 删除或改名前可先清除本机登录；撤销授权请到 Telegram 设备管理。改名后更新 Keyruo 或 iOSAI 的 telegramAccount 或自定义签到的 cred。
+  // 配置迁移版本。服务启动时自动迁移无版本的旧配置。
+  "version": 1,
+  // 仅限顶层：个人账号共用来自 my.telegram.org 的应用凭据。账号 ID 不是手机号，API Hash 会写入配置。
+  // "telegramAccounts": { "apiId": 12345, "apiHash": "0123456789abcdef0123456789abcdef", "accounts": ["personal", "work"] },
+  // 保存后，在侧栏 Telegram Accounts 页面点击扫码登录，用 Telegram → 设置 → 设备 → 连接桌面设备扫码。
+  // 明文 HTTP 会暴露配置、二维码和两步验证密码；仅在可信网络使用，建议 HTTPS。不要把会话或密码写进配置。
+  // 会话明文保存在宿主 $XDG_STATE_HOME/magpie-autocompact/_telegram/（默认 ~/.local/state 下），迁移后重新扫码。
+  // 删除或改名前可先清除本机登录；撤销授权请到 Telegram 设备管理。改名后更新 Keyruo 或 iOSAI 的 telegramAccount 或自定义签到的 cred。
+
+  // 可选：接管路由，只向 Magpie 注册固定 ID 为 advanced-provider 的一个供应商。
+  // 默认合并同名模型。perProvider 开启后公开 responses-main/coder 等完整 ID，metadata 也按完整 ID 匹配。
+  // 分供应商模式保留并忽略 order，只在指定供应商内尝试账号和 key。
+  // order 是启用供应商的偏好顺序；未列出或未知的条目忽略，其余按 providers 定义顺序追加。
+  // metadata 按公开模型别名覆盖向 Magpie 声明的字段；未覆盖字段取优先级最高的候选声明。
+  // 同一别名的不同供应商可以协议和实际模型 ID 不同，服务会转换协议并替换 model。
+  // 转换仅支持消息推理与函数工具；原生压缩/搜索/生图接口或无法无损表示的字段会跳过该候选或明确报错。
+  // 会话优先绑定到上次成功的具体 key（即使后续调整顺序），失败时尝试其他候选并在成功后改绑。
+  // 切换候选可能重复执行上游请求；任一候选返回 2xx 或打开流后不会切换。
+  // "takeoverRouting": {
+  //   "enabled": true,
+  //   "perProvider": false,
+  //   "provider": { "name": "高级供应商" },
+  //   "order": ["responses-main"],
+  //   "metadata": {
+  //     "coder": { "protocol": "responses", "name": "统一编程模型", "tool_call": true }
+  //   }
+  // },
+
+  // 模板页首项为默认模板，所有供应商固定继承，随后按顺序应用引用模板和供应商自身配置。
+  "defaultTemplate": {
     // "maxMessages": 80,
     // "compactionTargetRatio": 0.5,
     // "timeoutMs": 120000,
     // "catalogCacheHours": 24, // Pi catalog 缓存时长，默认 24 小时；0 表示每次请求时刷新
     // "enablePack": true,
-
-    // 可选：接管路由，只向 Magpie 注册固定 ID 为 advanced-provider 的一个供应商。
-    // 默认合并同名模型。perProvider 开启后公开 responses-main/coder 等完整 ID，metadata 也按完整 ID 匹配。
-    // 分供应商模式保留并忽略 order，只在指定供应商内尝试账号和 key。
-    // order 是启用供应商的偏好顺序；未列出或未知的条目忽略，其余按 providers 定义顺序追加。
-    // metadata 按公开模型别名覆盖向 Magpie 声明的字段；未覆盖字段取优先级最高的候选声明。
-    // 同一别名的不同供应商可以协议和实际模型 ID 不同，服务会转换协议并替换 model。
-    // 转换仅支持消息推理与函数工具；原生压缩/搜索/生图接口或无法无损表示的字段会跳过该候选或明确报错。
-    // 会话优先绑定到上次成功的具体 key（即使后续调整顺序），失败时尝试其他候选并在成功后改绑。
-    // 切换候选可能重复执行上游请求；任一候选返回 2xx 或打开流后不会切换。
-    // "takeoverRouting": {
-    //   "enabled": true,
-    //   "perProvider": false,
-    //   "provider": { "name": "高级供应商" },
-    //   "order": ["responses-main"],
-    //   "metadata": {
-    //     "coder": { "protocol": "responses", "name": "统一编程模型", "tool_call": true }
-    //   }
-    // }
   },
   // 可选：按用途复用配置片段。provider.templates 中从左到右依次覆盖；provider 自身配置优先级最高。
   "templates": {
@@ -73,7 +75,7 @@
       //   "balance_key": "{\"key\":\"replace-with-system-token\",\"user_id\":12345}" },
       // JSON 内 user_id 可省略；填写时为正安全整数或数字字符串。NewAPI / AnyRouter 不回退模型 key。
       // 池级 balance_key 优先于池内绑定；留空或省略时逐 key 使用池内绑定的 balance_key 或 API key。
-      // 供应商、全局和模板不配置独立 balance_key；多个余额令牌分别绑定对应账号或池内密钥。
+      // 供应商、默认模板和引用模板不配置独立 balance_key；多个余额令牌分别绑定对应账号或池内密钥。
       // 启用签到时用对象绑定凭据，例如 { "id": "primary", "key": "replace-with-key", "cred": "replace-with-web-token-or-cookie" }。
       // 自定义签到把单账号或池外层 cred 去首尾空白后精确匹配全局账号 ID；不使用池内 cred，不默认选择账号。
       // "key": { "key": "example-key", "cred": "personal" },
@@ -187,7 +189,7 @@
       "enableWebSocket": false,
 
       // Magpie 原生余额获取方式："openai"（默认）/ "sub2api" / "newapi" / "anyrouter" / "none"（不获取，返回空余额窗口）。
-      // 兼容旧布尔配置：true = "openai"，false = "none"；支持全局、模板及供应商覆盖。
+      // 兼容旧布尔配置：true = "openai"，false = "none"；支持默认模板、引用模板及供应商覆盖。
       // OpenAI style：查询 /v1/dashboard/billing/subscription 与 usage，兼容根路径 /dashboard/billing/...。
       // 余额 = hard_limit_usd - total_usage / 100；单位与范围由上游决定。
       // Sub2API style：查询 API 根地址下的 GET usage（通常 /v1/usage），使用 API key Bearer 认证，读取 remaining，不除以 100。
@@ -203,7 +205,10 @@
       // 最多 4 个凭据并发，共享 60 秒超时；不查询备用地址。
       // 部分失败显示“余额（部分）”及成功数/总数，全部失败不显示数值；不修改推理 fallback 队列，不影响注册、推理或路由。
       // 按令牌与用户 ID 组合去重；不同凭据仍可能指向同钱包并重复计数，请确保额度可相加且单位相同；不做钱包去重。
-      "balance": "openai",
+      // 可选预设 openai、sub2api、newapi、anyrouter。关闭查询用 false。
+      // 自定义查询需配置账号的 balance_key。函数体示例：
+      // "balance": { "type": "code", "source": "const res = await ctx.fetch('wallet'); return (await res.json()).balance;" },
+      "balance": { "type": "preset", "preset": "openai" },
       // 仅控制余额查询。签到脚本和预设默认使用 wafer-ts，模型列表和推理请求始终跳过 wafer-ts。
       "balanceUseWafer": false,
 
@@ -232,11 +237,11 @@
       // "key": { "key": "replace-with-api-key", "cred": "replace-with-access-token" },
       // 自动续期可填写 JSON 字符串，new_api_refresh 为可选 Cookie 值，仅在收到 401 后使用：
       // "key": { "key": "replace-with-api-key", "cred": "{\"access_token\":\"replace-with-access-token\",\"new_api_refresh\":\"replace-with-refresh-cookie\"}" },
-      // 读取本月签到状态，仅在今日未签到时提交一次；轮换后的令牌保存在私有 stateDir/checkin/。
+      // 读取本月签到状态，仅在今日未签到时提交一次。轮换后的 refresh cookie 回写到 cred 的 new_api_refresh 字段。
       // "checkin": { "type": "preset", "preset": "newapi", "timeoutMs": 15000 },
       // apikey.casa 每日签到使用对应 key 对象的 cred（网页 refresh token）；首次签到及明确 401 时获取/续期 access token，轮换令牌写入私有 stateDir/checkin/：
       // "checkin": { "type": "preset", "preset": "apikey-casa", "timeoutMs": 15000 },
-      // 查询同源 /api/v1/redeem/checkin，未签到且有奖励时领取；不携带推理认证或 Cookie，不回写配置。
+      // 查询同源 /api/v1/redeem/checkin，未签到且有奖励时领取。请求省略推理认证和 Cookie。轮换后的 refresh token 回写到对应 cred。
       // Zenshi 每日签到和点数宝箱：对应 key 对象的 cred 填写网页 Cookie（zenshi_session=…），仅向 https://zenshi.cc.cd 发送会话 Cookie；签到前校验已连接平台账户和今日状态，提交后回读确认，再开启最多 20 次免费机会。不购买机会；每个签到/宝箱提交均有北京时间自然日防重标记，结果未知时不重发；API Key 登录不支持。
       // "checkin": { "type": "preset", "preset": "zenshi", "timeoutMs": 15000 },
       // OmniAI 使用对应 key 对象的 cred（refresh token），自动获取并续期 access token，令牌对写入私有 stateDir/checkin/：
@@ -244,7 +249,7 @@
       // 访问同源 /api/v1/auth/refresh 与 /api/checkin；不自动网页登录。refresh token 失效后需手动更新配置。
       // OpenMinds 每日补满：首个 baseURL 须为 https://openminds.one；对应 key 对象的 cred 填官网 refresh token（不是聊天 API key）。
       // 固定访问 https://openminds.one 的 /api/v1/auth/refresh、/claim/api/status、/claim/api/daily；仅活动开启、今日未领且可补金额至少 $0.01 时提交一次。
-      // 结果不明时不重发，只回读状态确认；轮换令牌写入私有 stateDir/checkin/，不回写配置。
+      // 结果不明时只回读状态确认。轮换后的 refresh token 回写到对应 cred。
       // "checkin": { "type": "preset", "preset": "openminds", "timeoutMs": 15000 },
       // 12ZX 每日签到并兑换公益站额度：首个 baseURL 须为 12zx.net；对应 key 对象的 cred 填 12zx.net 官网 Cookie（不是 sk- 模型令牌）。
       // 先判断今日是否已签到，再提交一次 /api/users/me/checkin，随后调用 /api/user/exchange 兑换 public-ai；兑换带 requestId 并落盘，结果未知时不重复扣减。

@@ -68,8 +68,9 @@ flowchart LR
 ```
 
 - 签到默认经过 wafer-ts，忽略配置中的 `headers` 和 `checkin.headers`。
-- 网页 refresh token 预设首次签到时换取 access token，轮换后的令牌保存在 `stateDir/checkin/`，不回写配置。该目录含明文令牌，请限制访问权限。
-- NewAPI通用要求首个 Base URL 使用 HTTPS，`cred` 直接填写 `access_token`（可带 `Bearer ` 前缀），使用 `/api/user/checkin` 查询状态和签到。自动续期时填写 JSON 字符串 `{"access_token":"…","new_api_refresh":"…"}`，`new_api_refresh` 为可选 Cookie 值，仅在收到 401 后调用 `/api/user/auth/refresh`；轮换后的令牌保存在私有签到状态。
+- 网页 refresh token 预设首次签到时换取 access token，令牌对保存在私有的 `stateDir/checkin/`。服务把轮换后的 refresh token 写回账号的 `cred`，导出的配置包含新值。
+- 升级后首次手动或定时执行对应签到时，服务会把匹配的旧签到会话中的 refresh token 回写到该账号的 `cred`。仍有效的 access token 会继续使用。回写期间 gateway 和插件继续运行。
+- NewAPI通用要求首个 Base URL 使用 HTTPS，`cred` 直接填写 `access_token`（可带 `Bearer ` 前缀），使用 `/api/user/checkin` 查询状态和签到。自动续期时填写 JSON 字符串 `{"access_token":"…","new_api_refresh":"…"}`，`new_api_refresh` 为可选 Cookie 值，仅在收到 401 后调用 `/api/user/auth/refresh`。轮换时服务更新 `cred` 中的 `new_api_refresh`，新的 access token 继续保存在私有签到会话中。
 - refresh token 失效后，重新登录站点并更新对应账号的 `cred`。
 - Zenshi 每次最多开启 20 次免费宝箱，不购买额外机会。
 - Jarvis 登录接口受 Turnstile 保护，只使用网页 refresh token 换取 access token 并保存轮换令牌。
@@ -104,10 +105,11 @@ flowchart LR
 
 ## Telegram 账号
 
-Keyruo、iOSAI 和自定义签到可使用个人 Telegram 账号。所有账号共用一套应用凭据，不支持机器人登录。仅配置在 `global`：
+Keyruo、iOSAI 和自定义签到可使用个人 Telegram 账号。所有账号共用一套应用凭据，不支持机器人登录。在配置顶层设置 `telegramAccounts`：
 
 ```json
 {
+  "version": 1,
   "telegramAccounts": {
     "apiId": 12345,
     "apiHash": "0123456789abcdef0123456789abcdef",
@@ -165,6 +167,7 @@ Keyruo、iOSAI 和自定义签到可使用个人 Telegram 账号。所有账号�
 | `baseURL` / `baseURLs` | 首个 API 地址和全部地址 |
 | `key` / `keys` | 首个推理密钥和密钥池 |
 | `credential` | 当前账号绑定的 `cred`，省略为 `""` |
+| `saveCredential(credential)` | 服务内可用的异步回写接口，持久化当前签到账号的完整 `cred` 字符串 |
 | `telegram` | 仅匹配全局账号时提供 |
 | `headers` | 首个密钥的认证信息和协议所需的请求头 |
 | `signal` | 超时或结束时取消的 `AbortSignal` |
@@ -173,6 +176,8 @@ Keyruo、iOSAI 和自定义签到可使用个人 Telegram 账号。所有账号�
 | `refreshToken` | 可选的 `checkin.refreshToken` |
 
 `ctx.fetch` 的相对地址基于首个 API 根路径，`/` 开头基于站点根目录。
+
+`await ctx.saveCredential(newRefreshToken)` 可以替换直接存放 refresh token 的 `cred`。对于 JSON 凭据，请传入更新后的完整 JSON 字符串。回写会更新配置修订号，继续使用当前服务运行时和宿主注册。继承的账号列表首次回写时会在当前供应商下生成账号配置覆盖。
 
 `ctx.telegram` 只提供以下操作，消息格式为 `{ id, text, out, buttons }`；不会把客户端、授权或回调数据交给脚本。
 
