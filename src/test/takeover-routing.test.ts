@@ -139,6 +139,64 @@ test("首选 key 精确到池中的单把密钥，失败后回退并在成功后
   await retireRuntime(runtimeOptions);
 });
 
+test("Chat 转 Responses 生成 Codex 身份，候选回退到原生 Chat 时恢复原始请求", async (t) => {
+  const calls: { headers: Headers; body: any }[] = [];
+  await withMock(t, async (url, init) => {
+    if (init?.method !== "POST") return Response.json({ data: [] });
+    calls.push({ headers: new Headers(init.headers), body: JSON.parse(String(init.body)) });
+    if (String(url).startsWith("https://a.example/")) return Response.json({ error: { message: "retry" } }, { status: 502 });
+    return Response.json({ id: "r", model: "coder", choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }] });
+  });
+  const { loader } = await host(options({ providers: {
+    a: { protocol: "responses", baseURL: "https://a.example/v1", key: "ka", useCodexHeaders: true, stripSubagent: true, models: ["coder"] },
+    b: { protocol: "chat", baseURL: "https://b.example/v1", key: "kb", models: ["coder"] },
+  } }));
+  const messages = [{ role: "system", content: "rules" }, { role: "user", content: "hello" }];
+  const response = await loader.fetch(loader.baseURL + "/chat/completions", { method: "POST",
+    headers: { "session-id": "parent", "thread-id": "child", "x-openai-subagent": "collab_spawn" },
+    body: JSON.stringify({ model: "coder", messages, stream: false }) });
+  assert.equal(response.status, 200);
+  await response.text();
+  const [a, b] = calls;
+  const id = a.headers.get("session-id");
+  assert.ok(id && !["parent", "child"].includes(id));
+  assert.equal(a.body.client_metadata.session_id, id);
+  assert.equal(a.body.prompt_cache_key, id);
+  assert.equal(a.body.input[0].role, "developer");
+  assert.equal(a.body.store, false);
+  assert.equal(a.body.stream, false);
+  assert.equal(b.headers.get("session-id"), "parent");
+  assert.equal(b.headers.get("originator"), null);
+  assert.equal(b.body.client_metadata, undefined);
+  assert.deepEqual(b.body.messages, messages);
+});
+
+test("接管路由在跨协议过滤子代理头前识别子线程", async (t) => {
+  const seen: Headers[] = [];
+  await withMock(t, async (_, init) => {
+    if (init?.method === "POST") seen.push(new Headers(init.headers));
+    return Response.json({ id: "m", type: "message", role: "assistant", model: "coder",
+      content: [{ type: "text", text: "ok" }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } });
+  });
+  const { loader } = await host(options({ providers: {
+    a: { protocol: "anthropic", baseURL: "https://a.example/v1", key: "ka", stripSubagent: true, models: ["coder"] },
+  }, takeoverRouting: { enabled: true, order: ["a"] } }));
+  for (const child of [true, true, false]) {
+    const response = await loader.fetch(loader.baseURL + "/responses", { method: "POST", headers: {
+      "content-type": "application/json", "session-id": "root", "thread-id": "thread",
+      ...(child ? { "x-openai-subagent": "collab_spawn" } : {}),
+    }, body: JSON.stringify({ model: "coder", input: "hey" }) });
+    assert.equal(response.status, 200);
+    await response.text();
+  }
+  const id = seen[0].get("session-id");
+  assert.ok(id && id !== "root" && id !== "thread");
+  assert.equal(seen[0].get("thread-id"), id);
+  assert.equal(seen[0].has("x-openai-subagent"), false);
+  assert.equal(seen[1].get("session-id"), id);
+  assert.equal(seen[2].get("session-id"), "root");
+});
+
 test("跨协议请求改写模型 ID 并把响应转换回公开协议", async (t) => {
   const image = { type: "input_image", image_url: "data:image/png;base64,AAAA" };
   const seen: { url: string; body: any }[] = [];
@@ -479,7 +537,13 @@ test("接管路由失败记录覆盖 network/http/mid-response 并脱敏", async
     assert.match(failure.accountId, /^(a|b|c)\/key-1:[0-9a-f]+$/);
     assert.equal(failure.method, "POST");
     assert.match(failure.url, /internal\/providers\/advanced-provider\/accounts\/takeover\/v1\/responses$/);
+    assert.equal(failure.inboundHeaders?.authorization, "[REDACTED]");
+    assert.equal(JSON.parse(failure.inboundBody!).model, "coder");
     assert.equal(failure.requestHeaders?.authorization, "[REDACTED]");
+    assert.equal(JSON.parse(failure.requestBody!).model, failure.accountId[0] + "-real");
+    assert.equal(failure.gatewayStatus, 503);
+    assert.deepEqual(JSON.parse(failure.gatewayBody!), body);
+    if (failure.error === "network_error") assert.equal(failure.responseBody, null);
   }
   const serialized = JSON.stringify(takeover);
   assert.doesNotMatch(serialized, /secret-key-a|secret-key-b|secret-key-c|client-token/);

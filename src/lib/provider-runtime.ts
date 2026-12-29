@@ -1,6 +1,8 @@
 import { inferenceProtocol, selectProtocol } from "./protocols.ts";
 import { parseInferenceRequest, encodeInferenceRequest, TranslationError } from "./protocol-translate.ts";
 import { readText } from "./session-http.ts";
+import { providerIR, ProjectedRequest } from "./codex-ir.ts";
+import { applyHeaderOverrides } from "./session-identity.ts";
 import { outboundHeaders, parseGateway } from "./gateway-fields.ts";
 import { RefreshCache } from "./refresh-cache.ts";
 import { createHash } from "node:crypto";
@@ -22,6 +24,7 @@ import { presets } from "./checkin/registry.ts";
 import { CheckinScheduler, type ScheduledCheckin } from "./checkin/scheduler.ts";
 import { checkinCheckpointFile, parseCheckinStatus, writeCheckinStatus } from "./checkin/status.ts";
 import { failureCode } from "./diagnostics.ts";
+import { FailureTrace, failureTrace } from "./failure-trace.ts";
 import { RequestHistoryStore, type FailureHistoryRecord, type RequestHistoryBucket } from "./request-history.ts";
 import type { CheckinResult } from "./checkin/types.ts";
 import type { JsonObject, Protocol } from "./types.ts";
@@ -304,7 +307,7 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
   // provider owns its accounts; Magpie keeps account 1 under the provider id
   // and the rest under id#<key id>.
   const prepared = configs.map((config) => {
-    const gateway = parseGateway(config.gateway);
+    const gateway = { ...parseGateway(config.gateway), stripSubagent: config.stripSubagent, useCodexHeaders: config.useCodexHeaders };
     if (config.enabled === false) return null;
     const id = config.id;
     if (typeof id !== "string" || !/^[a-z0-9][a-z0-9_-]*$/.test(id)) throw new Error("provider.id must contain lowercase letters, digits, _ or -");
@@ -366,6 +369,10 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
           onResult: (result) => providerResults.set(account.keyId, result) });
       }
     }
+  }
+  const failureSecrets = new Set<string>();
+  if (requestHistory) for (const entry of prepared) if (entry) for (const { account } of entry.accounts) {
+    for (const key of providerCredentials(account.config, entry.id)) failureSecrets.add(key);
   }
   const upstreams = new Map<string, UpstreamFallback>();
   for (const entry of prepared) if (entry) upstreams.set(entry.id, entry.accounts[0].primary.upstream);
@@ -525,7 +532,7 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
     const transportDependencies = async (held: Endpoint, forcedKey?: string) => {
       const settings = held.settings, scoped = new Map(upstreams);
       scoped.set(id, forcedKey ? createUpstreamFallback({ ...held.config, key: forcedKey, apiKey: undefined }, id) : held.upstream);
-      return { stateDir: settings.stateDir, summaryProviders, upstreams: scoped, upstreamWebSockets: webSockets,
+      return { projected: true, stateDir: settings.stateDir, summaryProviders, upstreams: scoped, upstreamWebSockets: webSockets,
         ...(requestHistory ? { failureSink: requestHistory } : {}), failureAccountId: failureAccount,
         redact: failureRedaction };
     };
@@ -596,6 +603,7 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
           }
         }
         for (const [name, value] of Object.entries(settings.config.headers ?? {})) headers.set(name, value);
+        if (request instanceof ProjectedRequest) applyHeaderOverrides(headers, request.overrides);
         for (const name of [modelHeader, "x-service-token", "x-service-registration"]) headers.delete(name);
         const authenticated = accountHeaders(headers, forcedKey ?? providerCredentials(account.config, id)[0], settings.protocol);
         const init = { method: request.method, headers: authenticated, body: request.body, signal: request.signal, duplex: "half" };
@@ -635,6 +643,8 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
       let raw: string;
       try { raw = await readText(request.body); }
       catch { return jsonError(source, 413, "请求体过大或无法读取", "body_too_large"); }
+      const trace = failureTrace.getStore();
+      trace?.captureInput(raw);
       let body: JsonObject;
       try {
         body = JSON.parse(raw);
@@ -646,13 +656,15 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
         if (error instanceof TranslationError) return jsonError(source, 422, error.message, "unsupported_content");
         throw error;
       }
-      const headers = outboundHeaders(ir, source, gateway.headers);
+      const { request: transformed, overrides } = providerIR(ir, gateway,
+        JSON.stringify([id, keyId, settings.baseURL, upstream.identityScope, providerCredentials(account.config, id)]));
+      const headers = outboundHeaders(transformed, source, gateway.headers);
       if (!request.headers.has("accept")) headers.delete("accept");
       if (marker !== null) headers.set(modelHeader, marker);
-      const projected = encodeInferenceRequest(ir, source, ir.model, { policy: gateway.body, nativeSession: true });
-      return forwardTracked(keyId, new Request(request.url, {
+      const projected = encodeInferenceRequest(transformed, source, ir.model, { policy: gateway.body, nativeSession: true });
+      return forwardTracked(keyId, new ProjectedRequest(request.url, {
         method: "POST", headers, body: projected === body ? raw : JSON.stringify(projected), signal: request.signal,
-      }));
+      }, overrides));
     }
 
     async function forwardTracked(keyId: string, request: Request, forcedKey?: string) {
@@ -777,19 +789,29 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
     let streaming = false;
     try {
       const result = await call(providers.get(id)!);
-      if (!(result instanceof Response) || !result.body) return result;
+      if (!(result instanceof Response)) return result;
+      const trace = failureTrace.getStore();
+      if (!result.body) {
+        await trace?.finish(result);
+        return result;
+      }
       const reader = result.body.getReader();
       let released = false;
-      const done = () => { if (!released) { released = true; release(); } };
+      const done = async () => {
+        if (released) return;
+        released = true;
+        await trace?.finish(result);
+        release();
+      };
       const body = new ReadableStream({
         async pull(controller) {
           try {
             const chunk = await reader.read();
-            if (chunk.done) { controller.close(); done(); }
-            else controller.enqueue(chunk.value);
-          } catch (error) { controller.error(error); done(); }
+            if (chunk.done) { await done(); controller.close(); }
+            else { trace?.append(chunk.value); controller.enqueue(chunk.value); }
+          } catch (error) { await done(); controller.error(error); }
         },
-        async cancel(reason) { try { await reader.cancel(reason); } finally { done(); } },
+        async cancel(reason) { try { await reader.cancel(reason); } finally { await done(); } },
       });
       streaming = true;
       return new Response(body, result) as T;
@@ -884,7 +906,12 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
     overview: async () => (await Promise.all([...providers.entries()].filter(([id]) => id !== TAKEOVER_PROVIDER_ID).map(async ([providerId, runtime]) =>
       (await runtime.overview()).map((account) => ({ providerId, providerName: runtime.descriptor.name, ...account }))))).flat(),
     failures: async () => requestHistory ? requestHistory.readFailures() : [],
-    forward: (id, keyId, request) => run(id, p => p.forward(keyId, request)),
+    forward: (id, keyId, request) => {
+      const forward = () => run(id, p => p.forward(keyId, request));
+      return requestHistory
+        ? failureTrace.run(new FailureTrace(requestHistory, id, keyId, request, failureSecrets), forward)
+        : forward();
+    },
     ...(takeoverRouter ? { takeoverCatalog: () => takeoverRouter!.catalogSummary() } : {}),
   };
 }

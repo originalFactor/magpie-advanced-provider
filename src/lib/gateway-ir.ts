@@ -98,7 +98,7 @@ export function inboundIR(protocol: Protocol, body: JsonObject, headers?: Header
   return { ...fields, irVersion: IR_VERSION, input, instructions, sampling, reasoning, cache, wire: body, stream: body.stream === true };
 }
 
-export type RequestIR = ReturnType<typeof inboundIR>;
+export type RequestIR = ReturnType<typeof inboundIR> & { responseFields?: JsonObject; developerInstructions?: boolean };
 
 // A native projection preserves the original grouping, nullable options and
 // extension paths. Only reserialize when the policy actually changes a field.

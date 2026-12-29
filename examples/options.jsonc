@@ -73,6 +73,8 @@
       // 共享队列仅在内存保留；会话绑定保存密钥摘要及上游 sessionId，配置池变化后隔离旧绑定；每请求最多 URL 数 × key 数次。
       // 网络异常或非 2xx 触发切换；取消及已开始的正文/SSE 流不重试。
       // 数组中的地址和密钥必须可互换，能访问相同模型、服务端会话及加密上下文。
+      "stripSubagent": false, // 剥离子代理特征。清理请求头、正文元数据和消息中的子代理标记，每个子线程使用独立会话。
+      "useCodexHeaders": false, // 使用 Codex 风格的请求。同步生成推理请求头和 Responses 客户端身份、轮次元数据及缓存键。
       "http1Only": false, // true 强制本供应商的上游请求使用 HTTP/1.1；false / 省略沿用运行时默认。
       "rejectUnauthorized": true, // false 跳过 HTTPS 证书校验；默认 true 验证证书；仅用于自签名证书的开发环境。
       // 账号协议可多选，优先匹配入站协议，未匹配时按 responses > anthropic > chat 选择。

@@ -82,12 +82,19 @@ test("failure records retain upstream request and response details for current-d
   assert.equal(failures[0].method, "POST");
   assert.equal(failures[0].url, "https://example.test/v1/responses");
   assert.deepEqual(failures[0].requestHeaders, { authorization: "[REDACTED]", "content-type": "application/json" });
-  assert.deepEqual(JSON.parse(failures[0].requestBody!).input, input);
+  const failure = failures[0];
+  assert.equal(failure.inboundHeaders?.authorization, "[REDACTED]");
+  assert.deepEqual(JSON.parse(failure.inboundBody!).input, input);
+  assert.deepEqual(JSON.parse(failure.requestBody!).input.at(-1).output, [picture]);
+  assert.equal(failure.upstreamStatus, 503);
+  assert.equal(failure.gatewayStatus, 503);
+  assert.equal(failure.gatewayHeaders?.["content-type"], "application/json");
+  assert.equal(failure.gatewayBody, failure.responseBody);
   assert.match(failures[0].responseBody ?? "", /upstream said/);
   assert.doesNotMatch(JSON.stringify(failures), /secret-key/);
 });
 
-test("failure records include restored Codex headers without a duplicate session_id", async t => {
+test("未启用 Codex 风格时，客户端 UA 和正文身份不会触发请求头补全，失败记录保留实际出站头", async t => {
   const directory = await mkdtemp(join(tmpdir(), "provider-runtime-codex-failure-"));
   const file = join(directory, "request-history", "requests.sqlite");
   const previous = globalThis.fetch;
@@ -98,11 +105,10 @@ test("failure records include restored Codex headers without a duplicate session
   });
   globalThis.fetch = async (_input, init) => {
     const headers = new Headers(init?.headers);
-    assert.equal(headers.get("originator"), "codex_cli_rs");
-    assert.equal(headers.get("session-id"), session);
-    assert.equal(headers.get("session_id"), null);
-    assert.equal(headers.get("thread-id"), session);
-    assert.equal(headers.get("x-codex-turn-metadata"), turnMetadata);
+    assert.equal(headers.get("x-codex-exclude"), "custom");
+    assert.equal(JSON.parse(String(init?.body)).client_metadata["x-codex-turn-metadata"], turnMetadata);
+    for (const name of ["originator", "session-id", "thread-id", "x-client-request-id", "x-codex-window-id",
+      "x-codex-turn-metadata", "x-codex-beta-features", "x-codex-exclude-stream-fields"]) assert.equal(headers.has(name), false, name);
     return Response.json({ error: { message: "upstream failure" } }, { status: 503 });
   };
   const runtime = prepareRuntime({ providers: { a: { baseURL: "https://example.test/v1", key: "secret-key", models: ["m"], balance: false } } }, { requestHistoryFile: file });
@@ -111,7 +117,7 @@ test("failure records include restored Codex headers without a duplicate session
     method: "POST",
     headers: {
       accept: "text/event-stream", authorization: "Bearer secret-key", "content-type": "application/json",
-      "user-agent": "codex_cli_rs/0.179.0 (Windows; x86_64) WindowsTerminal",
+      "x-codex-exclude": "custom", "user-agent": "codex_cli_rs/0.179.0 (Windows; x86_64) WindowsTerminal",
     },
     body: JSON.stringify({
       model: "m", stream: true, input: [{ role: "user", content: "hello" }], prompt_cache_key: session,
@@ -127,16 +133,9 @@ test("failure records include restored Codex headers without a duplicate session
   const failures = await runtime.failures!();
   assert.equal(failures.length, 1);
   const headers = failures[0].requestHeaders!;
-  assert.equal(headers.originator, "codex_cli_rs");
-  assert.equal(headers["session-id"], session);
-  assert.equal(headers.session_id, undefined);
-  assert.equal(headers["thread-id"], session);
-  assert.equal(headers["x-client-request-id"], session);
-  assert.equal(headers["x-codex-window-id"], `${session}:2`);
-  assert.equal(headers["x-codex-turn-metadata"], turnMetadata);
-  assert.equal(headers["x-codex-beta-features"], "remote_compaction_v2");
-  assert.equal(headers["x-codex-exclude"], "tools,usage.attribution");
-  assert.equal(headers["x-codex-exclude-stream-fields"], "delta.sequence_number,reasoning.added.encrypted_content");
+  assert.equal(headers["x-codex-exclude"], "custom");
+  assert.equal(headers["x-codex-turn-metadata"], undefined);
+  assert.equal(headers["session-id"], undefined);
   assert.equal(headers.authorization, "[REDACTED]");
 });
 
@@ -171,6 +170,8 @@ test("streaming socket resets retain the detailed network error", async t => {
     failures = await runtime.failures!();
   }
   assert.equal(failures.length, 1);
+  assert.equal(failures[0].gatewayStatus, 200);
+  assert.match(failures[0].gatewayBody ?? "", /response\.created/);
   assert.equal(failures[0].error, "incomplete");
   assert.equal(failures[0].errorMessage, `ECONNRESET: ${detail} [REDACTED]`);
   assert.match(failures[0].responseBody ?? "", /response\.created/);
@@ -195,6 +196,10 @@ test("nested fetch failures retain their detailed cause in failure records", asy
   await response.text();
   const failures = await runtime.failures!();
   assert.equal(failures.length, 1);
+  assert.equal(failures[0].gatewayStatus, 502);
+  assert.ok(failures[0].gatewayBody);
+  assert.equal(failures[0].responseHeaders, null);
+  assert.equal(failures[0].responseBody, null);
   assert.equal(failures[0].error, "ECONNRESET");
   assert.equal(failures[0].errorMessage, `ECONNRESET: ${detail}`);
 });
@@ -230,6 +235,11 @@ test("pool fallback records one final attribution under the selected virtual key
   await runtime.retire();
   const reordered = prepareRuntime({ providers: { pool: { ...provider, key: { ...provider.key, keys: [...provider.key.keys].reverse() } } } }, { requestHistoryFile: historyFile });
   t.after(() => reordered.retire());
+  const [attempt] = await reordered.failures!();
+  assert.equal(attempt.upstreamStatus, 401);
+  assert.equal(attempt.responseBody, "no");
+  assert.equal(attempt.gatewayStatus, 200);
+  assert.equal(JSON.parse(attempt.gatewayBody!).id, "ok");
   const after = await reordered.overview();
   assert.deepEqual(after[0].history, second.history);
   assert.deepEqual(after[1].history, []);

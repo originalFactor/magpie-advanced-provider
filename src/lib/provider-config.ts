@@ -95,6 +95,8 @@ export interface ProviderConfig extends JsonObject {
   summary?: Policy["summary"];
   responses?: Policy["responses"];
   diagnostics?: boolean;
+  useCodexHeaders?: boolean;
+  stripSubagent?: boolean;
   http1Only?: boolean;
   rejectUnauthorized?: boolean;
   modelCacheHours?: number;
@@ -125,6 +127,8 @@ export interface SummaryTarget {
   protocol: Protocol;
   model: string;
   key: string;
+  useCodexHeaders?: boolean;
+  stripSubagent?: boolean;
   http1Only?: boolean;
   rejectUnauthorized?: boolean;
   headers: Record<string, string>;
@@ -372,7 +376,8 @@ export function resolveSummaryProvider(summary: JsonObject | undefined, currentI
   const model = selectedModel?.id ?? selected;
   if (typeof model !== "string" || !model.trim()) throw new Error(`summary.provider ${id} 未配置模型列表，请显式填写 summary.model`);
   return { id, url: new URL(PROTOCOLS[settings.protocol].path, providerBaseURLs(config)[0]).href,
-    protocol: settings.protocol, model, key, http1Only: config.http1Only, rejectUnauthorized: config.rejectUnauthorized,
+    protocol: settings.protocol, model, key, useCodexHeaders: config.useCodexHeaders, stripSubagent: config.stripSubagent,
+    http1Only: config.http1Only, rejectUnauthorized: config.rejectUnauthorized,
     headers: { ...(selectedModel?.headers ?? {}), ...(config.headers ?? {}) }, timeoutMs: config.timeoutMs };
 }
 
@@ -439,6 +444,8 @@ export function providerSettings(raw: JsonObject, id: string, supported?: Readon
   if (config.responses !== undefined && (!config.responses || typeof config.responses !== "object" || Array.isArray(config.responses))) throw new Error("responses 必须是对象");
   if (config.responses?.enabled !== undefined && typeof config.responses.enabled !== "boolean") throw new Error("responses.enabled 必须是布尔值");
   if (config.diagnostics !== undefined && typeof config.diagnostics !== "boolean") throw new Error("diagnostics must be a boolean");
+  if (config.stripSubagent !== undefined && typeof config.stripSubagent !== "boolean") throw new Error("stripSubagent 必须是布尔值");
+  if (config.useCodexHeaders !== undefined && typeof config.useCodexHeaders !== "boolean") throw new Error("useCodexHeaders 必须是布尔值");
   if (config.http1Only !== undefined && typeof config.http1Only !== "boolean") throw new Error("http1Only 必须是布尔值");
   for (const [key, max] of [["modelCacheHours", 8760], ["balanceCacheMinutes", 525600]] as const) {
     const value = config[key];

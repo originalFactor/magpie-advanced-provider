@@ -740,12 +740,16 @@ test("供应商基本页按身份和协议排列字段，通用搜索统一控�
   const page = await loadPage(wrap(base));
   page.nav("main").fire("click");
   const fields = page.all().filter(el => el.children[0]?.className.includes("field-head"));
-  assert.deepEqual(fields.slice(0, 6).map(el => el.children[0].children[0].textContent),
-    ["启用", "供应商 ID", "显示名称", "通用搜索", "WebSocket 传输", "引用模板"]);
+  assert.deepEqual(fields.slice(0, 8).map(el => el.children[0].children[0].textContent),
+    ["启用", "供应商 ID", "显示名称", "通用搜索", "使用 Codex 风格的请求", "剥离子代理特征", "WebSocket 传输", "引用模板"]);
   assert.equal(page.field("Alpha 搜索"), undefined);
   page.field("通用搜索").children.find(el => el.tag === "select").fire("change", "true");
+  page.field("剥离子代理特征").children.find(el => el.tag === "select").fire("change", "true");
+  page.field("使用 Codex 风格的请求").children.find(el => el.tag === "select").fire("change", "true");
   await page.roots.save.fire("click");
   assert.equal(page.saved().providers.main.enableSearch, true);
+  assert.equal(page.saved().providers.main.useCodexHeaders, true);
+  assert.equal(page.saved().providers.main.stripSubagent, true);
 });
 
 test("供应商连接页单独保存请求头和请求体策略，支持覆盖继承名单", async () => {
@@ -2456,7 +2460,9 @@ test("页面令牌因服务重启轮换后自动读取新令牌并重试配置�
 test("失败记录页按当天记录展示请求响应详情并支持筛选", async () => {
   const page = await loadPage(wrap({ ...base, key: "secret-key" }), { overviewPage: true, fetch(url: string, init: RequestInit = {}) {
     if (url === "api/failures") return Response.json({ failures: [
-      { id: 1, eventId: "e1", providerId: "main", accountId: "key-1", at: Date.now(), method: "POST", url: "https://a.test/v1/responses", status: 200, contentType: "text/event-stream", error: "sse_error", errorMessage: "midstream failed", requestHeaders: { authorization: "[REDACTED]" }, requestBody: "{\"input\":\"hello\"}", responseHeaders: { "content-type": "text/event-stream" }, responseBody: "data: boom" },
+      { id: 1, eventId: "e1", providerId: "main", accountId: "key-1", at: Date.now(), method: "POST", url: "https://a.test/v1/responses", status: 200, contentType: "text/event-stream", error: "sse_error", errorMessage: "midstream failed",
+        inboundHeaders: { "x-trace": "incoming" }, inboundBody: "before translation", gatewayStatus: 502,
+        gatewayHeaders: { "x-result": "translated" }, gatewayBody: "gateway failure", requestHeaders: { authorization: "[REDACTED]" }, requestBody: "{\"input\":\"hello\"}", responseHeaders: { "content-type": "text/event-stream" }, responseBody: "data: boom" },
       { id: 2, eventId: "e2", providerId: "other", accountId: "key-2", at: Date.now(), method: "POST", url: "https://b.test/v1/responses", status: 502, contentType: "text/plain", error: "http_error", errorMessage: "bad gateway", requestHeaders: null, requestBody: null, responseHeaders: null, responseBody: "raw" },
     ] });
     return undefined;
@@ -2468,7 +2474,8 @@ test("失败记录页按当天记录展示请求响应详情并支持筛选", as
   assert.match(text, /bad gateway/);
   assert.match(text, /当日失败 2 \/ 2 条/);
   assert.doesNotMatch(text, /secret-key/);
-  assert.match(text, /授权|请求体|上游原始响应/);
+  for (const part of ["入站请求", "出站请求", "上游响应", "网关响应", "incoming", "before translation", "hello", "data: boom", "translated", "gateway failure", "未记录此阶段的数据"])
+    assert.ok(text.includes(part), part);
 });
 
 test("概览先展示缓存，慢账号不阻塞其他余额，活跃轮询直接刷新且切换范围不请求余额", async () => {

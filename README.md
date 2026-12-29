@@ -115,6 +115,8 @@ Get-Content -Raw -Encoding utf8 examples/options.jsonc |
 | --- | --- |
 | `key[].protocols` | 在单账号或账号池对象中选择一个或多个上游协议，支持 `responses`、`anthropic` 和 `chat` |
 | `enableSearch` | “基本”页的通用搜索，默认关闭。Responses 使用原生 `/alpha/search`，Anthropic 使用工具搜索 |
+| `useCodexHeaders` | “基本”页的“使用 Codex 风格的请求”，默认关闭。在协议转换前生成 Codex CLI 请求头和 Responses 客户端身份、轮次元数据及缓存键，保留上游认证 |
+| `stripSubagent` | “基本”页的“剥离子代理特征”，默认关闭。清理请求头、正文和消息里的 Codex 子代理标记，将子线程映射到独立的上游会话，可与 `useCodexHeaders` 分别启用 |
 | `enableWebSocket` | “基本”页的 WebSocket 传输，仅用于 Responses，默认关闭 |
 | `baseURL` | API 根地址，可为单个或数组 |
 | `key` | 密钥、多账号或密钥池 |
@@ -222,7 +224,7 @@ NewAPI / AnyRouter 必须填写 `balance_key`。填用户 ID 时写成 JSON：
 - 失败时按顺序尝试下一候选。
 - 上游返回 2xx 后若流在终态前报错，把已经生成的内容作为 assistant 输入继续重试补全；重试预算沿用每个上游的 `retry` 配置（单账号 `maxRetries`，池 `pool.sameKeyRetries`），没有配置时按顺序切换候选。
 - 无法恢复时返回最后一次错误的详情（优先上游 `error.message`，否则 HTTP 状态码或连接错误码）。
-- 接管模式下的网络、HTTP、mid-response 和最终失败都会写入失败记录。
+- 失败记录详情按入站请求、出站请求、上游响应、网关响应展示脱敏后的头和正文。重试或回退时，每次失败对应自己的出站请求和上游响应，共享最终网关响应。
 - 切换可能重复执行上游请求，注意计费。
 
 ## 供应商网关与透传策略

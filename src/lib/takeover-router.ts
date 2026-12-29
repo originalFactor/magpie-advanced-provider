@@ -5,9 +5,11 @@ import { outboundHeaders, type GatewayPolicy } from "./gateway-fields.ts";
 import { PROTOCOLS, retrySettings } from "./provider-config.ts";
 import type { ModelConfig, ModelMap, ProviderConfig } from "./provider-config.ts";
 import type { ProviderDescriptor } from "./service-contract.ts";
+import { ProjectedRequest, providerIR } from "./codex-ir.ts";
 import { clientSessionKey } from "./session-identity.ts";
 import { BODY_LIMIT, nonEmptyMessages, readText } from "./session-http.ts";
 import { stripNoticeParts } from "./compaction-notice.ts";
+import { failureTrace } from "./failure-trace.ts";
 import { FAILURE_BODY_LIMIT } from "./request-history.ts";
 import { SessionStore, hash } from "./session-store.ts";
 import { failureMessage } from "./diagnostics.ts";
@@ -521,6 +523,8 @@ export class TakeoverRouter {
       const status = typeof (error as { status?: unknown }).status === "number" ? (error as { status: number }).status : 413;
       return jsonError(routeProtocol, status, "请求体过大或无法读取", "body_too_large");
     }
+    const trace = failureTrace.getStore();
+    trace?.captureInput(raw);
     let body: JsonObject;
     try { body = JSON.parse(raw); if (!isObject(body)) throw new Error("object"); }
     catch { return jsonError(routeProtocol, 400, "请求体必须是 JSON 对象", "invalid_json"); }
@@ -609,21 +613,29 @@ export class TakeoverRouter {
       return { response: output };
     };
 
+    let projection: ReturnType<typeof providerIR> | undefined;
     const attemptOne = async (candidate: Candidate): Promise<{ response: Response } | { failure: AttemptFailure; retryable: boolean }> => {
       lastCandidate = candidate;
-      const targetBody = encodeInferenceRequest({ ...canonical, messages: fullMessages },
-        candidate.targetProtocol, candidate.targetId, { policy: candidate.gateway.body, history: historyBase,
-          continuation: fullMessages.slice(historyBase.length + canonical.messages.length), maxTokens: candidate.targetModel.limit?.output, source: candidate.identity });
+      let projected = projection;
+      if (!projected) {
+        projected = providerIR(canonical, candidate.gateway,
+          JSON.stringify([candidate.providerId, candidate.accountKeyId, candidate.keyHash]), historyBase,
+          fullMessages.slice(historyBase.length + canonical.messages.length));
+        projection = projected;
+      }
+      const targetBody = encodeInferenceRequest(projected.request,
+        candidate.targetProtocol, candidate.targetId, { policy: candidate.gateway.body, history: projected.history,
+          continuation: projected.continuation, maxTokens: candidate.targetModel.limit?.output, source: candidate.identity });
       const bodyText = JSON.stringify(targetBody);
       lastRequestText = bodyText;
       lastResponseMeta = {};
-      const headers = outboundHeaders(canonical, candidate.targetProtocol, candidate.gateway.headers);
+      const headers = outboundHeaders(projected.request, candidate.targetProtocol, candidate.gateway.headers);
       const targetURL = `${origin}/internal/providers/${candidate.providerId}/accounts/${candidate.accountKeyId}/v1/${PROTOCOLS[candidate.targetProtocol].path}${new URL(request.url).search}`;
       let response: Response;
       try {
-        response = await candidate.forward(candidate.key, new Request(targetURL, {
+        response = await candidate.forward(candidate.key, new ProjectedRequest(targetURL, {
           method: "POST", headers, body: bodyText, signal: request.signal, redirect: "error",
-        }));
+        }, projected.overrides));
       } catch (error) {
         if (request.signal.aborted) return { failure: { status: 499, message: "请求已取消", error: "cancelled" }, retryable: false };
         const detail = connectionDetail(error, candidate);
@@ -668,7 +680,7 @@ export class TakeoverRouter {
         const streamFailure = collected.failure!;
         const detail = errorDetailFromStream(streamFailure, response.status, candidate);
         const appended = streamFailure.parts.length ? responseMessage({ parts: streamFailure.parts, finishReason: "stop", usage: { inputTokens: 0, outputTokens: 0 } }) : null;
-        if (appended) fullMessages.push(appended);
+        if (appended) { fullMessages.push(appended); projection = undefined; }
         lastResponseMeta.body = redactText(candidate.key, collected.raw);
         this.reportFailure(candidate, request, { error: streamFailure.error, detail, status: response.status, contentType,
           requestHeaders: baseRequestHeaders, requestBody: bodyText, responseHeaders, responseBody: redactText(candidate.key, collected.raw) });
@@ -692,6 +704,7 @@ export class TakeoverRouter {
 
     for (let candidateIndex = 0; candidateIndex < maxCandidates; candidateIndex++) {
       const candidate = candidates[candidateIndex];
+      projection = undefined;
       let inPlace = 0;
       while (true) {
         if (request.signal.aborted) return { response: jsonError(routeProtocol, 499, "请求已取消", "cancelled") };

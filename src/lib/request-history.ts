@@ -1,3 +1,5 @@
+import { FAILURE_BODY_LIMIT, failureTrace } from "./failure-trace.ts";
+export { FAILURE_BODY_LIMIT } from "./failure-trace.ts";
 import { randomUUID } from "node:crypto";
 import { open } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
@@ -8,7 +10,6 @@ export const REQUEST_HISTORY_BUCKET_MS = 30 * 60 * 1000;
 export const REQUEST_HISTORY_BUCKETS = 30 * 24 * 60 / 30;
 export const REQUEST_HISTORY_WINDOW_MS = REQUEST_HISTORY_BUCKETS * REQUEST_HISTORY_BUCKET_MS;
 export const FAILURE_HISTORY_WINDOW_MS = 24 * 60 * 60 * 1000;
-export const FAILURE_BODY_LIMIT = 64 * 1024;
 export const FAILURE_HISTORY_MAX_RECORDS = 500;
 export const FAILURE_HISTORY_MAX_BYTES = 32 * 1024 * 1024;
 export const FAILURE_READ_LIMIT = 100;
@@ -58,7 +59,7 @@ function statement(db: SqlDatabase, sql: string): SqlStatement {
 function pruneFailures(db: SqlDatabase) {
   statement(db, "DELETE FROM request_failures WHERE id IN (SELECT id FROM request_failures ORDER BY failed_at DESC, id DESC LIMIT -1 OFFSET ?)")
     .run(FAILURE_HISTORY_MAX_RECORDS);
-  statement(db, "DELETE FROM request_failures WHERE id IN (SELECT id FROM (SELECT id, SUM(COALESCE(length(request_headers), 0) + COALESCE(length(request_body), 0) + COALESCE(length(response_headers), 0) + COALESCE(length(response_body), 0)) OVER (ORDER BY failed_at DESC, id DESC) AS retained FROM request_failures) WHERE retained > ?)")
+  statement(db, "DELETE FROM request_failures WHERE id IN (SELECT id FROM (SELECT id, SUM(COALESCE(length(inbound_headers), 0) + COALESCE(length(inbound_body), 0) + COALESCE(length(gateway_headers), 0) + COALESCE(length(gateway_body), 0) + COALESCE(length(request_headers), 0) + COALESCE(length(request_body), 0) + COALESCE(length(response_headers), 0) + COALESCE(length(response_body), 0)) OVER (ORDER BY failed_at DESC, id DESC) AS retained FROM request_failures) WHERE retained > ?)")
     .run(FAILURE_HISTORY_MAX_BYTES);
 }
 
@@ -76,6 +77,13 @@ export interface FailureHistoryRecord {
   contentType: string | null;
   error: string;
   errorMessage: string | null;
+  inboundHeaders?: Record<string, string> | null;
+  inboundBody?: string | null;
+  gatewayStatus?: number | null;
+  gatewayHeaders?: Record<string, string> | null;
+  gatewayBody?: string | null;
+  outboundUrl?: string | null;
+  upstreamStatus?: number | null;
   requestHeaders: Record<string, string> | null;
   requestBody: string | null;
   responseHeaders: Record<string, string> | null;
@@ -100,6 +108,10 @@ export class RequestHistoryStore {
       db.exec("CREATE TABLE IF NOT EXISTS request_history (provider_id TEXT NOT NULL, account_id TEXT NOT NULL, bucket_start INTEGER NOT NULL, success_count INTEGER NOT NULL DEFAULT 0 CHECK (success_count >= 0), failure_count INTEGER NOT NULL DEFAULT 0 CHECK (failure_count >= 0), PRIMARY KEY (provider_id, account_id, bucket_start)) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS request_history_bucket_idx ON request_history (bucket_start);");
       db.exec("CREATE TABLE IF NOT EXISTS request_failures (id INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT, provider_id TEXT NOT NULL, account_id TEXT NOT NULL, failed_at INTEGER NOT NULL, method TEXT NOT NULL, url TEXT NOT NULL, status INTEGER, content_type TEXT, error TEXT NOT NULL, error_message TEXT, request_headers BLOB, request_body BLOB, response_headers BLOB, response_body BLOB); CREATE INDEX IF NOT EXISTS request_failures_failed_at_idx ON request_failures (failed_at);");
       const columns = statement(db, "PRAGMA table_info(request_failures)").all() as { name?: unknown }[];
+      for (const [name, type] of Object.entries({ trace_id: "TEXT", inbound_headers: "BLOB", inbound_body: "BLOB",
+        gateway_status: "INTEGER", gateway_headers: "BLOB", gateway_body: "BLOB", outbound_url: "TEXT", upstream_status: "INTEGER" })) {
+        if (!columns.some(column => column.name === name)) db.exec(`ALTER TABLE request_failures ADD COLUMN ${name} ${type}`);
+      }
       if (!columns.some((column) => column.name === "event_id")) {
         db.exec("ALTER TABLE request_failures ADD COLUMN event_id TEXT");
         statement(db, "UPDATE request_failures SET event_id = 'legacy-' || id WHERE event_id IS NULL").run();
@@ -123,12 +135,34 @@ export class RequestHistoryStore {
   }
 
   async recordFailure(providerId: string, accountId: string, failure: Omit<FailureHistoryRecord, "id" | "at" | "eventId" | "providerId" | "accountId"> & { at?: number; eventId?: string }): Promise<void> {
+    const trace = failureTrace.getStore();
+    const outbound = trace?.outbound, upstream = trace?.upstream;
+    if (trace) trace.failed = true;
     const at = failure.at ?? Date.now(), db = await this.#db();
     statement(db, "DELETE FROM request_failures WHERE failed_at < ?").run(firstRetainedFailureDay(at));
-    statement(db, "INSERT OR IGNORE INTO request_failures (event_id, provider_id, account_id, failed_at, method, url, status, content_type, error, error_message, request_headers, request_body, response_headers, response_body) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-      .run(failure.eventId ?? randomUUID(), providerId, accountId, at, failure.method, failure.url, failure.status, failure.contentType,
-        failure.error, failure.errorMessage, storedJson(failure.requestHeaders), storedText(failure.requestBody),
-        storedJson(failure.responseHeaders), storedText(failure.responseBody));
+    statement(db, `INSERT OR IGNORE INTO request_failures
+      (event_id, provider_id, account_id, failed_at, method, url, status, content_type, error, error_message,
+       request_headers, request_body, response_headers, response_body, trace_id, inbound_headers, inbound_body,
+       gateway_status, gateway_headers, gateway_body, outbound_url, upstream_status)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(failure.eventId ?? randomUUID(), providerId, accountId, at, failure.method, trace?.text(failure.url) ?? failure.url,
+        failure.status, failure.contentType, failure.error, trace ? trace.text(failure.errorMessage) : failure.errorMessage,
+        storedJson(trace ? trace.headers(outbound?.headers ?? null) : failure.requestHeaders),
+        storedText(trace ? trace.text(outbound?.body ?? null) : failure.requestBody),
+        storedJson(trace ? trace.headers(upstream?.headers ?? null) : failure.responseHeaders),
+        storedText(trace ? upstream ? trace.text(failure.responseBody) : null : failure.responseBody),
+        trace?.id ?? null, storedJson(trace ? trace.headers(trace.inbound) : failure.inboundHeaders ?? null),
+        storedText(trace ? trace.text(trace.input) : failure.inboundBody ?? null),
+        failure.gatewayStatus ?? null, storedJson(failure.gatewayHeaders ?? null), storedText(failure.gatewayBody ?? null),
+        trace ? trace.text(outbound?.url ?? null) : failure.outboundUrl ?? null,
+        trace ? upstream?.status ?? null : failure.upstreamStatus ?? failure.status);
+    pruneFailures(db);
+  }
+
+  async completeGateway(traceId: string, status: number, headers: Record<string, string>, body: string | null) {
+    const db = await this.#db();
+    statement(db, "UPDATE request_failures SET gateway_status = ?, gateway_headers = ?, gateway_body = ? WHERE trace_id = ?")
+      .run(status, storedJson(headers), storedText(body), traceId);
     pruneFailures(db);
   }
 
@@ -148,12 +182,15 @@ export class RequestHistoryStore {
     const db = await this.#db(), since = firstRetainedFailureDay(now);
     statement(db, "DELETE FROM request_failures WHERE failed_at < ?").run(since);
     const boundedLimit = Number.isFinite(limit) ? Math.max(1, Math.min(FAILURE_READ_MAX, Math.floor(limit))) : FAILURE_READ_LIMIT;
-    return statement(db, "SELECT id, event_id AS eventId, provider_id AS providerId, account_id AS accountId, failed_at AS at, method, url, status, content_type AS contentType, error, error_message AS errorMessage, request_headers AS requestHeaders, request_body AS requestBody, response_headers AS responseHeaders, response_body AS responseBody FROM request_failures WHERE failed_at >= ? ORDER BY failed_at DESC, id DESC LIMIT ?")
+    return statement(db, "SELECT id, event_id AS eventId, provider_id AS providerId, account_id AS accountId, failed_at AS at, method, url, status, content_type AS contentType, error, error_message AS errorMessage, inbound_headers AS inboundHeaders, inbound_body AS inboundBody, gateway_status AS gatewayStatus, gateway_headers AS gatewayHeaders, gateway_body AS gatewayBody, outbound_url AS outboundUrl, upstream_status AS upstreamStatus, request_headers AS requestHeaders, request_body AS requestBody, response_headers AS responseHeaders, response_body AS responseBody FROM request_failures WHERE failed_at >= ? ORDER BY failed_at DESC, id DESC LIMIT ?")
       .all(since, boundedLimit).map((row) => {
         const value = row as Record<string, unknown>;
         return { id: value.id as number, eventId: value.eventId as string, providerId: value.providerId as string, accountId: value.accountId as string, at: value.at as number,
           method: value.method as string, url: value.url as string, status: value.status as number | null, contentType: value.contentType as string | null,
           error: value.error as string, errorMessage: value.errorMessage as string | null,
+          inboundHeaders: readJsonRecord(value.inboundHeaders), inboundBody: readTextValue(value.inboundBody),
+          gatewayStatus: value.gatewayStatus as number | null, gatewayHeaders: readJsonRecord(value.gatewayHeaders),
+          gatewayBody: readTextValue(value.gatewayBody), outboundUrl: readTextValue(value.outboundUrl), upstreamStatus: value.upstreamStatus as number | null,
           requestHeaders: readJsonRecord(value.requestHeaders), requestBody: readTextValue(value.requestBody),
           responseHeaders: readJsonRecord(value.responseHeaders), responseBody: readTextValue(value.responseBody) };
       });

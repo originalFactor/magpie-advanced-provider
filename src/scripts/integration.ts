@@ -1199,13 +1199,14 @@ async function testMultiProvider() {
   assert.doesNotMatch(await readAppLog(), /\[compact_a\/responses\]/);
   assert.equal(upstreamCredentials.at(-1), "Bearer configured-key-a");
   assert.ok(upstreamRequests.at(-1)!.input.length <= 6);
-  const codexHeaders = { originator: "codex_cli_rs", "user-agent": "codex_cli_rs/1.0", "accept-encoding": "zstd,gzip",
+  const codexHeaders = { originator: "codex_cli_rs", "user-agent": "codex_cli_rs/1.0",
     "x-codex-window-id": "window-1", "x-client-request-id": "request-1", "x-codex-turn-metadata": "{}",
     "x-oai-attestation": "gateway-attestation", "x-openai-actor-authorization": "gateway-only" };
   await request("responses", { model: "compact_b/test", input: messages, stream: false }, codexHeaders);
   const forwarded = upstreamWire.findLast(({ path }) => path === "/v1/responses")!.headers;
   for (const [name, value] of Object.entries(codexHeaders)) assert.equal(forwarded[name], value, name);
-  assert.equal(forwarded.connection, undefined);
+  for (const name of ["x-codex-beta-features", "x-codex-exclude", "x-codex-exclude-stream-fields"])
+    assert.equal(forwarded[name], undefined, name);
   assert.equal(upstreamCredentials.at(-1), "Bearer configured-key-b");
   assert.equal(upstreamRequests.at(-1)!.input.length, messages.length);
   const freshMessages = [{ ...messages[0], content: "Fresh history for streaming" }, ...messages.slice(1)];

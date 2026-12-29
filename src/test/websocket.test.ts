@@ -77,6 +77,7 @@ interface MockUpstream { port: number; server: Server; handshakes: { url?: strin
 
 interface MockOptions {
   respond?: (frame: Record<string, unknown>, socket: MockSocket, index: number, authorization?: string) => void;
+  onHttp?: (headers: IncomingHttpHeaders) => void;
   reject?: (key: string) => number | undefined;
   redirect?: number;
   onPong?: (frame: DecodedFrame, socket: MockSocket) => void;
@@ -89,6 +90,7 @@ async function mockUpstream(t: test.TestContext, options: MockOptions = {}): Pro
   const handshakes: MockUpstream["handshakes"] = [], frames: Record<string, unknown>[] = [], httpRequests: string[] = [];
   const upgraded = new Set<import("node:stream").Duplex>();
   const handler = async (req: import("node:http").IncomingMessage, res: import("node:http").ServerResponse) => {
+    options.onHttp?.(req.headers);
     httpRequests.push(`${req.method} ${req.url}`);
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk);
@@ -330,6 +332,134 @@ async function wsRuntime(t: test.TestContext, port: number, config: Record<strin
     `http://127.0.0.1/internal/providers/a/accounts/${keyId}/v1/responses`,
     { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify({ model: "m", input: "hi", ...body }) }));
 }
+
+test("子代理正文剥离保留协作内容和工具配对，根会话通知不触发换号", async (t) => {
+  const upstream = await mockUpstream(t);
+  const send = await wsRuntime(t, upstream.port, { stripSubagent: true });
+  const notification = { role: "user", content: '<subagent_notification>{"agent_id":"private","status":{"completed":"done"}}</subagent_notification>' };
+  const tool = [{ type: "function_call", name: "read", arguments: "{}", call_id: "call_1" },
+    { type: "function_call_output", call_id: "call_1", output: "ok" }];
+  const input = [{ role: "developer", content: [{ type: "input_text", text: "hint" }, { type: "input_text", text: "rules" }],
+    internal_chat_message_metadata_passthrough: { content_item_kinds: ["multi_agent.usage", "model.instructions"] } }, notification, ...tool];
+  for (const thread of ["main", "worker"]) {
+    const response = await send({ stream: true, client_metadata: { session_id: "main", thread_id: thread },
+      input: thread === "main" ? input : [...input, { type: "agent_message", author: "/root", recipient: "/root/worker",
+        id: "amsg_private", content: [{ type: "input_text", text: "task" }] }] });
+    assert.equal(response.status, 200);
+    await response.text();
+  }
+  const [main, child] = upstream.frames;
+  assert.equal(upstream.handshakes[0].headers["session-id"], undefined);
+  assert.deepEqual(main.client_metadata, { session_id: "main", thread_id: "main" });
+  assert.notEqual(upstream.handshakes[1].headers["session-id"], "main");
+  assert.equal(child.prompt_cache_key, upstream.handshakes[1].headers["session-id"]);
+  for (const frame of [main, child]) {
+    assert.doesNotMatch(JSON.stringify(frame.input), /subagent|multi_agent|hint|private|agent_message|worker/);
+    const messages = frame.input as Record<string, unknown>[];
+    assert.deepEqual(messages[0].content, [{ type: "input_text", text: "rules" }]);
+    assert.match(String(messages[1].content), /done/);
+    assert.deepEqual(messages.slice(2, 4), tool);
+  }
+  assert.deepEqual((child.input as unknown[]).at(-1), { type: "message", role: "user", content: [{ type: "input_text", text: "task" }] });
+});
+
+test("Codex IR 补全 Responses 帧身份、指令和默认字段，并区分请求头与正文的轮次元数据", async (t) => {
+  const upstream = await mockUpstream(t);
+  const send = await wsRuntime(t, upstream.port, { useCodexHeaders: true });
+  const response = await send({ stream: true, instructions: "规则", input: "你好", store: true, include: ["file_search_call.results"],
+    service_tier: "fast", prompt_cache_key: "custom-cache", client_metadata: {
+      originator: "old", session_id: "s", thread_id: "s", extra: "kept", "x-codex-cyber-fallback": "stale",
+      "x-codex-turn-metadata": JSON.stringify({ tool_namespaces_info: ["工具"], extra: "附加", window_number: 2 }),
+    } });
+  assert.equal(response.status, 200);
+  await response.text();
+  const [frame] = upstream.frames;
+  assert.equal(frame.instructions, undefined);
+  assert.deepEqual(frame.input, [{ role: "developer", content: "规则" }, { role: "user", content: "你好" }]);
+  assert.equal(frame.prompt_cache_key, "custom-cache");
+  assert.equal(frame.service_tier, "priority");
+  assert.equal(frame.store, false);
+  assert.equal(frame.tool_choice, "auto");
+  assert.deepEqual(frame.include, ["file_search_call.results", "reasoning.encrypted_content"]);
+  const client = frame.client_metadata as Record<string, string>;
+  assert.equal(client.extra, "kept");
+  assert.equal(client["x-codex-cyber-fallback"], undefined);
+  assert.equal(client.originator, "codex_cli_rs");
+  assert.equal(client["x-codex-window-id"], "s:2");
+  assert.match(client["x-codex-turn-metadata"], /^[ -~]+$/);
+  const turn = JSON.parse(client["x-codex-turn-metadata"]);
+  assert.ok(turn.installation_id && turn.context_window_id);
+  assert.equal(turn.installation_id, client["x-codex-installation-id"]);
+  assert.equal(turn.turn_id, client.turn_id);
+  assert.equal(turn.extra, "附加");
+  assert.deepEqual(turn.tool_namespaces_info, ["工具"]);
+  delete turn.tool_namespaces_info;
+  assert.deepEqual(JSON.parse(String(upstream.handshakes[0].headers["x-codex-turn-metadata"])), turn);
+});
+
+test("剥离子代理特征后，子线程复用自己的 WebSocket，握手和帧都不暴露父会话", async (t) => {
+  const upstream = await mockUpstream(t);
+  const send = await wsRuntime(t, upstream.port, { stripSubagent: true, gateway: { headers: { mode: "permissive" } } });
+  for (const thread of ["child-a", "child-a", "child-b"]) {
+    const turn = JSON.stringify({ session_id: "root", thread_id: thread, parent_thread_id: "parent", parent_turn_id: "prior",
+      agent_name: "/root/worker/a", turn_trigger: "queue", forked_from_thread_id: "parent",
+      subagent_kind: "thread_spawn", thread_source: "subagent", window_id: thread + ":3", turn_id: "current", request_kind: "turn" });
+    const response = await send({ stream: true, prompt_cache_key: "root", client_metadata: {
+      session_id: "root", thread_id: thread, "x-codex-parent-thread-id": "parent", "x-openai-subagent": "collab_spawn",
+      "x-codex-window-id": thread + ":3", "x-codex-turn-metadata": turn, parent_response_id: "prior", root_turn_id: "prior", turn_id: "current",
+    } }, { "session-id": "root", "thread-id": thread, "x-openai-subagent": "collab_spawn", "x-codex-parent-thread-id": "parent",
+      "x-client-request-id": thread, "x-codex-window-id": thread + ":3", "x-codex-turn-metadata": turn, "x-codex-turn-state": "sticky" });
+    assert.equal(response.status, 200);
+    await response.text();
+  }
+  assert.equal(upstream.handshakes.length, 2);
+  const ids = upstream.handshakes.map(({ headers }) => {
+    const id = headers["session-id"];
+    assert.ok(id);
+    assert.equal(headers["thread-id"], id);
+    assert.equal(headers["x-client-request-id"], id);
+    assert.equal(headers["x-codex-window-id"], id + ":3");
+    assert.doesNotMatch(JSON.stringify(headers), /subagent|parent|child-|root|sticky|prior/);
+    return id;
+  });
+  assert.notEqual(ids[0], ids[1]);
+  assert.deepEqual(upstream.frames.map(frame => frame.prompt_cache_key), [ids[0], ids[0], ids[1]]);
+  for (const frame of upstream.frames) {
+    assert.doesNotMatch(JSON.stringify(frame), /subagent|parent|child-|root|prior/);
+    const client = frame.client_metadata as Record<string, string>;
+    assert.equal(client.thread_id, frame.prompt_cache_key);
+    assert.equal(client.session_id, client.thread_id);
+    assert.equal(JSON.parse(client["x-codex-turn-metadata"]).turn_id, "current");
+  }
+});
+
+test("Codex 风格握手与 HTTP 回退共享推理身份，握手专用头只发送一次", async (t) => {
+  const requests: IncomingHttpHeaders[] = [];
+  const upstream = await mockUpstream(t, { reject: () => 503, onHttp: headers => requests.push(headers) });
+  const send = await wsRuntime(t, upstream.port, { useCodexHeaders: true, headers: {
+    "User-Agent": "old", originator: "original", "x-client-request-id": "old", "openai-beta": "old", "x-custom": "keep",
+  } });
+  const response = await send({ stream: true }, { "session-id": "root", "thread-id": "child" });
+  await response.text();
+  const handshake = upstream.handshakes[0].headers;
+  assert.equal(handshake["openai-beta"], "responses_websockets=2026-02-06");
+  assert.equal(handshake["x-responsesapi-include-timing-metrics"], "true");
+  const [http] = requests;
+  assert.equal(http["openai-beta"], undefined);
+  assert.equal(http["x-responsesapi-include-timing-metrics"], undefined);
+  assert.equal(http.accept, "text/event-stream");
+  assert.equal(http["x-codex-turn-metadata"], handshake["x-codex-turn-metadata"]);
+  for (const headers of [handshake, http]) {
+    assert.equal(headers.authorization, "Bearer good");
+    assert.equal(headers["x-custom"], "keep");
+    assert.equal(headers.originator, "codex_cli_rs");
+    assert.match(headers["user-agent"]!, /^codex_cli_rs\//);
+    assert.equal(headers["session-id"], "root");
+    assert.equal(headers["x-client-request-id"], "child");
+    assert.equal(headers["x-codex-window-id"], "child:0");
+    assert.equal(headers["x-codex-exclude"], "tools");
+  }
+});
 
 test("启用 enableImageReadTool 后，WebSocket 的 response.create 将用户图片放入配对的 view_image 结果", async (t) => {
   const upstream = await mockUpstream(t);

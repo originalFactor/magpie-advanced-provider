@@ -56,6 +56,8 @@ export function buildSections(provider: boolean, protocols: PageProtocol[], mode
         { type: "text", path: ["name"], label: "显示名称", hint: "默认使用供应商 ID。" },
       ] : []),
       bool(["enableSearch"], "通用搜索", "支持 Responses 原生搜索和 Anthropic 工具搜索。", { def: false, disabled: provider && protocols.every((p) => p === "chat") }),
+      bool(["useCodexHeaders"], "使用 Codex 风格的请求", "同步生成 Codex 请求头、客户端身份和轮次元数据，补齐 Responses 请求字段。", { def: false }),
+      bool(["stripSubagent"], "剥离子代理特征", "清理请求头、正文和消息中的子代理标记，每个子线程使用独立会话 ID。", { def: false }),
       bool(["enableWebSocket"], "WebSocket 传输", "仅支持 Responses 上游推理。", { def: false, disabled: notResponses }),
       ...(provider ? [{ type: "templates", path: ["templates"], label: "引用模板", wide: true, hint: "按顺序覆盖默认模板，供应商自身优先。" }] : []),
     ] },

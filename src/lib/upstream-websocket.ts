@@ -14,6 +14,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { isIP, connect as netConnect, type Socket } from "node:net";
 import { connect as tlsConnect } from "node:tls";
 import type { UpstreamInit } from "./upstream-fallback.ts";
+import { failureTrace } from "./failure-trace.ts";
 import { acceptKey, closeFrame, createFrameDecoder, encodeFrame, pongFrame } from "./websocket-frames.ts";
 
 const TERMINAL = new Set(["response.completed", "response.incomplete", "response.failed", "response.cancelled"]);
@@ -31,7 +32,7 @@ const STREAM_MAX_BUFFER_BYTES = 4 * 1024 * 1024;
 // Handshake headers that select a distinct upstream identity or session. Other
 // per-request headers do not prevent reuse of a pooled connection.
 const LANE_HEADERS = ["authorization", "api-key", "x-api-key", "openai-organization", "openai-project", "openai-beta",
-  "chatgpt-account-id", "session-id", "session_id"];
+  "chatgpt-account-id", "session-id", "session_id", "thread-id"];
 const DROPPED_HEADERS = ["content-type", "accept", "content-length"];
 
 export class WebSocketUnavailableError extends Error {
@@ -565,6 +566,12 @@ export function createUpstreamWebSocket(deps: UpstreamWebSocketDependencies = {}
       }
       const { stream, type: _type, ...rest } = body;
       const frame = JSON.stringify({ type: "response.create", ...rest });
+      const trace = failureTrace.getStore();
+      if (trace) {
+        const handshake = new Headers(headers);
+        for (const name of DROPPED_HEADERS) handshake.delete(name);
+        trace.attempt(target.href, { headers: handshake, body: frame });
+      }
       const signal = init.signal ?? undefined;
       for (;;) {
         const reused = take(laneKey);

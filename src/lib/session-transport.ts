@@ -16,11 +16,14 @@ import { compactionNotice } from "./compaction-notice.ts";
 import { PROTOCOLS, protocolOf, accountHeaders, providerSettings, resolveSummaryProvider } from "./provider-config.ts";
 import { readNativeResponse } from "./native.ts";
 import { historyCache, inputDigest } from "./history-cache.ts";
-import { clientSessionKey, completeCodexRequest, isCodexRequest, mappedRequest } from "./session-identity.ts";
+import { transformIR } from "./codex-ir.ts";
+import { inboundIR } from "./gateway-ir.ts";
+import { applyHeaderOverrides, clientSessionKey, mappedRequest } from "./session-identity.ts";
 import { SessionStore, SessionLocks, hash } from "./session-store.ts";
 import { createDiagnosticLog, failureCode, failureDetails, failureMessage } from "./diagnostics.ts";
 import { createUpstreamFallback } from "./upstream-fallback.ts";
 import { HTTPError, idleTimeout, fetchProgress } from "./session-request.ts";
+import { failureTrace } from "./failure-trace.ts";
 import { FAILURE_BODY_LIMIT } from "./request-history.ts";
 import { BODY_LIMIT, headersFrom, jsonReply, readText, readBytes, readJSON, readBodyPrefix, requireUpstreamSuccess, upstreamError, errorBody, inputItems, emptyMessage, nonEmptyMessages, withContextWindowPrompt, clientReply, outputStream, copyBody, relaySSE, relayMessageSSE, replyFailed } from "./session-http.ts";
 import { progressPrefix, prefixes, writeStreamError, withKeepalive } from "./session-stream-prefix.ts";
@@ -71,6 +74,7 @@ interface FailureAttempt {
 }
 
 interface TransportDependencies {
+  projected?: boolean;
   stateDir: string;
   fetchImpl?: TransportFetch;
   summaryProviders?: Record<string, ProviderConfig>;
@@ -157,7 +161,7 @@ function storedRotationState(record: RotationRecord | null, limit?: RequestLimit
 }
 
 export async function createSessionTransport(options: PolicyOptions,
-  { stateDir, fetchImpl = fetch, summaryProviders = {}, upstreams: supplied, upstreamWebSockets, failureSink, failureAccountId, redact = (_, text) => text, randomIntImpl = randomInt }: TransportDependencies): Promise<SessionTransport> {
+  { stateDir, projected = false, fetchImpl = fetch, summaryProviders = {}, upstreams: supplied, upstreamWebSockets, failureSink, failureAccountId, redact = (_, text) => text, randomIntImpl = randomInt }: TransportDependencies): Promise<SessionTransport> {
   const upstreams = supplied ?? new Map(Object.entries(summaryProviders).filter(([, config]) => config.enabled !== false)
     .map(([id, config]) => [id, createUpstreamFallback(config, id)]));
   const store = new SessionStore(stateDir), locks = new SessionLocks(stateDir);
@@ -234,7 +238,6 @@ export async function createSessionTransport(options: PolicyOptions,
       && !(searchEnabled && route === "alpha/search")) throw new HTTPError(404, "not_found", "Unknown or disabled provider route");
     else if (protocol !== "responses" && route !== endpoint && !/^models(?:\/.*)?$/.test(route)) throw new HTTPError(400, "unsupported_protocol_route", "This upstream only supports its configured message endpoint; native Responses compaction is disabled");
     let headers = headersFrom(req.headers);
-    let codex = protocol === "responses" && isCodexRequest(headers);
     if (policy.stateful.apiKeyEnv) {
       const key = process.env[policy.stateful.apiKeyEnv];
       if (!key) throw new HTTPError(503, "missing_credential", "Configured upstream credential is unavailable");
@@ -251,6 +254,16 @@ export async function createSessionTransport(options: PolicyOptions,
     const identityScope = upstreams.get(provider)?.identityScope;
     if (identityScope) identity.push(identityScope);
     const namespace = hash(JSON.stringify(identity));
+    // Locally generated calls and direct transport users have no gateway projection.
+    function localIR(body: JsonObject, source: Headers, target: SummaryTarget | null, kind: "turn" | "compaction" | "auxiliary" = "compaction") {
+      const config = target ?? policy;
+      if (!config.useCodexHeaders && !config.stripSubagent) return body;
+      const ir = inboundIR(protocolOf(config), body, source);
+      const result = kind === "auxiliary" ? transformIR(ir, { stripSubagent: true }, namespace)
+        : transformIR(ir, config, target ? context.scope! : namespace, kind);
+      applyHeaderOverrides(source, result.overrides);
+      return result.body;
+    }
     if (!identityHeaders.some((x) => headers.get(x)) && policy.stateful.allowUnauthenticated !== true) throw new HTTPError(401, "missing_credential", "Server sessions require an upstream credential");
     const signal = requestTimeout.signal;
     const requestSignal = signal;
@@ -512,13 +525,19 @@ export async function createSessionTransport(options: PolicyOptions,
       return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
     };
     const trackedFetch = (url: string | URL, init: RequestInit, {
-      timeoutMs = 0, onProgress, upstreamPolicy = policy, originalPayload,
-    }: { timeoutMs?: number; onProgress?: Progress; upstreamPolicy?: StatefulPolicy | NonNullable<Route["target"]>; originalPayload?: JsonObject } = {}) => {
+      timeoutMs = 0, onProgress, upstreamPolicy = policy, inference,
+    }: {
+      timeoutMs?: number;
+      onProgress?: Progress;
+      upstreamPolicy?: StatefulPolicy | NonNullable<Route["target"]>;
+      inference?: JsonObject;
+    } = {}) => {
       // URL/key fallback candidates share this stage's request-level deadline.
       requestSignal.throwIfAborted();
       requestTimeout.progress();
       if (upstreamPolicy === policy && !rotatedSessionId && affinity?.binding?.upstreamSessionId)
         upstreamSessionId = affinity.binding.upstreamSessionId;
+      const styled = upstreamPolicy.useCodexHeaders && inference !== undefined;
       let fetchInit: UpstreamInit = init;
       if (upstreamPolicy.http1Only === true) {
         fetchInit = { ...fetchInit, protocol: "http1.1" };
@@ -528,19 +547,25 @@ export async function createSessionTransport(options: PolicyOptions,
       }
       const failureProvider = upstreamPolicy === policy ? provider : upstreamPolicy.id ?? provider;
       const attempt = async (target: string | URL, outgoing: RequestInit, send: TransportFetch = fetchImpl) => {
-        if (codex && globalThis.Bun && upstreamPolicy === policy && send === fetchImpl) {
+        if (styled && send !== fetchImpl) {
+          const attemptHeaders = new Headers(outgoing.headers);
+          attemptHeaders.set("openai-beta", "responses_websockets=2026-02-06");
+          attemptHeaders.set("x-responsesapi-include-timing-metrics", "true");
+          outgoing = { ...outgoing, headers: attemptHeaders };
+        }
+        if (styled && globalThis.Bun && send === fetchImpl) {
           // The host strips Accept-Encoding and Bun adds Connection: keep-alive by default.
           const requestHeaders = new Headers(outgoing.headers);
-          requestHeaders.set("accept-encoding", req.headers.get("accept-encoding") ?? "zstd,gzip");
+          requestHeaders.set("accept-encoding", "zstd,gzip");
           outgoing = { ...outgoing, headers: requestHeaders, keepalive: false };
         }
-        const recorded = originalPayload && affinity
-          ? mappedRequest(outgoing.headers, originalPayload, new Headers(outgoing.headers).get("session-id")).payload
-          : originalPayload;
         const attemptInfo = failureAttempt(failureProvider, outgoing.method ?? "GET", String(target), outgoing.headers,
-          recorded ?? outgoing.body, incomingAccountId);
+          outgoing.body, incomingAccountId);
         try {
+          const trace = failureTrace.getStore();
+          trace?.attempt(String(target), outgoing);
           const response = await fetchProgress(send, target, outgoing, requestTimeout, timeoutMs, onProgress);
+          if (trace) trace.upstream = { headers: response.headers, status: response.status };
           if (!response.ok) {
             const contentType = response.headers.get("content-type") ?? "";
             const body = contentType.includes("text/event-stream") ? "" : await readBodyPrefix(response.clone().body, FAILURE_BODY_LIMIT);
@@ -632,17 +657,19 @@ export async function createSessionTransport(options: PolicyOptions,
       if (!url) outgoing.headers.set("content-type", "application/json");
       const payload = outgoing.payload!;
       const wire = policy.enableImageReadTool ? rewriteImageReadTool(payload, protocol) : payload;
-      const originalPayload = failureSink && wire !== payload ? payload : undefined;
       const send = () => trackedFetch(url ?? upstreamURL, {
         method: "POST", headers: outgoing.headers, body: JSON.stringify(wire), redirect: "error", signal: requestSignal,
-      }, { originalPayload });
+      }, { inference: wire });
       return { wire, send };
     }
     async function upstream(method: string, url: URL, payload?: JsonObject, ownSignal = requestSignal,
       sessionId = upstreamSessionId, timeoutMs = 0, onProgress?: Progress) {
       const outgoing = mappedRequest(headers, payload, sessionId);
+      if (outgoing.payload && method === "POST" && url.href === upstreamURL.href)
+        outgoing.payload = localIR(outgoing.payload, outgoing.headers, null);
       if (outgoing.payload !== undefined) outgoing.headers.set("content-type", "application/json");
-      return trackedFetch(url, { method, headers: outgoing.headers, body: outgoing.payload === undefined ? undefined : JSON.stringify(outgoing.payload), redirect: "error", signal: ownSignal }, { timeoutMs, onProgress });
+      return trackedFetch(url, { method, headers: outgoing.headers, body: outgoing.payload === undefined ? undefined : JSON.stringify(outgoing.payload), redirect: "error", signal: ownSignal }, { timeoutMs, onProgress,
+        inference: method === "POST" && url.href === upstreamURL.href ? outgoing.payload ?? undefined : undefined });
     }
     async function json(method: string, url: URL, payload?: JsonObject, ownSignal?: AbortSignal, sessionId = upstreamSessionId) {
       const response = await upstream(method, url, payload, ownSignal, sessionId);
@@ -661,11 +688,14 @@ export async function createSessionTransport(options: PolicyOptions,
       // This actor token authenticates to the gateway, not the upstream.
       headers.delete("x-openai-actor-authorization");
       const raw = await readText(req.body);
+      failureTrace.getStore()?.captureInput(raw);
       // Search has its own request/response envelope (including encrypted
       // output). Never interpret it as Responses inference or compact it.
       let body: JsonObject;
       try { body = JSON.parse(raw); } catch { throw new HTTPError(400, "invalid_json", "Invalid alpha search JSON request"); }
       if (!body || typeof body !== "object" || Array.isArray(body)) throw new HTTPError(400, "invalid_request", "Expected an alpha search request object");
+      const originalSearch = body;
+      if (policy.stripSubagent) body = localIR(body, headers, null, "auxiliary");
       const sessionKey = requestLimit !== undefined || affinityEnabled ? clientSessionKey(headers, body) : null;
       let cleaned = false;
       if (Array.isArray(body.input) && body.input.some((item: JsonObject) => item?.role === "assistant")) {
@@ -679,7 +709,7 @@ export async function createSessionTransport(options: PolicyOptions,
         const sessionId = rotationState(record, requestLimit).upstreamSessionId;
         const mapped = mappedRequest(headers, body, sessionId);
         const response = await trackedFetch(req.url, { method: "POST", headers: mapped.headers,
-          body: sessionId || cleaned ? JSON.stringify(mapped.payload) : raw, redirect: "error", signal: requestSignal });
+          body: body !== originalSearch || sessionId || cleaned ? JSON.stringify(mapped.payload) : raw, redirect: "error", signal: requestSignal });
         await copyBody(response, stream(response));
       };
       // Follow an already committed routing ID, but do not rotate or spend an
@@ -737,10 +767,11 @@ export async function createSessionTransport(options: PolicyOptions,
         for (const name of ["session-id", "session_id", "x-session-id", "thread-id", "thread_id", "conversation-id", "conversation_id", "x-conversation-id", "x-openai-actor-authorization"])
           summaryHeaders.delete(name);
         for (const [name, value] of Object.entries(target.headers)) summaryHeaders.set(name, value);
+        body = localIR(body, summaryHeaders, target);
         const authenticatedHeaders = accountHeaders(summaryHeaders, target.key, summaryProtocol);
         authenticatedHeaders.set("content-type", "application/json");
         response = await requireUpstreamSuccess(await trackedFetch(target.url, { method: "POST", headers: authenticatedHeaders,
-          body: JSON.stringify(body), signal: requestSignal, redirect: "error" }, { timeoutMs: summaryTimeout, onProgress, upstreamPolicy: target }));
+          body: JSON.stringify(body), signal: requestSignal, redirect: "error" }, { timeoutMs: summaryTimeout, onProgress, upstreamPolicy: target, inference: body }));
       } else {
         rotateIfExhausted();
         response = await requireUpstreamSuccess(await upstream("POST", upstreamURL, body, requestSignal, upstreamSessionId, summaryTimeout, onProgress));
@@ -763,8 +794,9 @@ export async function createSessionTransport(options: PolicyOptions,
         await copyBody(response, stream(response)); return;
       }
       if (req.method !== "POST" || route !== endpoint) throw new HTTPError(405, "method_not_allowed", "Only POST is supported for message inference");
-      const original = await readJSON(req.body);
+      let original = await readJSON(req.body);
       if (!original || !Array.isArray(original.messages) || original.messages.some((x: unknown) => !x || typeof x !== "object" || Array.isArray(x))) throw new HTTPError(400, "invalid_input", "Expected a messages array");
+      if (!projected) original = localIR(original, headers, null, "turn");
       original.messages = nonEmptyMessages(original.messages);
       if (original.previous_response_id || original.conversation || original.background) throw new HTTPError(400, "unsupported_session_reference", "Non-Responses upstreams require full messages, without Responses session references");
       const sessionKey = clientSessionKey(headers, original);
@@ -894,14 +926,11 @@ export async function createSessionTransport(options: PolicyOptions,
         if (record?.upstreamResponseId) target = new URL("responses/" + encodeURIComponent(record.upstreamResponseId) + (segments.length > 2 ? "/" + segments.slice(2).join("/") : ""), upstreamURL);
         if (record) upstreamSessionId = rotationState(record, requestLimit).upstreamSessionId;
         target.search = path.search;
-        const payload = req.body && ["POST", "PATCH"].includes(req.method) ? await readJSON(req.body) : undefined;
+        let payload = req.body && ["POST", "PATCH"].includes(req.method) ? await readJSON(req.body) : undefined;
         if (payload && kind === "responses" && Array.isArray(payload.input))
           payload.input = nonEmptyMessages(inputItems(payload.input));
         if (payload && kind === "conversations" && Array.isArray(payload.items)) payload.items = nonEmptyMessages(payload.items);
-        if (payload && kind === "responses") {
-          headers = completeCodexRequest(headers, payload);
-          codex = isCodexRequest(headers, payload);
-        }
+        if (payload && kind === "responses" && policy.stripSubagent) payload = localIR(payload, headers, null, "auxiliary");
         const response = await upstream(req.method, target, payload);
         if (!response.ok) { await copyBody(response, stream(response)); return; }
         if (kind === "responses" && id && req.method === "GET" && segments.length === 2) {
@@ -920,14 +949,13 @@ export async function createSessionTransport(options: PolicyOptions,
       return;
     }
 
-    const original = await readJSON(req.body);
+    let original = await readJSON(req.body);
     if (!original || typeof original !== "object" || Array.isArray(original)) throw new HTTPError(400, "invalid_request", "Expected a Responses request object");
     if (original.background === true) throw new HTTPError(400, "background_not_supported", "Server session transport requires foreground Responses requests");
     if (original.previous_response_id && original.conversation) throw new HTTPError(400, "invalid_request", "previous_response_id and conversation cannot be combined");
     const conversationId = typeof original.conversation === "string" ? original.conversation : original.conversation?.id;
     if (original.conversation && (typeof conversationId !== "string" || !conversationId)) throw new HTTPError(400, "invalid_conversation", "conversation must name an existing conversation ID");
-    headers = completeCodexRequest(headers, original);
-    codex = isCodexRequest(headers, original);
+    if (!projected) original = localIR(original, headers, null, "turn");
     const previous = original.previous_response_id;
     const sessionKey = clientSessionKey(headers, original);
     const key = conversationId ? namespace + ":" + conversationId

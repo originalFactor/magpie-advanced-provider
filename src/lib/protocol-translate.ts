@@ -602,7 +602,8 @@ export function encodeInferenceRequest(request: CanonicalRequest, target: Protoc
     const encoded = encodeResponsesMessages(request.messages, options.source);
     const instructions: string[] = [];
     while (encoded.input[0]?.role === "system") instructions.push(encoded.input.shift().content);
-    if (instructions.length) body.instructions = instructions.join("\n\n");
+    if (instructions.length && request.developerInstructions) encoded.input.unshift({ role: "developer", content: instructions.join("\n\n") });
+    else if (instructions.length) body.instructions = instructions.join("\n\n");
     body.input = encoded.input;
     if (request.maxOutputTokens !== undefined) body.max_output_tokens = request.maxOutputTokens;
   } else if (target === "chat") {

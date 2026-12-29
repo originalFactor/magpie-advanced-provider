@@ -111,6 +111,8 @@ npm run service -- --stop           # 停止当前用户服务
 | `enablePack` | 省略 `compactionMode` 时启用最后的打包阶段，默认 `true` |
 | `enableSearch` | “基本”页的通用搜索，默认关闭。Responses 使用原生 `/alpha/search`，Anthropic 使用工具搜索 |
 | `enableImageReadTool` | 将用户图片转为 `view_image` 工具结果，默认 `false`，支持三种协议 |
+| `useCodexHeaders` | 使用 Codex 风格的请求，默认 `false`。对 Responses、Chat Completions 和 Anthropic Messages 的推理请求生效，摘要使用目标供应商的配置 |
+| `stripSubagent` | 剥离子代理特征，默认 `false`。独立于 `useCodexHeaders`，按供应商、凭据和子线程隔离上游会话 |
 | `http1Only` | 强制上游使用 HTTP/1.1，默认 `false` |
 | `rejectUnauthorized` | HTTPS 证书校验，默认 `true` |
 | `timeoutMs` | 请求级静默超时，默认 `120000` 毫秒；`0` 关闭 |
@@ -121,6 +123,13 @@ npm run service -- --stop           # 停止当前用户服务
 - 「高级」中的「诊断日志」默认关闭。手动启动的独立服务只向标准错误（stderr）写入诊断日志，即使插件随后连接也保持原输出位置。插件启动的托管服务通过 `magpie log --path` 定位应用日志，使用 `magpie log -f` 实时查看。定位或写入失败时回退到 stderr，一分钟后重试。每个事件占一行，按短请求编号关联同一次请求的缓存命中、上下文条数、压缩方式、推理结果、失败原因和耗时。日志省略正文、会话标识和凭据。
 - 在「高级」中开启「将用户图片转为工具结果」后，插件在发送推理请求前为用户消息中的每张图片生成一对 `view_image` 调用和结果。调用参数 `path` 取自宿主的 `<image path="…">` 标记，缺省时用 `image-1`、`image-2` 等编号。结果直接使用请求中的图片数据。接管路由按最终选中的供应商配置和协议转换。
 - `responses` 与 `chat` 供应商可提供生图模型：将 `modalities.output` 设为 `["image"]`，再在 Magpie「设置 → 模型 → 生图模型」选择。
+- 两项开关按候选供应商在请求 IR 上执行，先剥离，再补全身份，最后由协议编码器投影。独立转发、跨协议转换和接管路由共用这一步。候选失败后沿用原始请求和公开历史，下一家供应商单独应用自己的配置。
+- `stripSubagent` 同时识别正文中会话与线程 ID 不同、嵌套的 `/root/…` 路径和 `agent_message`，清理父级、分叉、Guardian 与粘性路由信息。将代理消息转换为普通用户消息，保留通知内容，移除子代理名册及带 `multi_agent.*` 标记的开发者提示。单独出现的通知和提示不会触发主会话换号。
+- `stripSubagent` 识别 `x-openai-subagent`、`x-codex-parent-thread-id`、`x-openai-memgen-request`、`x-codex-guardian` 及 `client_metadata` 和轮次元数据中的子代理标记。开启后移除这些头、父线程和父轮次信息及旧的 `x-codex-turn-state`，同步映射会话、线程、请求 ID、窗口和已有的 `prompt_cache_key`。HTTP 请求与 WebSocket 帧使用相同的映射。普通主会话保持原样。
+- 同一上游身份下，子线程 ID 稳定映射为新的 UUID，重启后沿用，换密钥和会话轮换仍按原规则执行。缺少线程标识时使用会话标识，两者都缺失时为本次请求生成 UUID。Magpie 默认过滤部分客户端请求头，只有头部携带子代理信息时，需在宿主供应商的 `PassHeaders` 中放行 `x-openai-subagent`、`x-codex-parent-thread-id`、`session-id` 和 `thread-id`。
+- `useCodexHeaders` 在 Responses 投影中设置 `store:false`，补齐 `tool_choice:"auto"`、`reasoning.encrypted_content` 和 `prompt_cache_key`，将顶层指令移入首部 developer 消息。保留显式工具选择、自定义缓存键、流式模式与原生历史引用。扁平 `client_metadata` 携带安装、来源、会话、线程、窗口及轮次身份，内层 `x-codex-turn-metadata` 使用 ASCII JSON 字符串。头部版本移除 `tool_namespaces_info`。Chat 和 Anthropic 由各自编码器选择支持的字段。
+- `useCodexHeaders` 关闭或省略时，按网关策略透传已有请求头。仅凭 Codex User-Agent 或 `client_metadata` 不会生成额外请求头。会话轮换和 `stripSubagent` 保留各自的身份映射规则。
+- `useCodexHeaders` 开启后，推理请求覆盖 `originator`、`User-Agent`、会话、线程、窗口、轮次元数据、流字段排除头和内容协商头。沿用上游映射后的会话与线程，缺少身份时生成 UUID，`x-client-request-id` 等于 `thread-id`。HTTP 按 `stream` 选择 SSE 或 JSON，仅 WebSocket 握手设置 `OpenAI-Beta: responses_websockets=2026-02-06` 和计时头。保留供应商认证。模型发现、原生搜索、图片接口和余额查询沿用原请求头策略。
 - `enableWebSocket` 仅用于 `responses` 上游，默认 `false`。开启后，该上游所有 `POST …/responses` 请求（推理、原生压缩 `compaction_trigger`、指向该供应商的摘要）都通过 Responses WebSocket 发送，每个请求对应一个 `response.create` 文本帧；`/responses/compact`、conversations、响应查询和模型发现继续走 HTTP。
   - 连接按目标 URL、凭据与 `session-id` 分组复用：请求收到终止事件后连接回到空闲池，同一会话的下一轮复用它以保留上游连接内的 `previous_response_id` 状态；并发请求各自建连。空闲 5 分钟或存在 55 分钟后关闭，中途取消的连接直接关闭。
   - 重试与回退：在任何响应事件之前到达的 `error` 事件按其 `status`（缺省时按 `error.code`/`type`）映射为 HTTP 状态，与 HTTP 错误一样参与 `retry` 的原地重试和 key 池切换；握手失败（超时 30 秒、非 101、代理或 TLS 错误）时同一次尝试改走 HTTP，并记录 `WEBSOCKET_UNAVAILABLE` 失败，该连接组随后 60 秒内直接走 HTTP。复用的连接在首个事件前断开时自动换新连接重发一次。
@@ -284,6 +293,7 @@ return (await response.json()).balance;
 - 上游返回 2xx 后，接管路由先读取并缓冲上游 SSE，只有收到终态才提交会话并一次性返回公开流/响应；首次成功前不向客户端发送半截响应。流在终态前报错时，把已经收集的 assistant 文本、推理和工具调用追加到下一轮输入；单账号 `retry.maxRetries`、账号池 `retry.pool.sameKeyRetries` 控制同一 key 的原地重试次数，`retry.pool.switchKeyRetries` 省略时尝试全部 key，设为 `0` 只使用当前 key，预算耗尽后按顺序切换下一个候选。
 - 无法恢复时返回最后一次失败详情：优先上游 `error.message`，没有时返回 HTTP 状态码（`Upstream returned HTTP <status>`）或连接错误类型/码，消息在返回前脱敏。
 - 接管模式的候选网络错误、非 2xx、mid-response 错误、每次重试和最终失败都会写入失败记录，`providerId` 为 `advanced-provider`，`accountId` 为 `底层供应商/账号:keyHash`；请求头、响应体和错误消息按凭据脱敏，取消的请求不记录。
+- 失败记录按入站请求、出站请求、上游响应、网关响应分阶段展示。入站保留协议转换前的请求，出站记录实际尝试的上游地址、请求头与改写后的正文。流式响应按应用层数据记录，网关返回的内容在流结束时写回同一请求的所有失败记录。网络未建连、网关提前拒绝或历史记录缺失的阶段显示为未记录。
 - 失败记录最多保留最近 500 条且合计不超过 32 MiB；请求头与响应头各截断到 32 KiB，请求体与响应体各截断到 64 KiB；页面默认读取最近 100 条，最多读取 500 条。SQLite 页缓存限制为 4 MiB，其余数据库页通过操作系统 mmap 按需映射。
 - 每个候选使用目标供应商自己的超时、重试和地址 fallback。失败尝试可能已在上游产生副作用，切换可能导致重复执行或计费。
 - 公开模型、元数据覆盖、候选或注册形状变化会同步当前 Magpie；纯调度顺序调整在保存后即时生效。

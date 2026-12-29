@@ -12,6 +12,8 @@ export interface FieldPolicy {
 }
 
 export interface GatewayPolicy {
+  stripSubagent?: boolean;
+  useCodexHeaders?: boolean;
   headers: FieldPolicy;
   body: FieldPolicy;
 }
@@ -95,7 +97,7 @@ export function inboundFields(source: Protocol, body: JsonObject, headers?: Head
   return { source, options, generation, extensions, headers: entries };
 }
 
-type Fields = ReturnType<typeof inboundFields>;
+type Fields = ReturnType<typeof inboundFields> & { responseFields?: JsonObject };
 
 export function outboundHeaders(ir: Fields & { stream: boolean }, target: Protocol, policy: FieldPolicy) {
   const headers = new Headers({ "content-type": "application/json", accept: ir.stream ? "text/event-stream" : "application/json" });
@@ -174,6 +176,7 @@ export function outboundFields(ir: Fields, target: Protocol, policy?: FieldPolic
     if (record(namedFormat)) text.format = namedFormat;
     if (Object.keys(text).length) result.text = text;
     if (logprobs === true) result.include = ["message.output_text.logprobs"];
+    Object.assign(result, ir.responseFields);
   } else {
     if (effort != null) result.reasoning_effort = effort;
     if (verbosity !== undefined) result.verbosity = verbosity;
