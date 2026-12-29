@@ -1,5 +1,6 @@
 // 配置页编辑器的运行时：令牌与 API、页面状态、校验与保存、侧边栏操作与宿主同步。
 // 纯逻辑（合并、校验、编解码）由 src/page/logic.ts 提供；本模块只管理页面状态与副作用。
+import type { OverviewRange } from "../../lib/service-contract.ts";
 import { reactive } from "vue";
 
 // ---------- 请求与令牌 ----------
@@ -86,7 +87,7 @@ export async function exportJson(): Promise<{ options: PageObject; warnings: str
 
 export async function configRequest(
   action: "get" | "set", body: PageObject,
-): Promise<{ options: PageObject; revision: string; registrationChanged: boolean }> {
+): Promise<{ options: PageObject; revision: string; registrationChanged: boolean; cardLayout: Record<EntryKind, boolean>; overviewRange: OverviewRange }> {
   if (!pageToken) await refreshPageToken();
   if (!pageToken) throw new Error(reopenPage);
   let response: Response;
@@ -98,7 +99,11 @@ export async function configRequest(
   if (!response.ok) throw new Error(isObj(reply) && typeof reply.error === "string" ? reply.error : connectionError);
   if (!isObj(reply) || !isObj(reply.options) || typeof reply.revision !== "string" || !reply.revision) throw new Error(connectionError);
   if (action === "set" && typeof reply.registrationChanged !== "boolean") throw new Error(connectionError);
-  return { options: reply.options, revision: reply.revision, registrationChanged: reply.registrationChanged === true };
+  return {
+    options: reply.options, revision: reply.revision, registrationChanged: reply.registrationChanged === true,
+    overviewRange: reply.overviewRange === "24h" || reply.overviewRange === "7d" ? reply.overviewRange : "30d",
+    cardLayout: { provider: reply.cardLayout?.provider === true, template: reply.cardLayout?.template === true },
+  };
 }
 
 // ---------- 逻辑与状态 ----------
@@ -155,9 +160,33 @@ export const chrome = reactive({
   saving: false,
   pendingSync: false,
   renderVersion: 0,
+  overviewRange: "30d" as OverviewRange,
   cardLayout: { provider: false, template: false },
   discoveredCatalog: {} as Record<string, string[]>,
 });
+
+let layoutWrite = Promise.resolve();
+
+export function setCardLayout(kind: EntryKind, cards: boolean): void {
+  if (chrome.cardLayout[kind] === cards) return;
+  chrome.cardLayout[kind] = cards;
+  saveLayout({ kind, cards });
+}
+
+export function setOverviewRange(overviewRange: OverviewRange): void {
+  if (chrome.overviewRange === overviewRange) return;
+  chrome.overviewRange = overviewRange;
+  saveLayout({ overviewRange });
+}
+
+function saveLayout(change: { kind: EntryKind; cards: boolean } | { overviewRange: OverviewRange }): void {
+  layoutWrite = layoutWrite.then(async () => {
+    const response = await pageFetch("api/config/layout", change, { keepalive: true });
+    if (!response.ok) throw new Error();
+  }).catch(() => {
+    showStatus("页面偏好保存失败，请重新选择。", "error");
+  });
+}
 
 const portWarning = "pagePort 仅用于启动服务和连接插件，未写入私有配置。";
 
@@ -487,6 +516,8 @@ export async function restartService(): Promise<void> {
 export async function initialize(): Promise<boolean> {
   try {
     const loaded = await configRequest("get", {});
+    chrome.cardLayout = loaded.cardLayout;
+    chrome.overviewRange = loaded.overviewRange;
     state.options = L.clone(loaded.options);
     chrome.revision = loaded.revision;
     state.saved = JSON.stringify(L.pruned(state.options));

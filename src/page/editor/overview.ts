@@ -3,12 +3,12 @@ import { computed, defineComponent, onBeforeUnmount, onMounted, ref, watch } fro
 import { h } from "./vnode.ts";
 import VChart from "vue-echarts";
 import Icon from "./icons.ts";
-import { pageFetch, state, showStatus, chrome, isObj } from "./runtime.ts";
+import type { OverviewRange } from "../../lib/service-contract.ts";
+import { setOverviewRange, pageFetch, state, showStatus, chrome, isObj } from "./runtime.ts";
 import { PageHead, EmptyState } from "./components/page-shell.ts";
 import { Button } from "./components/ui/button.ts";
 
-type Range = "today" | "7d" | "30d";
-const ranges: [Range, string][] = [["today", "当天"], ["7d", "7天"], ["30d", "30天"]];
+const ranges: [OverviewRange, string][] = [["24h", "24h"], ["7d", "7天"], ["30d", "30天"]];
 const bucketMs = 30 * 60 * 1000;
 
 interface Account {
@@ -40,40 +40,46 @@ function cssColor(name: string, fallback: string): string {
   try { return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback; } catch { return fallback; }
 }
 
-/** 把历史采样补齐为 30 分钟桶并生成 ECharts 折线配置。 */
-function buildChart(account: Account, range: Range) {
-  const dayCount = range === "today" ? 1 : range === "7d" ? 7 : 30;
-  const bucketCount = dayCount * 48;
-  const now = new Date();
-  const firstBucket = new Date(now.getFullYear(), now.getMonth(), now.getDate() - dayCount + 1).getTime();
-  const byBucket = new Map<number, { success: number; failure: number }>();
-  const history = Array.isArray(account.history)
-    ? account.history.filter((sample) => isObj(sample) && typeof sample.at === "number" && typeof sample.successCount === "number"
-      && typeof sample.failureCount === "number" && sample.at >= firstBucket && sample.at < firstBucket + bucketCount * bucketMs)
-    : [];
-  for (const sample of history) {
-    const start = Math.floor(sample.at / bucketMs) * bucketMs;
-    const counts = byBucket.get(start) ?? { success: 0, failure: 0 };
-    counts.success += sample.successCount;
-    counts.failure += sample.failureCount;
-    byBucket.set(start, counts);
+function chartWindow(range: OverviewRange) {
+  const now = Date.now();
+  const today = new Date(now);
+  const halfHourly = range === "24h";
+  const bucketCount = halfHourly ? 48 : range === "7d" ? 7 : 30;
+  const current = Math.floor(now / bucketMs) * bucketMs;
+  const formatter = new Intl.DateTimeFormat("zh-CN", halfHourly
+    ? { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }
+    : { month: "numeric", day: "numeric" });
+  const indices = new Map<number, number>();
+  const labels = Array.from({ length: bucketCount }, (_, index) => {
+    const offset = bucketCount - 1 - index;
+    const start = halfHourly ? current - offset * bucketMs
+      : new Date(today.getFullYear(), today.getMonth(), today.getDate() - offset).getTime();
+    indices.set(start, index);
+    return formatter.format(start);
+  });
+  const period = halfHourly ? "近24小时" : "近" + bucketCount + "天";
+  function indexOf(at: number) {
+    if (at > now) return;
+    return indices.get(halfHourly ? Math.floor(at / bucketMs) * bucketMs : new Date(at).setHours(0, 0, 0, 0));
   }
-  const successSeries: number[] = [];
-  const failureSeries: number[] = [];
-  const labels: string[] = [];
-  for (let index = 0; index < bucketCount; index++) {
-    const at = firstBucket + index * bucketMs;
-    const counts = byBucket.get(at);
-    successSeries.push(counts?.success ?? 0);
-    failureSeries.push(counts?.failure ?? 0);
-    labels.push(range === "today"
-      ? new Date(at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false })
-      : new Date(at).toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" }));
+  return { labels, period, indexOf, bucketCount, step: halfHourly ? "30分钟" : "1天" };
+}
+
+function buildChart(account: Account, window: ReturnType<typeof chartWindow>) {
+  const { labels, period, indexOf, bucketCount, step } = window;
+  const successSeries = new Array<number>(bucketCount).fill(0);
+  const failureSeries = new Array<number>(bucketCount).fill(0);
+  for (const sample of Array.isArray(account.history) ? account.history : []) {
+    if (!isObj(sample) || typeof sample.at !== "number" || typeof sample.successCount !== "number"
+      || typeof sample.failureCount !== "number") continue;
+    const index = indexOf(sample.at);
+    if (index === undefined) continue;
+    successSeries[index] += sample.successCount;
+    failureSeries[index] += sample.failureCount;
   }
   const successes = successSeries.reduce((sum, count) => sum + count, 0);
   const failures = failureSeries.reduce((sum, count) => sum + count, 0);
-  const period = range === "today" ? "当天" : range === "7d" ? "近7天" : "近30天";
-  const label = `${period}（每点30分钟）：成功 ${successes} 次，失败 ${failures} 次`;
+  const label = `${period}（每点${step}）：成功 ${successes} 次，失败 ${failures} 次`;
   const successColor = cssColor("--chart-success", "#6f8b5a");
   const failureColor = cssColor("--chart-failure", "#c0503a");
   const mutedColor = cssColor("--muted-foreground", "#8a8378");
@@ -129,7 +135,6 @@ function balanceLines(usage: unknown): AccountCard["balanceLines"] {
 export default defineComponent({
   name: "OverviewPage",
   setup() {
-    const range = ref<Range>("30d");
     const accounts = ref<Account[] | null>(null);
     const failed = ref("");
     const refreshing = ref(false);
@@ -253,8 +258,9 @@ export default defineComponent({
 
     const cards = computed<AccountCard[]>(() => {
       const list = accounts.value ?? [];
+      const timeWindow = chartWindow(chrome.overviewRange);
       return list.map((account) => {
-        const chart = buildChart(account, range.value);
+        const chart = buildChart(account, timeWindow);
         const checkin = isObj(account.checkin) ? account.checkin : {};
         return {
           account,
@@ -294,11 +300,11 @@ export default defineComponent({
     return () => h("div", { class: "overview-content" },
       h(PageHead, {
         title: "概览",
-        intro: "按账号查看请求数、余额与签到状态。请求统计按30分钟聚合并保存在本机 SQLite。",
+        intro: "按账号查看请求数、余额与签到状态。近24小时每30分钟统计一次，近7天和近30天按天汇总。",
         actions: [h("div", { class: "overview-ranges", role: "group", "aria-label": "请求统计时间范围" },
           ranges.map(([value, label]) => h("button", {
-            type: "button", class: `overview-range${range.value === value ? " active" : ""}`, "aria-pressed": String(range.value === value),
-            onClick: () => { if (range.value === value) return; range.value = value; },
+            type: "button", class: `overview-range${chrome.overviewRange === value ? " active" : ""}`, "aria-pressed": String(chrome.overviewRange === value),
+            onClick: () => setOverviewRange(value),
           }, label)))],
       }),
       accounts.value === null && !failed.value ? h("div", { class: "loading-state" }, h("span", { class: "spinner", "aria-hidden": "true" }), "正在读取账号状态…") : null,

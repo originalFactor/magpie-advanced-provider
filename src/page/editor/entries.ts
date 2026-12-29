@@ -1,7 +1,7 @@
 import { defineComponent, nextTick, onBeforeUnmount, ref, type PropType } from "vue";
 import { h } from "./vnode.ts";
 import {
-  addProvider, addTemplate, chrome, dirtyNow, entryNames, isObj, listFor, moveEntry, navCount, save, select, state,
+  addProvider, addTemplate, chrome, dirtyNow, entryNames, isObj, listFor, moveEntry, navCount, save, select, setCardLayout, state,
   type EntryKind, type FormSelection,
 } from "./runtime.ts";
 import { EmptyState, PageHead } from "./components/page-shell.ts";
@@ -96,7 +96,7 @@ export default defineComponent({
           const label = mode === "cards" ? "卡片" : "列表";
           return h(Button, {
             variant: "ghost", size: "sm", "aria-pressed": cards === (mode === "cards"),
-            onClick: () => { chrome.cardLayout[kind] = mode === "cards"; },
+            onClick: () => setCardLayout(kind, mode === "cards"),
           }, h(Icon, { name: mode }), label);
         }));
       const providers = Object.values(state.options.providers ?? {}) as PageObject[];

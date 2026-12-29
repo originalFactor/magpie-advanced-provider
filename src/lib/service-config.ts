@@ -6,7 +6,7 @@ import { ensurePrivateDirectory, securePrivateFile } from "./private-files.ts";
 import { configurations, parseVirtualPoolKeyId, prepareRuntime, resolveVirtualPoolAccount, type ProviderOptions, type ProviderRuntime } from "./provider-runtime.ts";
 import { providerAccounts, type ProviderAccount } from "./provider-config.ts";
 import { writePrivateFile, PrivateWriteError } from "./session-store.ts";
-import { serviceDirectory } from "./service-contract.ts";
+import { serviceDirectory, type OverviewRange } from "./service-contract.ts";
 import { exportProviderOptions } from "./config-export.ts";
 import type { TelegramLogins } from "./telegram/login.ts";
 
@@ -66,7 +66,29 @@ export interface ServiceSnapshot {
   runtime: ProviderRuntime;
 }
 
+type PageLayout = { provider: boolean; template: boolean; overviewRange: OverviewRange };
+
+export function isOverviewRange(value: unknown): value is OverviewRange {
+  return value === "24h" || value === "7d" || value === "30d";
+}
+
+async function readLayout(path: string): Promise<PageLayout> {
+  try {
+    await securePrivateFile(path);
+    const data = JSON.parse(await readFile(path, "utf8"));
+    return {
+      provider: data?.provider === true, template: data?.template === true,
+      overviewRange: isOverviewRange(data?.overviewRange) ? data.overviewRange : "30d",
+    };
+  } catch (error) {
+    if (!(error instanceof SyntaxError) && (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return { provider: false, template: false, overviewRange: "30d" };
+  }
+}
+
 export interface ServiceState {
+  readonly layout: PageLayout;
+  saveLayout(change: Partial<PageLayout>): Promise<void>;
   readonly current: ServiceSnapshot;
   save(options: ProviderOptions, revision: string): Promise<{ options: ProviderOptions; revision: string; registrationChanged: boolean }>;
   exportOptions(): Promise<{ options: ProviderOptions; revision: string; warnings: string[] }>;
@@ -105,6 +127,8 @@ function withCheckinCredential(options: ProviderOptions, account: ProviderAccoun
 
 export async function createServiceState(directory: string, logins: TelegramLogins): Promise<ServiceState> {
   const options = await readOptions(directory);
+  const layoutPath = join(directory, "page-layout.json");
+  let layout = await readLayout(layoutPath);
   let pending = Promise.resolve();
   let closing = false, activated = false;
   const enqueue = <T>(write: () => Promise<T>): Promise<T> => {
@@ -129,6 +153,14 @@ export async function createServiceState(directory: string, logins: TelegramLogi
   const retired = new Set<Promise<void>>();
   logins.configure(options.telegramAccounts);
   return {
+    get layout() { return layout; },
+    saveLayout(change) {
+      return enqueue(async () => {
+        const next = { ...layout, ...change };
+        await writePrivateFile(layoutPath, JSON.stringify(next));
+        layout = next;
+      });
+    },
     get current() { return current; },
     async exportOptions() {
       const snapshot = { options: structuredClone(current.options), revision: current.revision };

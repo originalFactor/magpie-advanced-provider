@@ -10,7 +10,7 @@ import { createWafBrowserUserAgent } from "wafer-ts";
 import "../../page/telegram-config.js";
 import { balancePresets } from "./balance/registry.ts";
 import { presets } from "./checkin/registry.ts";
-import { ConfigurationError, createServiceState, type ServiceState } from "./service-config.ts";
+import { ConfigurationError, createServiceState, isOverviewRange, type ServiceState } from "./service-config.ts";
 import { handleServiceRequest, handleServiceWebSocket } from "./service-api.ts";
 import { acceptKey, createFrameDecoder, encodeFrame, pongFrame } from "./websocket-frames.ts";
 import { pageAssets as assets, serviceLockKey } from "./service-contract.ts";
@@ -23,7 +23,9 @@ import { LoginError, TelegramLogins } from "./telegram/login.ts";
 import { hasCheckinCredential, providerAccounts } from "./provider-config.ts";
 
 const endpoints = /^\/api\/telegram\/(status|start|poll|password|cancel|forget)$/;
-const configEndpoints: Record<string, true> = { "/api/config/get": true, "/api/config/set": true, "/api/config/export": true };
+const configEndpoints: Record<string, "get" | "set" | "export" | "layout"> = {
+  "/api/config/get": "get", "/api/config/set": "set", "/api/config/export": "export", "/api/config/layout": "layout",
+};
 const maxLoginBody = 16 * 1024;
 const wsInboundHighWater = 1024 * 1024;
 const wsInboundLimit = 16 * 1024 * 1024;
@@ -71,14 +73,27 @@ async function loginRequest(req: IncomingMessage, res: ServerResponse, logins: T
   json(res, 200, await (action === "poll" ? logins.poll(flowId) : logins.cancel(flowId)));
 }
 
-async function configRequest(req: IncomingMessage, res: ServerResponse, state: ServiceState, action: "get" | "set" | "export") {
+async function configRequest(req: IncomingMessage, res: ServerResponse, state: ServiceState, action: typeof configEndpoints[string]) {
   if (req.method !== "POST") return fail(res, 405);
   const body = await readJson(req, res, BODY_LIMIT);
   if (!body) return;
   if (action === "get") {
     if (Object.keys(body).length !== 0) return fail(res, 400);
     const { options, revision } = state.current;
-    return json(res, 200, { options, revision });
+    const { overviewRange, ...cardLayout } = state.layout;
+    return json(res, 200, { options, revision, cardLayout, overviewRange });
+  }
+  if (action === "layout") {
+    const { kind, cards, overviewRange } = body;
+    const count = Object.keys(body).length;
+    try {
+      if (count === 1 && isOverviewRange(overviewRange)) await state.saveLayout({ overviewRange });
+      else if (count === 2 && (kind === "provider" || kind === "template") && typeof cards === "boolean") {
+        await state.saveLayout({ [kind]: cards });
+      } else return fail(res, 400);
+    } catch { return fail(res, 500, "页面偏好保存失败"); }
+    res.writeHead(204);
+    return res.end();
   }
   if (action === "export") {
     if (Object.keys(body).length !== 0) return fail(res, 400);
@@ -267,7 +282,7 @@ export function createPageServer(logins: TelegramLogins, state: ServiceState, se
         }
         if (req.method !== "POST") return fail(res, 405);
         if (req.headers["x-page-token"] !== token) return fail(res, 403, "配置页已失效，请刷新页面");
-        if (isConfig) return await configRequest(req, res, state, path.endsWith("/get") ? "get" : path.endsWith("/export") ? "export" : "set");
+        if (isConfig) return await configRequest(req, res, state, configEndpoints[path]!);
         if (isCheckin) return await checkinRequest(req, res, state);
         if (isUserAgent) {
           const body = await readJson(req, res, maxLoginBody);

@@ -67,6 +67,13 @@ test("independent service owns secrets, revision, streaming and restart identity
   });
   const initial = await connectService(service.port);
   const initialPage = await (await page("get", {})).json();
+  assert.equal(initialPage.overviewRange, "30d");
+  assert.equal((await page("layout", { overviewRange: "today" })).status, 400);
+  assert.equal((await page("layout", { overviewRange: "24h" })).status, 204);
+  assert.deepEqual(initialPage.cardLayout, { provider: false, template: false });
+  assert.equal((await page("layout", { kind: "provider", cards: "false" })).status, 400);
+  assert.equal((await page("layout", { kind: "template", cards: true })).status, 204);
+  assert.deepEqual(await (await page("get", {})).json(), { ...initialPage, overviewRange: "24h", cardLayout: { provider: false, template: true } });
   assert.deepEqual(initial.manifest.slots, []);
   assert.equal((await page("get", {}, connection.token)).status, 403);
   assert.equal((await fetch(origin + "/internal/manifest", { headers: { "x-service-token": pageToken } })).status, 403);
@@ -192,6 +199,14 @@ test("independent service owns secrets, revision, streaming and restart identity
   await assert.rejects(fresh.request(new Request(origin + "/internal/providers/demo/registration")), /服务不可用/);
   service = await startService(serviceDirectory(), 0);
   const restarted = await connectService(service.port);
+  const restartedHtml = await (await fetch(restarted.origin)).text();
+  const restartedToken = /name="page-token" content="([^"]+)"/.exec(restartedHtml)![1];
+  const restored = await fetch(restarted.origin + "/api/config/get", {
+    method: "POST", headers: { origin: restarted.origin, "content-type": "application/json", "x-page-token": restartedToken }, body: "{}",
+  });
+  const preferences = await restored.json();
+  assert.equal(preferences.overviewRange, "24h");
+  assert.deepEqual(preferences.cardLayout, { provider: false, template: true });
   assert.notEqual(restarted.manifest.registrationRevision, stoppedRevision);
   assert.equal(restarted.manifest.slots[0]!.id, "demo");
   const stop = await restarted.request(new Request(restarted.origin + "/internal/stop", { method: "POST" }));

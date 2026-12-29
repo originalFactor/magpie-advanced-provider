@@ -390,7 +390,7 @@ test("config export accepts only authorized empty POST and leaves saved state un
   assert.equal(exportedResponse.status, 200);
   assert.equal(exportedResponse.headers.get("cache-control"), "no-store");
   const exported = await exportedResponse.json();
-  assert.deepEqual(exported, { ...original, warnings: [] });
+  assert.deepEqual(exported, { options: original.options, revision: original.revision, warnings: [] });
   assert.equal((await config("export", { extra: true })).status, 400);
   assert.equal((await config("export", {}, { "X-Page-Token": "expired" })).status, 403);
   assert.equal((await config("export", {}, { Origin: "https://other.example" })).status, 403);
@@ -441,7 +441,7 @@ test("private config endpoints enforce page authorization, revision conflicts an
   assert.notEqual(saved.revision, initial.revision);
   assert.deepEqual(await saves.find(response => response.status === 409).json(), { error: "配置已被修改，请复制草稿后刷新页面" });
   assert.equal(saved.registrationChanged, false);
-  assert.deepEqual(await (await config("get")).json(), { options: saved.options, revision: saved.revision });
+  assert.deepEqual(await (await config("get")).json(), { options: saved.options, revision: saved.revision, cardLayout: initial.cardLayout, overviewRange: initial.overviewRange });
   assert.equal((await api("status")).status, 403);
 });
 

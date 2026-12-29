@@ -716,6 +716,16 @@ test("全局和模板显示公共配置并正确呈现继承值，供应商保�
 });
 
 
+test("打开配置页时恢复服务端保存的布局", async () => {
+  const page = await loadPage({ providers: {} }, { overviewPage: true, loadResponse: Response.json({
+    options: wrap({ ...base }), revision: "loaded", cardLayout: { provider: true, template: false },
+  }) });
+  page.nav("供应商").fire("click");
+  assert.ok(page.document.querySelector(".entry-cards"));
+  page.nav("模板").fire("click");
+  assert.ok(page.document.querySelector(".entry-list"));
+});
+
 test("供应商与模板分别切换布局，排序可还原并随配置保存", async () => {
   const page = await loadPage({
     providers: { main: { ...base, templates: ["one", "2"] }, backup: { ...base } },
@@ -746,6 +756,9 @@ test("供应商与模板分别切换布局，排序可还原并随配置保存",
   page.nav("模板").fire("click");
   assert.equal(page.document.querySelector('[aria-pressed="true"]')?.textContent, "卡片");
   assert.deepEqual(order(), ["one", "2"]);
+  assert.deepEqual(page.requests.filter(r => r.action === "layout").map(r => r.body), [
+    { kind: "provider", cards: true }, { kind: "provider", cards: false }, { kind: "template", cards: true },
+  ]);
 });
 
 test("从列表打开编辑器，切换标签并关闭后保留草稿", async () => {
@@ -1275,36 +1288,46 @@ test("概览默认显示30天双折线并补齐零值桶和坐标刻度", async 
   } });
   await nextTurn();
   const chart = page.all().find(el => el.className === "health-chart");
-  assert.equal(chart?.attrs["aria-label"], "近30天（每点30分钟）：成功 5 次，失败 3 次");
+  assert.equal(chart?.attrs["aria-label"], "近30天（每点1天）：成功 5 次，失败 3 次");
   const option = chartOption(chart);
-  assert.equal(option?.series[0].data.length, 1440, "30天曲线包含完整的1440个半小时区间");
+  assert.equal(option?.series[0].data.length, 30);
   assert.equal(option?.series[0].data[0], 0, "空桶按零值绘制");
-  assert.equal(option?.series[1].data.length, 1440);
+  assert.equal(option?.series[1].data.length, 30);
   assert.deepEqual(option?.series.map((series) => series.name), ["成功", "失败"]);
-  assert.equal(option?.xAxis.data.length, 1440, "横轴补齐全部半小时刻度");
+  assert.equal(option?.xAxis.data.length, 30, "横轴补齐全部日期");
   assert.ok(page.all().some(el => el.className === "health-legend" && el.textContent === "成功 5失败 3"));
   const ranges = page.all().find(el => el.attrs["aria-label"] === "请求统计时间范围");
-  assert.deepEqual(ranges?.children.map(el => [el.textContent, el.attrs["aria-pressed"]]), [["当天", "false"], ["7天", "false"], ["30天", "true"]]);
+  assert.deepEqual(ranges?.children.map(el => [el.textContent, el.attrs["aria-pressed"]]), [["24h", "false"], ["7天", "false"], ["30天", "true"]]);
 });
 
-test("概览可切换当天和7天并完整显示无记录的区间", async () => {
-  const page = await loadPage(wrap(base), { overviewPage: true, fetch(url: string) {
-    if (url === "api/overview") return Response.json({ accounts: [{ providerId: "main", providerName: "Main", keyId: "key-1", accountName: "账号一", history: [], checkin: { enabled: false, eligible: false }, usage: { windows: [] } }] });
-    throw new Error(`unexpected request: ${url}`);
-  } });
+test("概览恢复24h至当前半小时，切换7天按本地日期汇总并自动保存", async () => {
+  const now = new Date(2026, 0, 2, 9, 43).getTime();
+  const history = [[1, 9, 30], [1, 10, 0], [1, 23, 30], [2, 0, 0], [2, 9, 30], [2, 10, 0]].map(([day, hour, minute]) => ({
+    at: new Date(2026, 0, day, hour, minute).getTime(), successCount: 1, failureCount: 2,
+  }));
+  const page = await loadPage(wrap(base), { overviewPage: true, Date: { now: () => now },
+    loadResponse: Response.json({ options: wrap(base), revision: "loaded", overviewRange: "24h" }),
+    fetch(url: string) {
+      if (url === "api/overview") return Response.json({ accounts: [{ providerId: "main", keyId: "key-1", history }] });
+      throw new Error(`unexpected request: ${url}`);
+    },
+  });
   await nextTurn();
   const ranges = () => page.all().find(el => el.attrs["aria-label"] === "请求统计时间范围");
-  await ranges()?.children[0].fire("click");
-  await nextTurn();
+
   let chart = page.all().find(el => el.className === "health-chart");
-  assert.equal(chart?.attrs["aria-label"], "当天（每点30分钟）：成功 0 次，失败 0 次");
-  assert.equal(chartOption(chart)?.series[0].data.length, 48);
+  assert.equal(chart?.attrs["aria-label"], "近24小时（每点30分钟）：成功 4 次，失败 8 次");
+  const axis = chartOption(chart)?.xAxis.data;
+  assert.equal(axis?.length, 48);
+  assert.equal(axis?.[0], "10:00");
+  assert.equal(axis?.at(-1), "09:30");
   assert.equal(ranges()?.children[0].attrs["aria-pressed"], "true");
   await ranges()?.children[1].fire("click");
   await nextTurn();
   chart = page.all().find(el => el.className === "health-chart");
-  assert.equal(chart?.attrs["aria-label"], "近7天（每点30分钟）：成功 0 次，失败 0 次");
-  assert.equal(chartOption(chart)?.series[1].data.length, 336);
+  assert.equal(chart?.attrs["aria-label"], "近7天（每点1天）：成功 5 次，失败 10 次");
+  assert.deepEqual(chartOption(chart)?.series[1].data, [0, 0, 0, 0, 0, 6, 4]);
+  assert.deepEqual(page.requests.at(-1), { action: "layout", body: { overviewRange: "7d" } });
 });
 test("概览对余额错误提供脱敏完整响应的展开模态窗", async () => {
   const content = "{\"error\":\"余额不足\"}";
@@ -2332,7 +2355,7 @@ test("失败记录页按当天记录展示请求响应详情并支持筛选", as
   assert.match(text, /授权|请求体|上游原始响应/);
 });
 
-test("概览先展示缓存，慢账号不阻塞其他余额，活跃轮询直接刷新且切换范围不请求", async () => {
+test("概览先展示缓存，慢账号不阻塞其他余额，活跃轮询直接刷新且切换范围不请求余额", async () => {
   const slow = Promise.withResolvers<Response>();
   let tick!: () => void;
   let snapshots = 0, queries = 0;

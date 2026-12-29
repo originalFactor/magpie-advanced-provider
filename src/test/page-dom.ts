@@ -138,6 +138,7 @@ export async function loadPage(options: TestOptions, runtime: Runtime = {}): Pro
         assert.deepEqual(body, {});
         return runtime.loadResponse ?? Response.json({ options: JSON.parse(JSON.stringify(options)), revision });
       }
+      if (action === "layout") return new Response(null, { status: 204 });
       if (action === "export") {
         assert.deepEqual(body, {});
         if (runtime.exportFailure) return Response.json({ error: "配置导出失败" }, { status: 500 });

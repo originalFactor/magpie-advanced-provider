@@ -8,7 +8,7 @@
 - 配置页前端是用 Vue 3 + shadcn-vue（`new-york-v4` 配方的 render 函数移植）+ Tailwind CSS v4 + vue-echarts 编写的单页应用，源码在 `src/page/editor/`，纯逻辑在 `src/page/logic.ts`。仓库不提交 `page/editor/` 构建产物：发布包在 CI 中执行 `build:page` 生成预构建产物并内置，页面服务在源哈希一致时直接使用；从仓库/GitHub 或本地源码安装没有预构建时，在首次请求时运行时构建（Magpie 的 Bun 宿主用 `Bun.build`，Node 宿主回退到 `esbuild`），`logic.js`、`checkin-cron.js`、`service-bridge.js` 由 `src/page/*.ts` 去类型；运行时构建失败则回退已有预构建。构建依赖 `@lucide/vue`、`class-variance-authority`、`clsx`、`echarts`、`esbuild`、`reka-ui`、`tailwind-merge`、`vue`、`vue-echarts` 声明在 `dependencies` 中供源码安装使用，发布打包前由 `strip:page-build-deps` 剥离；`tailwindcss` 与 `@tailwindcss/cli` 在 `devDependencies` 中，供 `build:page` 将 `src/page/editor/styles.css` 编译为已提交的 `page/style.css`。
 - 配置页编辑器打包为经典脚本 IIFE（`<script src="editor/app.js" defer>`），不使用 `type="module"`：Magpie 在沙箱 iframe（不透明源）中加载配置页，而静态资源不返回 CORS 头，模块脚本会被拦截。
 - 静态启动页、离线模型目录与配置页资源位于 `page/`。
-- 列表和卡片共用 `providers`、`templates` 的键顺序。若 JavaScript 的整数键枚举规则改变了排序，编辑器用顶层 `pageEntryOrder.providers` 或 `pageEntryOrder.templates` 字符串数组记录显示顺序。布局选择仅在当前页面会话中保留。
+- 列表和卡片共用 `providers`、`templates` 的键顺序。若 JavaScript 的整数键枚举规则改变了排序，编辑器用顶层 `pageEntryOrder.providers` 或 `pageEntryOrder.templates` 字符串数组记录显示顺序。服务端在配置目录下的 `page-layout.json` 中分别保存供应商与模板的布局，默认均为列表。切换布局时编辑器调用 `/api/config/layout`，不改变业务配置版本，也不参与配置导入导出。
 
 本地安装：
 
@@ -51,7 +51,7 @@ npm pack
 - 在默认模板、命名模板和供应商配置中设置缓存周期。上游模型列表 `modelCacheHours`、Pi 目录 `catalogCacheHours` 均默认 24 小时，取整数 0–8760。余额 `balanceCacheMinutes` 默认 30 分钟，取整数 0–525600。0 关闭对应缓存和定时刷新。
 - 本地服务按供应商、账号隔离模型列表与余额，保存配置时重建这两类内存缓存。公开 Pi 目录按周期共享。服务激活后按周期刷新，同一项的并发查询合并，刷新期间和失败后保留上次成功值，失败后最多 1 分钟重试。服务重启后重新获取。
 - 注册时同时查询缺失的模型列表和 Pi 目录，模型发现共享 12 秒时限。池内先走回退队列，再用最多 8 路并发查询其余 key，每个 key 按地址顺序尝试。Magpie 请求刷新模型时直接查上游，接管路由页获取目录时同时刷新 Pi 元数据。编辑器手动补全仍使用离线快照。
-- 概览接口直接返回本地历史、签到状态及余额快照。可见概览首次加载、恢复可见、每 30 秒轮询和单账号刷新都直接请求余额，最多并发查询 4 个账号。切换统计范围只重新绘图，手动签到后只刷新对应账号的余额。
+- 概览接口直接返回本地历史、签到状态及余额快照。可见概览首次加载、恢复可见、每 30 秒轮询和单账号刷新都直接请求余额，最多并发查询 4 个账号。概览的 `overviewRange` 与列表布局共用 `page-layout.json` 和 `/api/config/layout`。默认 `30d`，`24h` 显示至当前半小时的 48 个点，`7d` 和 `30d` 按本地自然日聚合。切换范围仅保存偏好并重新绘图，手动签到后只刷新对应账号的余额。
 
 **页面是可信管理入口，无独立登录密码。** 能打开页面或 Magpie Web 代理页面的用户可读取密钥、配置签到代码。请限制宿主与代理页面的访问权限。
 
