@@ -9,6 +9,6 @@
     "placeholder": "apikey.casa 网页 refresh token"
   },
   "ui": {
-    "hint": "apikey.casa 每日签到：对应 API key 对象的 cred 填网页 refresh token；首次换取 access token 后持久化，收到明确 401 时刷新并重试一次。仅访问首个 Base URL 的同源面板，不自动登录；refresh token 失效需手动更新。"
+    "hint": "用网页 refresh token 每日签到。"
   }
 }

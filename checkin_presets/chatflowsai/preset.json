@@ -1,7 +1,7 @@
 {
   "id": "chatflowsai",
   "name": "ChatflowsAI",
-  "description": "Telegram 签到；每日首签同时调用网页",
+  "description": "Telegram 签到，首签同时网页签到",
   "order": 30,
   "telegram": true,
   "credential": {
@@ -10,6 +10,6 @@
     "placeholder": "ChatflowsAI 网页 refresh token"
   },
   "ui": {
-    "hint": "选择已登录的 Telegram 账号。向 @chatuserfl_bot（9024075701）发送 /checkin；机器人确认每日首签成功后，同时执行 ChatflowsAI 网页签到。后续已签到时只发送机器人命令。每日首签需在对应 API key 对象的 cred 字段填写网页 refresh token；轮换令牌会私有持久化。"
+    "hint": "用 Telegram 机器人签到，首签同时完成网页签到。"
   }
 }

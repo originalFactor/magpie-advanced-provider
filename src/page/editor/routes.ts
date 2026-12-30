@@ -260,17 +260,17 @@ export default defineComponent({
       };
 
       return h("div", null,
-        h(PageHead, { title: "路由管理", intro: "接管路由从所有启用的供应商推导公开模型，支持按优先级调度或按模型 ID 指定供应商。" }),
+        h(PageHead, { title: "路由管理", intro: "统一调度多个供应商，按优先级或指定供应商路由请求。" }),
         h("details", { class: "card collapsible", open: cardOpen("routes", "接管路由"), onToggle: (e: Event) => setCardOpen("routes", "接管路由", (e.target as HTMLDetailsElement).open) },
-          h("summary", {}, ...sectionHead("接管路由", "开启后只向 Magpie 注册一个供应商。每个模型均接受 Responses、Chat 和 Messages 请求，主协议只决定默认接口。")),
+          h("summary", {}, ...sectionHead("接管路由", "开启后只向 Magpie 注册一个供应商，每个模型支持三种协议。")),
           h("div", { class: "card-body" }, h("div", { class: "grid" }, FieldFrame({
-            label: "启用接管路由", hint: "关闭后恢复每个供应商独立注册。开启后会话优先固定到具体 key，失败时回退并在成功后改绑。",
+            label: "启用接管路由", hint: "关闭后恢复各供应商独立注册；开启后会话优先固定到具体 key。",
           }, [
             h(NativeSelect, { "aria-label": "启用接管路由", value: takeover.enabled === true ? "true" : "false", onChange: (e: Event) => { takeoverObject(true)!.enabled = (e.target as HTMLSelectElement).value === "true"; touch(); } },
               h("option", { value: "true" }, "开启"),
               h("option", { value: "false" }, "关闭")),
           ]), FieldFrame({
-            label: "分供应商路由", hint: "开启后公开模型 ID 为 provider-id/model-id，失败时只在指定供应商内重试和切换 key。",
+            label: "分供应商路由", hint: "公开模型 ID 为 provider-id/model-id，只在指定供应商内重试。",
           }, [
             h(NativeSelect, { "aria-label": "分供应商路由", value: takeover.perProvider === true ? "true" : "false", onChange: (e: Event) => {
               takeoverObject(true)!.perProvider = (e.target as HTMLSelectElement).value === "true";
@@ -278,20 +278,20 @@ export default defineComponent({
             } }, h("option", { value: "true" }, "开启"), h("option", { value: "false" }, "关闭")),
           ])))),
         takeover.perProvider === true ? null : h("details", { class: "card collapsible", open: cardOpen("routes", "路由优先级"), onToggle: (e: Event) => setCardOpen("routes", "路由优先级", (e.target as HTMLDetailsElement).open) },
-          h("summary", {}, ...sectionHead("路由优先级", "拖动或使用按钮调整启用供应商的优先级。模型由多个供应商提供时按此顺序尝试；会话已绑定的 key 优先于这里的新顺序。调整只写 takeoverRouting.order，保存后生效。")),
+          h("summary", {}, ...sectionHead("路由优先级", "拖动调整启用供应商的优先级，保存后生效。")),
           h("div", { class: "card-body" },
             h("p", { class: "hint", role: "status", "aria-live": "polite" }, announcement.value),
             rows.length ? h("div", { class: "stack route-list" }, rows) : h("p", { class: "hint" }, "暂无启用的供应商。"),
             disabledIds.length ? h("p", { class: "hint" }, `已禁用并跳过：${disabledIds.join("、")}`) : null)),
         h("details", { class: "card collapsible", open: cardOpen("routes", "对外声明"), onToggle: (e: Event) => setCardOpen("routes", "对外声明", (e.target as HTMLDetailsElement).open) },
-          h("summary", {}, ...sectionHead("对外声明", "设置向 Magpie 注册的供应商、模型别名和元数据。")),
+          h("summary", {}, ...sectionHead("对外声明", "设置公开供应商、模型别名和元数据。")),
           h("div", { class: "card-body" },
             h("div", { class: "grid" },
               providerField("id", "公开供应商 ID", L.DEFAULT_TAKEOVER_ID, `留空使用 ${L.DEFAULT_TAKEOVER_ID}。请使用与上游供应商不同的 ID。`),
               providerField("name", "公开供应商名称", "高级供应商")),
             h("div", { class: "alias-mappings stack" },
               h("h4", {}, "别名映射"),
-              h("p", { class: "hint" }, "输入 provider/model 指定供应商，或输入 model 聚合同名模型。两种路由模式均可使用。按标签顺序尝试，首个可用目标提供默认元数据。"),
+              h("p", { class: "hint" }, "输入 provider/model 指定供应商，或输入 model 聚合同名模型，按标签顺序尝试。"),
               h("div", { class: "model-toolbar add" },
                 h(Input, { type: "text", placeholder: "公开模型 ID", "aria-label": "新增覆盖的公开模型别名", spellcheck: "false", value: newAlias.value, onInput: (e: Event) => { newAlias.value = (e.target as HTMLInputElement).value; }, onKeydown: (e: KeyboardEvent) => { if (!e.isComposing && e.key === "Enter") addOverride(); } }),
                 h(Button, { variant: "outline", size: "sm", disabled: !newAlias.value.trim(), onClick: addOverride }, h(Icon, { name: "plus", size: 14 }), "添加映射")),

@@ -3,8 +3,8 @@
   "name": "AnyRouter",
   "order": 50,
   "fallbackToApiKey": false,
-  "summary": "balance_key 必填系统访问令牌，用户 ID 可选。",
-  "hint": "填写系统访问令牌，不要使用模型 key。启用 wafer-ts 后自动获取动态 Cookie，无需填写登录凭据。",
+  "summary": "balance_key 填系统访问令牌，用户 ID 可选。",
+  "hint": "填系统访问令牌，不要用模型 key；启用 wafer-ts 后自动获取动态 Cookie。",
   "baseURLs": [
     "https://anyrouter.top/v1",
     "https://anyrouter.top"

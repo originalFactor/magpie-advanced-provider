@@ -9,9 +9,9 @@
     "mode": "token",
     "label": "iOSAI 网页 refresh token",
     "placeholder": "iOSAI 网页 refresh token",
-    "hint": "选择已扫码登录的 Telegram 账号，cred 单独填写网页 refresh token。密钥池只在外层配置一次。"
+    "hint": "选择 Telegram 账号并填写网页 refresh token，密钥池只在外层配置。"
   },
   "ui": {
-    "hint": "向 @iosiosai_bot 发送 /checkin，将回复中的兑换码提交到 https://api.duduplus.cv。轮换令牌保存在私有签到状态，不回写配置。连接和等待回复计入签到超时。"
+    "hint": "向机器人签到并兑换回复中的兑换码。"
   }
 }

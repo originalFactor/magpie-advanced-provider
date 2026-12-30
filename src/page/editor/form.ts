@@ -162,7 +162,7 @@ export default defineComponent({
               size: "xs", variant: "ghost", onClick: () => resetField(ctx.set, fields),
             }, "恢复名单") : null),
             { hint: permissive ? "宽松模式下名单不生效。" : value?.fields !== undefined
-              ? "当前使用自定义名单，移除全部标签可覆盖继承值。" : inherited?.fields?.length ? "正在使用继承名单，编辑后单独保存。" : "可批量粘贴，用逗号或换行分隔。" });
+              ? "使用自定义名单，清空可覆盖继承值。" : inherited?.fields?.length ? "正在使用继承名单。" : "可批量粘贴，用逗号或换行分隔。" });
         }
         case "urls": {
           const list = L.asList<string>(value).map(String);
@@ -197,7 +197,7 @@ export default defineComponent({
       };
       const protocols = L.providerProtocols({ ...ctx.inherited, ...layer });
       const title = kind === "defaultTemplate" ? "默认模板" : kind === "template" ? `模板：${name}` : String(layer.name || name);
-      const intro = kind === "defaultTemplate" ? "所有供应商共用的默认值，供应商或模板中的同名选项优先。"
+      const intro = kind === "defaultTemplate" ? "所有供应商共用的默认值，上层配置优先。"
         : kind === "template" ? "可复用的配置片段，由供应商引用。" : layer.name && layer.name !== name ? `供应商 ID：${name}` : "";
       const scope = scopeOf(sel);
       const scopeErrors = errorsFor(scope);
@@ -218,7 +218,7 @@ export default defineComponent({
 
       const identityField = kind === "defaultTemplate" ? null : FieldFrame({
         label: kind === "provider" ? "供应商 ID" : "模板名称", wide: !provider,
-        hint: kind === "provider" ? "小写字母、数字、_ 或 -；修改后旧会话状态将无法恢复。" : "重命名会同步更新引用它的供应商。",
+        hint: kind === "provider" ? "小写字母、数字、_ 或 -；修改后旧会话状态将无法恢复。" : "重命名会同步更新引用。",
       }, [
         h(Input, {
           type: "text", "aria-label": provider ? "供应商 ID" : "模板名称", value: name, spellcheck: "false",

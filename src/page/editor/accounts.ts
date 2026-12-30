@@ -21,14 +21,14 @@ const customOrLegacy = (value: PageObject | undefined) => value?.type === "code"
 function credSpec(checkin: unknown, preset?: PagePreset): CredentialSpec {
   if (!isObj(checkin)) return { mode: "none", title: "未启用" };
   if (preset) return { ...preset.credential, title: presetTitle(preset) };
-  if (customOrLegacy(checkin)) return { mode: "free", title: "自定义签到", hint: "ctx.credential 保留 cred 原文。去除首尾空白后与全局账号 ID 相同，脚本即可使用 ctx.telegram。" };
+  if (customOrLegacy(checkin)) return { mode: "free", title: "自定义签到", hint: "cred 填全局 Telegram 账号 ID 时，脚本可用 ctx.telegram。" };
   return { mode: "free", title: "签到预设" };
 }
 
 function credSummary(spec: CredentialSpec): string {
   return spec.mode === "none" ? "未启用，无需填写 cred。"
     : `${spec.title}，${spec.mode === "login" ? "cred 填写登录账号和口令。" : spec.mode === "token" ? `cred 填写${spec.label}。`
-      : spec.hint ? "账号或池外层的 cred 可填 Telegram 账号 ID，也可按脚本需要填写凭据。" : "请先选择有效预设。"}`;
+      : spec.hint ? "外层 cred 可填 Telegram 账号 ID，也可填脚本所需凭据。" : "请先选择有效预设。"}`;
 }
 
 function bindingHead(title: string, tag: string, required = false): VNode {
@@ -68,7 +68,7 @@ export const CredentialBinding = defineComponent({
       const warn = spec.mode === "none" ? "签到未启用，该 cred 暂不使用。"
         : spec.mode === "login" && value !== undefined && value !== "" && !login ? "当前 cred 不是账号登录 JSON；填写用户名或口令后将覆盖原值。"
           : spec.mode === "token" && login ? "当前 cred 是账号登录 JSON，与所选预设不匹配；编辑后将替换为令牌。" : null;
-      const hint = spec.hint ?? (spec.mode === "token" ? "每个账号单独签到，凭据失效后需手动更新。" : null);
+      const hint = spec.hint ?? (spec.mode === "token" ? "每个账号单独签到，凭据失效需手动更新。" : null);
       return h("div", { class: "binding" },
         bindingHead(spec.mode === "login" ? "登录凭据 cred" : "签到凭据 cred", spec.title),
         telegram ? h("label", { class: "inline" }, "选择 Telegram 账号", telegram) : null,
@@ -213,7 +213,7 @@ export const KeyConfigField = defineComponent({
       const spec = credSpec(checkin, preset);
       const custom = customOrLegacy(checkin);
       const registry = state.options.telegramAccounts;
-      const memberSpec = custom ? { ...spec, hint: "池成员的 cred 单独保留，自定义签到使用池外层的 cred。" } : spec;
+      const memberSpec = custom ? { ...spec, hint: "池成员的 cred 单独保留，自定义签到使用外层 cred。" } : spec;
       const telegramIds = (custom || preset?.telegram) && registry && !globalThis.AutocompactTelegramConfig.problem(registry)
         ? (registry as { accounts: string[] }).accounts : undefined;
       const summary = h("div", { class: "binding-summary" },
@@ -224,10 +224,10 @@ export const KeyConfigField = defineComponent({
       const bindingValue = (entry: string | PageObject, key: "cred" | "balance_key") => (typeof entry === "string" ? undefined : (entry as PageObject)?.[key]);
       return h("div", { class: "stack key-config" },
         summary,
-        read() === undefined ? h("p", { class: "hint" }, inheritedKey === undefined ? "尚未配置 API key。" : "正在继承 API key；添加或编辑前可复制继承配置。") : null,
+        read() === undefined ? h("p", { class: "hint" }, inheritedKey === undefined ? "尚未配置 API key。" : "继承自上层，添加或编辑前可先复制。") : null,
         read() === undefined && ctx.kind === "provider" ? L.asList<string | PageObject>(inheritedKey).map((entry, index) => h("div", { class: "model account inherited-account" },
           h("strong", {}, `${isObj(entry) ? entry.name ?? entry.id ?? `账号 ${index + 1}` : `账号 ${index + 1}`}${isObj(entry) && Object.hasOwn(entry, "keys") ? " · 密钥池" : ""}（继承）`),
-          h("p", { class: "hint" }, "只读继承账号，上游协议 " + selectedProtocols(entry).map((p) => protocolNames[p]).join("、") + "。复制继承配置后可编辑。"),
+          h("p", { class: "hint" }, "只读继承账号，协议 " + selectedProtocols(entry).map((p) => protocolNames[p]).join("、") + "；复制后可编辑。"),
           h(CheckinAction, { providerId: ctx.name ?? "", config: effective, index }))) : null,
         ...entries().map((entry, index) => {
           const get = () => entries()[index];
@@ -265,7 +265,7 @@ export const KeyConfigField = defineComponent({
                 h("input", { type: "checkbox", "aria-label": `${label} ${protocolNames[protocol]}`,
                   checked: protocols.includes(protocol), disabled: protocols.length === 1 && protocols[0] === protocol,
                   onChange: (e: Event) => toggleProtocol(protocol, (e.target as HTMLInputElement).checked) }), protocolNames[protocol]))),
-              h("p", { class: "hint" }, "优先使用客户端协议，否则依次选择 Responses、Messages、Chat Completions。" + (pool ? "池内所有密钥共用此设置。" : ""))),
+              h("p", { class: "hint" }, "优先匹配客户端协议，否则按 Responses、Messages、Chat 顺序选择。" + (pool ? "池内密钥共用。" : ""))),
             pool ? h("div", { class: "stack" }, ...(poolKeys() ?? []).map((binding, keyIndex) => {
               const keyLabel = `${label} 池密钥 ${keyIndex + 1}`;
               const current = () => poolKeys()[keyIndex];

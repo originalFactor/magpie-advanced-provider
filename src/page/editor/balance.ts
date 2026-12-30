@@ -71,7 +71,7 @@ export const BalanceField = defineComponent({
           } catch { showStatus("请选择非空的 JS 或 MJS 模块文件", "error"); }
           finally { input.value = ""; }
         } }),
-        h("p", { class: "hint" }, "脚本以服务权限执行。ctx.fetch 默认使用 balance_key 进行 Bearer 认证。返回有限数值，模块需默认导出 async function(ctx)。"));
+        h("p", { class: "hint" }, "脚本以服务权限执行，ctx.fetch 默认使用 balance_key 认证，需返回数值。"));
     };
   },
 });

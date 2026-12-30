@@ -1,15 +1,15 @@
 {
   "id": "apifuli",
   "name": "APIFuli",
-  "description": "网页 refresh token 每日签到",
+  "description": "refresh token 每日签到",
   "order": 75,
   "credential": {
     "mode": "token",
     "label": "AI福利站网页 refresh token",
     "placeholder": "网页 refresh_token",
-    "hint": "仅填写 AI福利站网页会话的 refresh token，不是 API Key 或 access token。"
+    "hint": "填写 AI福利站网页 refresh token，不是 API Key。"
   },
   "ui": {
-    "hint": "仅使用 refresh token 登录 AI福利站面板，读取 /api/v1/redeem/checkin 状态；未签到时提交一次并回读确认。轮换后的 access/refresh token 保存在私有签到状态，不回写 cred；仅访问 https://apifuli.com。"
+    "hint": "用 refresh token 每日签到。"
   }
 }

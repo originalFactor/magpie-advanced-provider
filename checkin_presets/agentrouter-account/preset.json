@@ -6,9 +6,9 @@
   "credential": {
     "mode": "login",
     "label": "站点登录账号和口令",
-    "hint": "仅向同源 /api/user/login 发起登录；站点开启 Turnstile 时此预设不可用。"
+    "hint": "填写站点账号口令，站点开启 Turnstile 时不可用。"
   },
   "ui": {
-    "hint": "AgentRouter 在账号登录时发放每日奖励。Base URL 必须是 HTTPS 站点根地址或 /v1。对应 API key 对象的 cred 填 JSON 对象 {\"username\":\"邮箱或用户名\",\"secret\":\"站点登录口令\"}；仅向同源 /api/user/login 发起登录。Turnstile 开启时此自动登录预设不可用。"
+    "hint": "用账号口令登录并领取每日奖励。"
   }
 }

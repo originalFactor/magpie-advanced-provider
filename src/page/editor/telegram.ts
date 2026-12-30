@@ -259,8 +259,8 @@ export default defineComponent({
           h("label", { class: "inline" }, "API ID", h(Input, { type: "number", min: 1, max: 2147483647, step: 1, value: r.apiId ?? "", "aria-label": "API ID",
             onInput: (e: Event) => { const raw = (e.target as HTMLInputElement).value; delete r.sessions; set(["telegramAccounts", "apiId"], raw.trim() === "" ? undefined : Number(raw)); touch(); } })),
           h(SecretInput, { label: "API Hash", modelValue: r.apiHash ?? "", onInput: (value: string) => { delete r.sessions; set(["telegramAccounts", "apiHash"], value); touch(); } })),
-        h("p", { class: "hint" }, "从 my.telegram.org 获取应用凭据。导出文件含 API Hash 和登录会话，请勿分享。账号 ID 是自定义签到引用名，不是手机号。"),
-        h("p", { class: "hint" }, "改名或移除账号会清除该账号的会话，更换应用会清除所有会话。请同步更新签到引用。撤销授权请到 Telegram 设备管理。"),
+        h("p", { class: "hint" }, "从 my.telegram.org 获取应用凭据。导出文件含登录会话，请勿分享。"),
+        h("p", { class: "hint" }, "改名或移除账号会清除会话，更换应用会清除全部会话。"),
         window.location?.protocol === "http:" ? h("p", { class: "hint warn" }, "当前连接未加密，请仅在可信网络中使用，建议启用 HTTPS。") : null,
         ...accounts.map((accountId, index) => {
           const c = controller(index);
@@ -308,13 +308,13 @@ export default defineComponent({
         ? h("p", { class: "hint warn" }, "配置结构无效。请导入修正后的配置文件，或重置后重新添加。")
         : api;
       return h("div", null,
-        h(PageHead, { title: "Telegram 账号", intro: "供支持 Telegram 的预设和自定义签到使用的个人账号。所有账号共用一套应用凭据，扫码后会话自动写入配置，随配置导入和导出。" }),
+        h(PageHead, { title: "Telegram 账号", intro: "供签到使用的个人 Telegram 账号，共用一套应用凭据。" }),
         h("details", { class: "card collapsible", open: cardOpen("telegram", "应用配置", invalid()), onToggle: (e: Event) => setCardOpen("telegram", "应用配置", (e.target as HTMLDetailsElement).open) },
           h("summary", {},
             h("span", { class: "section-chevron", "aria-hidden": "true" }, h(Icon, { name: "chevron-right", size: 15 })),
             h("div", { class: "card-title-block" },
               h("h3", {}, "应用配置"),
-              h("p", { class: "card-desc" }, "从 my.telegram.org 获取应用凭据。代理使用服务进程的 ALL_PROXY、HTTPS_PROXY 或 HTTP_PROXY 设置（按此顺序）；修改后需重启服务。"))),
+              h("p", { class: "card-desc" }, "从 my.telegram.org 获取应用凭据，代理读取服务进程的环境变量。"))),
           h("div", { class: "card-body" },
             FieldFrame({ label: "应用凭据与账号", wide: true, own: invalid(), reset }, [body]))));
     };

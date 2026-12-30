@@ -166,12 +166,12 @@ export default defineComponent({
       const disabled = busy.value || chrome.saving;
       const dirty = dirtyNow();
       return h("div", { class: "transfer" },
-        h(PageHead, { title: "导入/导出", intro: "直接粘贴或复制 JSON 即可迁移配置。也可以选择本地文件或下载备份。" }),
+        h(PageHead, { title: "导入/导出", intro: "粘贴或复制 JSON 迁移配置，也可导入文件或下载备份。" }),
         h("section", { class: "transfer-workspace" },
           h("div", { class: "transfer-security" },
             h("div", null,
               h("h3", null, h(Icon, { name: "shield" }), "备份密码", h("span", { class: "hint" }, "可选")),
-              h("p", { class: "hint" }, "配置含密钥和 Telegram 登录会话。留空将导出明文，导入加密内容时请填写原密码。")),
+              h("p", { class: "hint" }, "配置含密钥，留空导出明文；导入加密内容需填写原密码。")),
             h(Input, { type: "password", autocomplete: "new-password", "aria-label": "AES-256 密码（可选）",
               placeholder: "输入密码启用 AES-256 加密", value: password.value, disabled,
               onInput: (event: Event) => { password.value = (event.target as HTMLInputElement).value; output.value = ""; } })),
@@ -186,7 +186,7 @@ export default defineComponent({
               h("textarea", { ...area, "aria-label": "导入 JSON 输入框", value: source.value, readonly: busy.value,
                 placeholder: "在此粘贴完整的 JSON 配置或加密备份",
                 onInput: (e: Event) => { source.value = (e.target as HTMLTextAreaElement).value; } }),
-              h("p", { class: "hint" }, dirty ? "载入将覆盖未保存的修改。保存后生效。" : "最多 16 MiB。载入后请检查草稿并保存。"),
+              h("p", { class: "hint" }, dirty ? "载入将覆盖未保存的修改。" : "最多 16 MiB，载入后检查草稿并保存。"),
               h("div", { class: "transfer-row" },
                 h(Button, { disabled: disabled || !source.value.trim(), onClick: stage }, "载入草稿"),
                 h(Button, { variant: "ghost", size: "sm", disabled: disabled || !source.value, onClick: () => { source.value = ""; } }, "清空输入"))),

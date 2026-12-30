@@ -300,7 +300,7 @@ export default defineComponent({
     return () => h("div", { class: "overview-content" },
       h(PageHead, {
         title: "概览",
-        intro: "按账号查看请求数、余额与签到状态。近24小时每30分钟统计一次，近7天和近30天按天汇总。",
+        intro: "按账号查看请求数、余额与签到状态。",
         actions: [h("div", { class: "overview-ranges", role: "group", "aria-label": "请求统计时间范围" },
           ranges.map(([value, label]) => h("button", {
             type: "button", class: `overview-range${chrome.overviewRange === value ? " active" : ""}`, "aria-pressed": String(chrome.overviewRange === value),
@@ -310,7 +310,7 @@ export default defineComponent({
       accounts.value === null && !failed.value ? h("div", { class: "loading-state" }, h("span", { class: "spinner", "aria-hidden": "true" }), "正在读取账号状态…") : null,
       failed.value ? h("p", { class: "error-text", role: "alert" }, failed.value) : null,
       accounts.value && accounts.value.length === 0 ? h("div", { class: "overview-empty" },
-        h(EmptyState, { title: "还没有可监控的账号", hint: "先添加并启用供应商账号；状态会在请求经过插件后自动记录。", icon: h(Icon, { name: "activity", size: 20 }) })) : null,
+        h(EmptyState, { title: "还没有可监控的账号", hint: "添加并启用供应商账号后即可查看。", icon: h(Icon, { name: "activity", size: 20 }) })) : null,
       accounts.value && accounts.value.length ? h("div", { class: "overview-grid" }, cards.value.map((card) => h("article", { class: "overview-account" },
         h("div", { class: "overview-account-head" },
           h("div", {}, h("h3", {}, card.account.accountName ?? card.account.keyId), h("p", { class: "hint" }, `${card.account.providerName ?? card.account.providerId} · ${card.account.keyId}`)),

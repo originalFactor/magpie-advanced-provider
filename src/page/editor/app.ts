@@ -28,12 +28,12 @@ function GlobalSettings() {
   const set = (keys: string[], value: unknown) => globalThis.AutocompactLogic.setPath(state.options, keys, value);
   const hours = state.options.catalogCacheHours;
   return h("div", null,
-    h(PageHead, { title: "全局设置", intro: "所有供应商共用以下设置。" }),
+    h(PageHead, { title: "全局设置", intro: "所有供应商共用。" }),
     h("section", { class: "card" },
       h("div", { class: "card-body" },
         FieldFrame({
           label: "Pi 模型目录（小时）", own: hours !== undefined, reset: () => resetField(set, path),
-          hint: "目录缓存和后台刷新间隔，默认 24 小时。填 0 关闭缓存和定时刷新。",
+          hint: "目录缓存与刷新间隔，默认 24 小时，0 关闭。",
           error: errorsFor("settings")[0]?.message,
         }, [h(Input, { type: "number", min: 0, max: 8760, step: 1, placeholder: "默认：24", value: hours ?? "",
           onInput: (event: Event) => {

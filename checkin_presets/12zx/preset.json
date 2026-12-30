@@ -3,14 +3,18 @@
   "name": "12ZX",
   "description": "网页 Cookie 签到并兑换",
   "order": 80,
-  "baseURLs": ["https://www.12zx.net", "https://api.12zx.net", "https://api.12zx.net/v1"],
+  "baseURLs": [
+    "https://www.12zx.net",
+    "https://api.12zx.net",
+    "https://api.12zx.net/v1"
+  ],
   "credential": {
     "mode": "token",
     "label": "12ZX 官网 Cookie",
     "placeholder": "__Secure-next-auth.session-token=…",
-    "hint": "填写 12zx.net 官网登录态的完整 Cookie（可含多个分段）；不是 api.12zx.net 的 sk- 模型令牌。"
+    "hint": "填写 12zx.net 官网登录 Cookie，不是模型令牌。"
   },
   "ui": {
-    "hint": "12ZX 每日签到并兑换公益站额度：对应 API key 的 cred 填 https://www.12zx.net 官网会话 Cookie（账户密码登录需要图形验证码，浏览器登录后从 Cookie 复制）。先读取 /api/users/me/checkin 或用户资料判断今日是否已签到，再提交一次 /api/users/me/checkin，随后读取 /api/user/exchange 并把可用算力兑换为 public-ai（公益站）；兑换带幂等 requestId 并落盘，结果未知时不重复扣减。仅访问 12zx.net，不发送推理 key 或 Cookie 到其他域。"
+    "hint": "用官网会话 Cookie 每日签到并兑换公益站额度。"
   }
 }

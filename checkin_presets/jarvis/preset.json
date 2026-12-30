@@ -3,14 +3,18 @@
   "name": "Jarvis",
   "description": "网页令牌签到",
   "order": 85,
-  "baseURLs": ["https://jarvisai.to", "https://jarvisai.to/v1", "https://jarvisai.to/api/v1"],
+  "baseURLs": [
+    "https://jarvisai.to",
+    "https://jarvisai.to/v1",
+    "https://jarvisai.to/api/v1"
+  ],
   "credential": {
     "mode": "token",
     "label": "网页 refresh token",
     "placeholder": "Jarvis 网页 refresh token",
-    "hint": "填 jarvisai.to 网页 refresh token（与 Xingchi 等 Sub2API 预设相同）；首次签到换取 access token，轮换后的令牌保存在私有签到状态，不回写配置。登录接口受 Turnstile 保护，不使用面板 auth_token 或账号口令。"
+    "hint": "填写 jarvisai.to 网页 refresh token，不用账号口令。"
   },
   "ui": {
-    "hint": "Jarvis 每日签到：首个 Base URL 须为 jarvisai.to；对应 API key 的 cred 填网页 refresh token，首次签到调用 /api/v1/auth/refresh 换取 access token 并保存轮换后的令牌对（refresh_token 一次一换），access token 过期或接口 401 时再次续期；刷新失败需重新登录 jarvisai.to 更新 cred。先读取 /perks/api/status 判断今日是否已签到，未签时才提交一次 /perks/api/checkin；/perks/api 不可用时回退到 /api/checkin/status 与 /api/checkin。仅访问 jarvisai.to。"
+    "hint": "用网页 refresh token 每日签到。"
   }
 }

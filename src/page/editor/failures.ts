@@ -63,7 +63,7 @@ export default defineComponent({
     });
 
     return () => h("div", { class: "failures-content" },
-      h(PageHead, { title: "失败记录", intro: "对照当天失败请求的入站、出站、上游响应和网关响应。每段正文最多保留 64 KiB，认证信息已脱敏。" }),
+      h(PageHead, { title: "失败记录", intro: "查看当天失败请求的详细记录，敏感信息已脱敏。" }),
       h("div", { class: "failure-filters" },
         h(NativeSelect, { "aria-label": "按供应商筛选失败记录", value: providerFilter.value, onChange: (event: Event) => { providerFilter.value = (event.target as HTMLSelectElement).value; accountFilter.value = ""; } },
           h("option", { value: "" }, "全部供应商"), providers.value.map((id) => h("option", { value: id }, id))),
@@ -92,6 +92,6 @@ export default defineComponent({
                 stage("03 上游响应", "响应", row.responseHeaders, row.responseBody, row.upstreamStatus),
                 stage("04 网关响应", "响应", row.gatewayHeaders, row.gatewayBody, row.gatewayStatus))));
         }))
-        : h(EmptyState, { title: records.value.length ? "没有符合筛选的失败记录" : "今日暂无失败记录", hint: "失败详情按本地日期保留一天，凭据与认证头会脱敏。", icon: h(Icon, { name: "circle-check", size: 20 }) })) : null);
+        : h(EmptyState, { title: records.value.length ? "没有符合筛选的失败记录" : "今日暂无失败记录", hint: "失败详情保留一天，凭据与认证头会脱敏。", icon: h(Icon, { name: "circle-check", size: 20 }) })) : null);
   },
 });

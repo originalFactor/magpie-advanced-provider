@@ -3,6 +3,6 @@
   "name": "DeepSeek style",
   "order": 30,
   "fallbackToApiKey": true,
-  "summary": "balance_key 可选，留空使用账号 API key 查询。",
-  "hint": "使用 Bearer 令牌查询 /user/balance，仅显示 USD 总余额。留空时使用账号 API key。"
+  "summary": "balance_key 可选，留空使用账号 API key。",
+  "hint": "查询 /user/balance，仅显示 USD 余额；留空时使用账号 API key。"
 }

@@ -46,7 +46,7 @@ export const ModelsField = defineComponent({
       const body = mode === "list"
         ? h(TagList, { items: value, label: "模型 ID", placeholder: "输入模型 ID，支持粘贴多行",
           onChange: (items: string[]) => { ctx.set(["models"], items); touch(); } })
-        : mode === "object" ? h(ObjectModels, { ctx }) : h("p", { class: "hint" }, "从上游 /models 获取模型，并自动补齐元数据。");
+        : mode === "object" ? h(ObjectModels, { ctx }) : h("p", { class: "hint" }, "从上游 /models 获取模型并自动补齐元数据。");
       return h("div", { class: "stack" }, picker, body);
     };
   },
@@ -140,8 +140,8 @@ const ObjectModels = defineComponent({
             h("div", { class: "model-grid" }, num("输入价格", ["cost", "input"], "any"), num("输出价格", ["cost", "output"], "any"), num("缓存读取价格", ["cost", "cache", "read"], "any"), num("缓存写入价格", ["cost", "cache", "write"], "any")),
             h("p", { class: "hint" }, "价格为每百万 token 的美元数。"),
             variants,
-            h("div", { class: "stack" }, h("span", { class: "inline-title" }, "请求头（headers）"), h("p", { class: "hint" }, "请求头仅由服务发送给上游，不交给 Magpie。"), headers),
-            h("div", { class: "stack" }, h("span", { class: "inline-title" }, "选项（options）"), h("p", { class: "hint warn" }, "模型选项、档位和其他元数据对 Magpie 可见，密钥请填账号或请求头。"), options),
+            h("div", { class: "stack" }, h("span", { class: "inline-title" }, "请求头（headers）"), h("p", { class: "hint" }, "仅由服务发送给上游，不交给 Magpie。"), headers),
+            h("div", { class: "stack" }, h("span", { class: "inline-title" }, "选项（options）"), h("p", { class: "hint warn" }, "对 Magpie 可见，密钥请填账号或请求头。"), options),
             h("details", {}, h("summary", {}, "其他元数据"), extraFields),
             h("div", { class: "row model-actions" },
               h(Button, { variant: "outline", size: "sm", onClick: (e: MouseEvent) => run(e.currentTarget as HTMLButtonElement, () => {

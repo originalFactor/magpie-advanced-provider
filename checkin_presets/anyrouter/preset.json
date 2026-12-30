@@ -3,7 +3,10 @@
   "name": "AnyRouter",
   "description": "每日签到",
   "order": 65,
-  "baseURLs": ["https://anyrouter.top/v1", "https://anyrouter.top"],
+  "baseURLs": [
+    "https://anyrouter.top/v1",
+    "https://anyrouter.top"
+  ],
   "credential": {
     "scope": "account",
     "validateLogin": true,
@@ -12,6 +15,6 @@
     "hint": "仅登录 anyrouter.top。"
   },
   "ui": {
-    "hint": "使用账号或密钥池顶层的 cred 登录 anyrouter.top，仅在今日未签到时提交。"
+    "hint": "用外层 cred 登录 anyrouter.top 每日签到。"
   }
 }

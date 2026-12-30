@@ -73,8 +73,8 @@ export const CheckinField = defineComponent({
         !["", "disabled", "preset", "custom"].includes(mode) ? h("option", { value: mode ?? "invalid" }, "无效配置，请选择方式") : null);
 
       const sourceDef: SectionField = { type: "text", path: ["checkin", "source"], label: code ? "异步函数体（source）" : "模块代码（source）", wide: true,
-        hint: code ? "只填写 async function(ctx) 的函数体，可用 await / return；不要填写 export、完整函数或函数表达式。上传文件会切换为模块代码。"
-          : "填写或上传 UTF-8 JS / MJS 模块，需 export default async function(ctx)。内容随配置保存，不依赖本地路径；不支持相对路径导入。" };
+        hint: code ? "只填写 async function(ctx) 的函数体，不要填写 export 或完整函数。"
+          : "填写或上传 JS / MJS 模块，需 export default async function(ctx)。" };
       const sourceEditor = custom && !legacy ? h(CodeEditor, {
         value: String(effective.source ?? ""), label: sourceDef.label,
         placeholder: code ? "const response = await ctx.fetch(\"checkin\", { method: \"POST\", headers: ctx.headers });\nreturn { outcome: response.ok ? \"done\" : \"failed\" };" : "export default async function(ctx) {\n  return { outcome: \"done\" };\n}",
@@ -115,7 +115,7 @@ export const CheckinField = defineComponent({
         ]));
       }
       if (custom) {
-        parts.push(FieldFrame({ label: "自定义方式", wide: true, hint: "函数体与模块共用 source，切换后请按对应格式检查代码。" }, [
+        parts.push(FieldFrame({ label: "自定义方式", wide: true, hint: "函数体与模块共用 source，切换后请检查代码格式。" }, [
           h(NativeSelect, { "aria-label": "自定义方式", value: legacy ? "legacy" : code ? "code" : "upload", onChange: (e: Event) => switchMode(ctx, (e.target as HTMLSelectElement).value) },
             h("option", { value: "code" }, "异步函数体"),
             h("option", { value: "upload" }, "模块代码（支持上传）"),
@@ -123,15 +123,15 @@ export const CheckinField = defineComponent({
         ]));
         parts.push(h("div", { class: "stack upload-block" },
           h("label", { class: "inline" }, "上传签到文件", fileInput),
-          h("p", { class: "hint" }, "选择 .js / .mjs 文件会替换 source 并切换为模块代码；仅在浏览器读取，保存配置后由独立服务执行。"),
-          legacy ? h("p", { class: "hint warn" }, "当前配置仍引用旧本地模块，未修改时继续兼容。页面不再编辑文件路径，请上传文件替换，或切换到代码方式。") : null));
-        parts.push(h("p", { class: "hint warn" }, "仅运行你信任的代码：签到在独立服务进程执行，不是沙箱，可访问凭据及服务用户的本机资源。能打开配置页的用户可读取密钥并配置签到代码。配置页只做语法高亮，不导入或执行代码。"));
-        parts.push(h("p", { class: "hint" }, "在全局 Telegram 账号扫码登录后，将账号或密钥池外层的 cred 设为对应账号 ID。脚本可通过 ctx.telegram 操作该个人账号，连接和等待回复都计入签到总超时。"));
+          h("p", { class: "hint" }, "选择 .js / .mjs 文件会替换 source 并切换为模块代码。"),
+          legacy ? h("p", { class: "hint warn" }, "当前配置仍引用旧本地模块，请上传文件替换或切换到代码方式。") : null));
+        parts.push(h("p", { class: "hint warn" }, "签到代码以服务权限执行，不是沙箱；请仅运行你信任的代码。"));
+        parts.push(h("p", { class: "hint" }, "外层 cred 填全局 Telegram 账号 ID 后，脚本可通过 ctx.telegram 操作该账号。"));
       }
       if (active) {
-        parts.push(h("p", { class: "hint" }, "独立服务按 Cron 自动签到，退出 Magpie 后仍继续运行。账号或池外层填写非空 cred 即参与签到，也可保存后在账号卡片立即签到。预设需要填写对应账号的网页 refresh token、Cookie 或登录凭据。"));
+        parts.push(h("p", { class: "hint" }, "独立服务按 Cron 自动签到，账号或池外层填写非空 cred 即参与签到，也可在账号卡片立即签到。"));
         if (!preset) {
-          parts.push(FieldFrame({ label: "刷新令牌（refreshToken）", wide: true, hint: "可选；脚本通过 ctx.refreshToken 读取（未配置时为空字符串），自定义签到不会自动刷新令牌。清空输入会显式覆盖继承，重置恢复继承。",
+          parts.push(FieldFrame({ label: "刷新令牌（refreshToken）", wide: true, hint: "可选，脚本通过 ctx.refreshToken 读取；清空会覆盖继承，重置可恢复。",
             own: own !== undefined && isObj(own) && Object.hasOwn(own, "refreshToken"),
             reset: () => { ctx.set(["checkin", "refreshToken"], undefined); refreshMain(); touch(); } }, [
             h(Input, { type: "password", "aria-label": "刷新令牌（refreshToken）", autocomplete: "off", spellcheck: "false", value: effective.refreshToken ?? "", placeholder: "可选网页刷新令牌",
@@ -166,7 +166,7 @@ export const CheckinField = defineComponent({
           }
         };
         parts.push(FieldFrame({
-          label: "签到请求头", wide: true, hint: "签到默认经过 wafer-ts，忽略此处配置和固定请求头。脚本可在 ctx.fetch 中显式传入请求头。",
+          label: "签到请求头", wide: true, hint: "签到默认经过 wafer-ts，忽略此处配置和固定请求头。",
           own: own !== undefined && isObj(own) && Object.hasOwn(own, "headers"),
           reset: () => { ctx.set(["checkin", "headers"], undefined); refreshMain(); },
           actions: h(Button, { variant: "outline", size: "xs", disabled: generatingUserAgent.value, onClick: () => { void generateUserAgent(); } }, "生成 UA"),
@@ -176,7 +176,7 @@ export const CheckinField = defineComponent({
         reset: () => { ctx.set(["checkin", "source"], undefined); refreshMain(); touch(); } }, [sourceEditor]));
       if (active) {
         const timeout = isObj(own) && own.timeoutMs !== undefined ? String(own.timeoutMs) : "";
-        parts.push(FieldFrame({ label: "签到超时（ms）", hint: "至少 100 的整数，默认 30000；0 不允许。留空继承或使用默认值。", own: timeout !== "",
+        parts.push(FieldFrame({ label: "签到超时（ms）", hint: "至少 100，默认 30000；留空继承或使用默认值。", own: timeout !== "",
           reset: () => { ctx.set(["checkin", "timeoutMs"], undefined); refreshMain(); touch(); } }, [
           h(Input, { type: "number", value: timeout, placeholder: "继承或默认 30000", min: 100, step: 1, onInput: (e: Event) => { const raw = (e.target as HTMLInputElement).value; ctx.set(["checkin", "timeoutMs"], raw.trim() === "" ? undefined : Number(raw)); touch(); } }),
         ]));

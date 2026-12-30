@@ -3,14 +3,17 @@
   "name": "OpenMinds",
   "description": "每日补满",
   "order": 25,
-  "baseURLs": ["https://openminds.one", "https://openminds.one/v1"],
+  "baseURLs": [
+    "https://openminds.one",
+    "https://openminds.one/v1"
+  ],
   "credential": {
     "mode": "token",
     "label": "官网 refresh token",
     "placeholder": "OpenMinds 官网 refresh token",
-    "hint": "仅填写 openminds.one 官网会话的 refresh token；聊天 API key 原样保留，不用于官网领取。"
+    "hint": "填写 openminds.one 官网 refresh token，不用聊天 API key。"
   },
   "ui": {
-    "hint": "OpenMinds 每日补满：首个 Base URL 须为 https://openminds.one；对应 API key 的 cred 填官网会话的 refresh token。使用固定 origin https://openminds.one 换取 access token，读取 /claim/api/status，仅在活动开启、今日未领且可补金额至少 $0.01 时提交一次 /claim/api/daily；提交结果不明时不重发，只回读状态确认。轮换令牌保存在私有签到状态，不回写配置；refresh token 失效需重新登录官网后手动更新。福利码请在官网兑换页处理。"
+    "hint": "用官网 refresh token 每日补满额度。"
   }
 }

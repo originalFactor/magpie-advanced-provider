@@ -4,6 +4,6 @@
   "order": 10,
   "default": true,
   "fallbackToApiKey": true,
-  "summary": "balance_key 可选，留空使用账号 API key 查询。",
-  "hint": "留空时使用该账号的 API key 查询余额；仅在余额接口需要专用令牌时填写。"
+  "summary": "balance_key 可选，留空使用账号 API key。",
+  "hint": "留空使用账号 API key；余额接口需要专用令牌时再填写。"
 }
