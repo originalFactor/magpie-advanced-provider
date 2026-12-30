@@ -7,12 +7,15 @@ declare global {
   type PageObject = JsonObject;
   type PageProtocol = Protocol;
   type PagePreset = PresetMetadata;
+  type TelegramSession = { session: string; userId: string };
   interface TelegramAccounts {
     apiId: number;
     apiHash: string;
     accounts: string[];
+    sessions?: Record<string, TelegramSession>;
   }
   var AutocompactTelegramConfig: {
+    validSession(value: unknown): boolean;
     problem(value: unknown): string | undefined;
     pagePort(value: unknown): number;
   };

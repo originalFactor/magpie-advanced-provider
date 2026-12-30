@@ -124,8 +124,9 @@ Keyruo、iOSAI 和自定义签到可使用个人 Telegram 账号。所有账号�
 4. 点击「扫码登录」，用手机 Telegram 扫码，按需输入两步验证密码。
 
 - 每轮扫码 180 秒，失败后重新扫码。
-- 会话以明文私有文件保存在宿主的 `$XDG_STATE_HOME/magpie-autocompact/_telegram/`，默认 `~/.local/state/magpie-autocompact/_telegram/`。
-- 迁移机器后重新扫码，勿将会话或密码写入配置。
+- 登录成功后，服务将 Teleproto StringSession 和 Telegram 用户 ID 明文写入 `options.json` 的 `telegramAccounts.sessions.<账号 ID>`，字段为 `session` 和 `userId`。二维码和两步验证密码不会写入配置。
+- 服务启动或保存配置时，按 API ID、API Hash 和账号 ID 自动迁移 `$XDG_STATE_HOME/magpie-autocompact/_telegram/` 下的旧记录。配置中的会话优先，写入成功后清理对应旧文件。
+- 导出文件包含登录凭据，请设置加密密码。迁移时在新机器导入并保存即可复用有效会话。改名、删除账号或更换应用会移除对应会话。撤销远程授权请使用 Telegram 设备管理。
 - 扫码与签到使用服务启动环境中的 `HTTPS_PROXY` / `HTTP_PROXY`，支持 HTTP、HTTPS 和 SOCKS5。修改代理后重启服务及插件。
 - 远程明文 HTTP 会暴露配置、二维码与两步验证密码，请仅在可信网络使用并优先启用 HTTPS。
 

@@ -73,6 +73,12 @@ async function loginRequest(req: IncomingMessage, res: ServerResponse, logins: T
   json(res, 200, await (action === "poll" ? logins.poll(flowId) : logins.cancel(flowId)));
 }
 
+function editorOptions(options: ProviderOptions) {
+  if (!options.telegramAccounts?.sessions) return options;
+  const { sessions, ...telegramAccounts } = options.telegramAccounts;
+  return { ...options, telegramAccounts };
+}
+
 async function configRequest(req: IncomingMessage, res: ServerResponse, state: ServiceState, action: typeof configEndpoints[string]) {
   if (req.method !== "POST") return fail(res, 405);
   const body = await readJson(req, res, BODY_LIMIT);
@@ -81,7 +87,7 @@ async function configRequest(req: IncomingMessage, res: ServerResponse, state: S
     if (Object.keys(body).length !== 0) return fail(res, 400);
     const { options, revision } = state.current;
     const { overviewRange, ...cardLayout } = state.layout;
-    return json(res, 200, { options, revision, cardLayout, overviewRange });
+    return json(res, 200, { options: editorOptions(options), revision, cardLayout, overviewRange });
   }
   if (action === "layout") {
     const { kind, cards, overviewRange } = body;
@@ -103,7 +109,7 @@ async function configRequest(req: IncomingMessage, res: ServerResponse, state: S
   if (Object.keys(body).length !== 2 || !("options" in body) || typeof body.revision !== "string") return fail(res, 400);
   try {
     const saved = await state.save(body.options as ProviderOptions, body.revision);
-    json(res, 200, saved);
+    json(res, 200, { ...saved, options: editorOptions(saved.options) });
   } catch (error) {
     if (error instanceof ConfigurationError) {
       const message = error.status === 409 ? "配置已被修改，请复制草稿后刷新页面" : error.status === 422 ? "配置校验失败，请检查配置" : "私有配置保存失败";

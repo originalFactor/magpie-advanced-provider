@@ -860,6 +860,57 @@ fieldset.chips legend { padding: 0 4px; color: var(--muted-foreground); font-siz
 .failure-json { max-height: 280px; margin: 0; padding: 10px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--code-bg); white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.6 var(--font-mono); }
 
 /* ---------- JSON / 代码编辑器 ---------- */
+.transfer { container-type: inline-size; }
+.transfer-workspace {
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+}
+.transfer-security {
+  display: grid;
+  grid-template-columns: 1fr minmax(240px, 34%);
+  gap: 12px 24px;
+  align-items: center;
+  padding: 16px 20px;
+  background: color-mix(in srgb, var(--primary) 5%, var(--card));
+  border-bottom: 1px solid var(--border);
+}
+.transfer-workspace h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.transfer-workspace h3 .icon { color: var(--accent-foreground); }
+.transfer-security .hint { margin-top: 4px; font-weight: 400; }
+.transfer-panes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.transfer-pane { display: flex; flex-direction: column; gap: 12px; min-width: 0; padding: 16px 20px 20px; }
+.transfer-pane + .transfer-pane { border-left: 1px solid var(--border); }
+.transfer-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.transfer-row > :last-child { margin-left: auto; }
+.transfer-row:last-child { margin-top: auto; }
+.transfer-pane textarea {
+  width: 100%;
+  min-height: 140px;
+  height: clamp(200px, 34vh, 450px);
+  border: 1px solid var(--input);
+  background: var(--background);
+  border-radius: var(--radius-md);
+  padding: 14px;
+  overflow-wrap: anywhere;
+  color: var(--foreground);
+}
+.transfer-pane textarea::placeholder { color: var(--muted-foreground); font-family: var(--font-sans); }
+.transfer-pane textarea:focus { outline: 2px solid var(--ring); outline-offset: 1px; }
+@container (max-width: 700px) {
+  .transfer-security, .transfer-panes { grid-template-columns: minmax(0, 1fr); }
+  .transfer-security, .transfer-pane { padding: 14px; }
+  .transfer-pane + .transfer-pane { border-left: 0; border-top: 1px solid var(--border); }
+  .transfer-pane textarea { height: 180px; }
+}
+
 .json-card { padding: 0; overflow: clip; }
 .json-card-body { padding: 0; }
 .json-editor {

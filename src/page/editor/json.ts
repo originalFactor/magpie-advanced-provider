@@ -1,10 +1,12 @@
 import { migrateOptions } from "../../lib/config-migration.ts";
 // 签到代码编辑器；配置导入/导出页面。
-import { defineComponent, ref, type PropType } from "vue";
+import { defineComponent, onBeforeUnmount, ref, watch, type PropType } from "vue";
 import { h } from "./vnode.ts";
 import { chrome, state, showStatus, refreshMain, dirtyNow, exportJson } from "./runtime.ts";
 import { PageHead } from "./components/page-shell.ts";
 import { Button } from "./components/ui/button.ts";
+import { Input } from "./components/ui/input.ts";
+import Icon from "./icons.ts";
 import { encryptTransfer, decryptTransfer } from "./transfer-crypto.ts";
 
 const ESC: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;" };
@@ -67,52 +69,140 @@ export const CodeEditor = defineComponent({
   },
 });
 
+const transferLimit = 16 * 1024 * 1024;
+
 export default defineComponent({
   name: "TransferPage",
   setup() {
-    const input = ref<HTMLInputElement | null>(null);
-    const passwordInput = ref<HTMLInputElement | null>(null);
+    const fileInput = ref<HTMLInputElement | null>(null);
+    const outputArea = ref<HTMLTextAreaElement | null>(null);
     const password = ref("");
-    const currentPassword = () => document.querySelector<HTMLInputElement>('input[aria-label="AES-256 密码（可选）"]')?.value ?? password.value;
-    async function importFile(event: Event) {
+    const source = ref("");
+    const output = ref("");
+    const busy = ref(false);
+    let closed = false;
+    onBeforeUnmount(() => { closed = true; });
+    watch(() => chrome.revision, () => { output.value = ""; });
+
+    function chooseFile() {
+      try { fileInput.value?.click(); }
+      catch { showStatus("当前环境无法选择文件，请直接粘贴 JSON。", "error"); }
+    }
+
+    async function loadFile(event: Event) {
       const control = event.target as HTMLInputElement;
       const file = control.files?.[0];
       if (!file) return;
+      busy.value = true;
       try {
-        if (file.size > 16 * 1024 * 1024) throw new Error("文件超过 16 MiB 限制");
-        const parsed: unknown = JSON.parse(await decryptTransfer(await file.text(), currentPassword()));
+        if (file.size > transferLimit) throw new Error("文件超过 16 MiB 限制");
+        source.value = await file.text();
+        if (!closed) showStatus("文件已读入，请检查内容后载入草稿。", "ok");
+      } catch (error) {
+        if (!closed) showStatus(`读取失败：${(error as Error).message}。也可直接粘贴 JSON。`, "error");
+      } finally { control.value = ""; busy.value = false; }
+    }
+
+    async function stage() {
+      busy.value = true;
+      try {
+        if (new TextEncoder().encode(source.value).length > transferLimit) throw new Error("内容超过 16 MiB 限制");
+        const parsed: unknown = JSON.parse(await decryptTransfer(source.value, password.value));
+        if (closed) return;
         if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("最外层必须是 JSON 对象");
         state.options = migrateOptions(parsed as PageObject);
+        output.value = "";
         refreshMain();
-        showStatus("配置已载入为未保存草稿。", "ok");
+        showStatus("已替换当前草稿，点击「保存」后生效。", "ok");
       } catch (error) {
-        showStatus(`导入失败：${(error as Error).message}`, "error");
-      } finally { control.value = ""; }
+        if (!closed) showStatus(`导入失败：${(error as Error).message}`, "error");
+      } finally { busy.value = false; }
     }
-    async function download() {
+
+    async function generate() {
+      busy.value = true;
+      output.value = "";
+      const revision = chrome.revision;
       try {
         const result = await exportJson();
         const plain = JSON.stringify(result.options, null, 2) + "\n";
-        const encryptionPassword = currentPassword();
-        const text = encryptionPassword ? await encryptTransfer(plain, encryptionPassword) : plain;
-        const blob = new Blob([text], { type: "application/json" });
-        const url = URL.createObjectURL(blob);
-        const anchor = document.createElement("a");
-        anchor.href = url; anchor.download = "magpie-autocompact-options.json"; anchor.click();
-        setTimeout(() => URL.revokeObjectURL(url), 0);
-        showStatus(result.warnings.length ? result.warnings.join("；") : "JSON 配置已导出。", result.warnings.length ? "error" : "ok");
-      } catch (error) { showStatus(`导出失败：${(error as Error).message}`, "error"); }
+        const text = password.value ? await encryptTransfer(plain, password.value) : plain;
+        if (closed || revision !== chrome.revision || dirtyNow()) return;
+        output.value = text;
+        showStatus(result.warnings.length ? result.warnings.join("；") : "已生成 JSON，可复制或下载。", result.warnings.length ? "error" : "ok");
+      } catch (error) {
+        if (!closed) showStatus(`导出失败：${(error as Error).message}`, "error");
+      } finally { busy.value = false; }
     }
-    return () => h("div", null,
-      h(PageHead, {           title: "导入/导出", intro: "导入会暂存完整严格 JSON 配置，需通过保存提交；导出使用最近一次已保存配置。Telegram 账号 API 凭据会随配置传输。" }),
-      h("section", { class: "card" }, h("div", { class: "card-body stack" },
-        h("h3", {}, "导入配置"), h("p", { class: "hint" }, "选择 JSON 文件并载入为当前未保存草稿。"),
-        h("input", { ref: input, type: "file", accept: ".json,application/json", "aria-label": "导入 JSON 配置文件", onChange: importFile }),
-        h("label", { class: "field" }, h("span", { class: "field-label" }, "AES-256 密码（可选）"),
-          h("input", { ref: passwordInput, type: "password", value: password.value, autocomplete: "new-password", "aria-label": "AES-256 密码（可选）",
-            onInput: (event: Event) => { password.value = (event.target as HTMLInputElement).value; } })))),
-      h("section", { class: "card" }, h("div", { class: "card-body stack" },
-        h("h3", {}, "导出配置"), h("p", { class: "hint" }, "导出最近保存的配置；存在未保存修改时不可导出。填写 AES-256 密码后，导出的 JSON 会加密。"),
-        h(Button, { variant: "outline", disabled: chrome.saving || !chrome.revision || dirtyNow(), onClick: download }, "导出 JSON"))));
+
+    async function copy() {
+      const text = output.value;
+      try {
+        await window.navigator.clipboard.writeText(text);
+        if (!closed) showStatus("已复制到剪贴板。", "ok");
+      } catch {
+        if (closed || output.value !== text) return;
+        outputArea.value?.focus();
+        outputArea.value?.select();
+        showStatus("已选中输出内容，请按 Ctrl+C、⌘C 或长按复制。");
+      }
+    }
+
+    function download() {
+      try {
+        const url = URL.createObjectURL(new Blob([output.value], { type: "application/json" }));
+        try {
+          const anchor = document.createElement("a");
+          anchor.href = url;
+          anchor.download = "magpie-autocompact-options.json";
+          anchor.click();
+          showStatus("若下载未开始，请复制输出框中的 JSON。");
+        } finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
+      } catch { showStatus("当前环境无法下载，请复制输出框中的 JSON。", "error"); }
+    }
+
+    const area = { class: "mono", spellcheck: false, autocapitalize: "off", autocomplete: "off", translate: "no" };
+    return () => {
+      const disabled = busy.value || chrome.saving;
+      const dirty = dirtyNow();
+      return h("div", { class: "transfer" },
+        h(PageHead, { title: "导入/导出", intro: "直接粘贴或复制 JSON 即可迁移配置。也可以选择本地文件或下载备份。" }),
+        h("section", { class: "transfer-workspace" },
+          h("div", { class: "transfer-security" },
+            h("div", null,
+              h("h3", null, h(Icon, { name: "shield" }), "备份密码", h("span", { class: "hint" }, "可选")),
+              h("p", { class: "hint" }, "配置含密钥和 Telegram 登录会话。留空将导出明文，导入加密内容时请填写原密码。")),
+            h(Input, { type: "password", autocomplete: "new-password", "aria-label": "AES-256 密码（可选）",
+              placeholder: "输入密码启用 AES-256 加密", value: password.value, disabled,
+              onInput: (event: Event) => { password.value = (event.target as HTMLInputElement).value; output.value = ""; } })),
+          h("div", { class: "transfer-panes" },
+            h("section", { class: "transfer-pane" },
+              h("div", { class: "transfer-row" },
+                h("h3", null, h(Icon, { name: "down" }), "导入配置"),
+                h("input", { ref: fileInput, hidden: true, type: "file", accept: ".json,application/json",
+                  "aria-label": "导入 JSON 配置文件", onChange: loadFile }),
+                h(Button, { variant: "ghost", size: "sm", disabled, onClick: chooseFile },
+                  h(Icon, { name: "upload" }), "选择文件")),
+              h("textarea", { ...area, "aria-label": "导入 JSON 输入框", value: source.value, readonly: busy.value,
+                placeholder: "在此粘贴完整的 JSON 配置或加密备份",
+                onInput: (e: Event) => { source.value = (e.target as HTMLTextAreaElement).value; } }),
+              h("p", { class: "hint" }, dirty ? "载入将覆盖未保存的修改。保存后生效。" : "最多 16 MiB。载入后请检查草稿并保存。"),
+              h("div", { class: "transfer-row" },
+                h(Button, { disabled: disabled || !source.value.trim(), onClick: stage }, "载入草稿"),
+                h(Button, { variant: "ghost", size: "sm", disabled: disabled || !source.value, onClick: () => { source.value = ""; } }, "清空输入"))),
+            h("section", { class: "transfer-pane" },
+              h("div", { class: "transfer-row" },
+                h("h3", null, h(Icon, { name: "up" }), "导出配置"),
+                h(Button, { variant: "ghost", size: "sm", disabled: !output.value, onClick: download },
+                  h(Icon, { name: "down" }), "下载文件")),
+              h("textarea", { ...area, ref: outputArea, "aria-label": "导出 JSON 输出框", readonly: true, value: output.value,
+                placeholder: "点击「生成 JSON」后，在此选中并复制内容" }),
+              h("p", { class: "hint", "aria-live": "polite" }, dirty ? "请先保存或撤销修改，再生成 JSON。"
+                : (password.value ? "AES-256 加密" : "明文 JSON") + " · 使用最近保存的配置"),
+              h("div", { class: "transfer-row" },
+                h(Button, { disabled: disabled || !chrome.revision || dirty, onClick: generate }, "生成 JSON"),
+                h(Button, { variant: "outline", disabled: !output.value, onClick: copy }, h(Icon, { name: "copy" }), "复制输出"),
+                h(Button, { variant: "ghost", size: "sm", disabled: !output.value, onClick: () => { output.value = ""; } }, "清空输出"))))));
+    };
   },
 });

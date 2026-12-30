@@ -194,7 +194,7 @@ export default defineComponent({
     const registry = () => (isObj(state.options.telegramAccounts) ? state.options.telegramAccounts as PageObject : undefined);
     const invalid = () => {
       const r = registry();
-      return r !== undefined && (!isObj(r) || Object.keys(r).some((key) => !["apiId", "apiHash", "accounts"].includes(key))
+      return r !== undefined && (!isObj(r) || Object.keys(r).some((key) => !["apiId", "apiHash", "accounts", "sessions"].includes(key))
         || (r.apiId !== undefined && typeof r.apiId !== "number") || typeof r.apiHash !== "string"
         || !Array.isArray(r.accounts) || !r.accounts.length || !r.accounts.every((id) => typeof id === "string"));
     };
@@ -257,10 +257,10 @@ export default defineComponent({
       const api = r ? h("div", { class: "stack telegram-accounts" },
         h("div", { class: "telegram-credentials" },
           h("label", { class: "inline" }, "API ID", h(Input, { type: "number", min: 1, max: 2147483647, step: 1, value: r.apiId ?? "", "aria-label": "API ID",
-            onInput: (e: Event) => { const raw = (e.target as HTMLInputElement).value; set(["telegramAccounts", "apiId"], raw.trim() === "" ? undefined : Number(raw)); touch(); } })),
-          h(SecretInput, { label: "API Hash", modelValue: r.apiHash ?? "", onInput: (value: string) => { set(["telegramAccounts", "apiHash"], value); touch(); } })),
-        h("p", { class: "hint" }, "从 my.telegram.org 获取应用凭据。导出文件含 API Hash，请勿分享。账号 ID 是自定义签到引用名，不是手机号。"),
-        h("p", { class: "hint" }, "改名、移除账号或更换应用不会修改 cred 或删除原登录。请先清除本机登录；要撤销远程授权，请在 Telegram 的设备管理中操作。"),
+            onInput: (e: Event) => { const raw = (e.target as HTMLInputElement).value; delete r.sessions; set(["telegramAccounts", "apiId"], raw.trim() === "" ? undefined : Number(raw)); touch(); } })),
+          h(SecretInput, { label: "API Hash", modelValue: r.apiHash ?? "", onInput: (value: string) => { delete r.sessions; set(["telegramAccounts", "apiHash"], value); touch(); } })),
+        h("p", { class: "hint" }, "从 my.telegram.org 获取应用凭据。导出文件含 API Hash 和登录会话，请勿分享。账号 ID 是自定义签到引用名，不是手机号。"),
+        h("p", { class: "hint" }, "改名或移除账号会清除该账号的会话，更换应用会清除所有会话。请同步更新签到引用。撤销授权请到 Telegram 设备管理。"),
         window.location?.protocol === "http:" ? h("p", { class: "hint warn" }, "当前连接未加密，请仅在可信网络中使用，建议启用 HTTPS。") : null,
         ...accounts.map((accountId, index) => {
           const c = controller(index);
@@ -286,13 +286,14 @@ export default defineComponent({
           return h("div", { class: "model account telegram-account", key: index },
             h("div", { class: "telegram-account-head" },
               h("label", { class: "inline grow" }, "账号 ID", h(Input, { type: "text", value: accountId, "aria-label": `Telegram 账号 ${index + 1} ID`, placeholder: "personal", autocomplete: "off", spellcheck: "false",
-                onInput: (e: Event) => { (r.accounts as string[])[index] = (e.target as HTMLInputElement).value; touch(); } })),
+                onInput: (e: Event) => { if (isObj(r.sessions)) delete r.sessions[accountId]; (r.accounts as string[])[index] = (e.target as HTMLInputElement).value; touch(); } })),
               h("span", { class: `telegram-status ${saved ? "saved" : s.local === "本机登录无效" ? "invalid" : ""}`, "aria-live": "polite" }, s.local)),
             h("div", { class: "telegram-account-actions" },
               login, clearLogin,
               h(Button, { variant: armedKey.value === `remove:${index}` ? "destructive" : "outline", size: "sm", class: "delete-button", "data-armed": armedKey.value === `remove:${index}` ? "1" : undefined,
                 onClick: () => armed(`remove:${index}`, () => {
                   const nextAccounts = [...accounts]; nextAccounts.splice(index, 1);
+                  if (isObj(r.sessions)) delete r.sessions[accountId];
                   if (!nextAccounts.length) set(["telegramAccounts"], undefined);
                   else set(["telegramAccounts", "accounts"], nextAccounts);
                   refreshMain();
@@ -307,7 +308,7 @@ export default defineComponent({
         ? h("p", { class: "hint warn" }, "配置结构无效。请导入修正后的配置文件，或重置后重新添加。")
         : api;
       return h("div", null,
-        h(PageHead, { title: "Telegram 账号", intro: "供支持 Telegram 的预设和自定义签到使用的个人账号。所有账号共用一套应用凭据，登录会话只保存在服务本机。" }),
+        h(PageHead, { title: "Telegram 账号", intro: "供支持 Telegram 的预设和自定义签到使用的个人账号。所有账号共用一套应用凭据，扫码后会话自动写入配置，随配置导入和导出。" }),
         h("details", { class: "card collapsible", open: cardOpen("telegram", "应用配置", invalid()), onToggle: (e: Event) => setCardOpen("telegram", "应用配置", (e.target as HTMLDetailsElement).open) },
           h("summary", {},
             h("span", { class: "section-chevron", "aria-hidden": "true" }, h(Icon, { name: "chevron-right", size: 15 })),

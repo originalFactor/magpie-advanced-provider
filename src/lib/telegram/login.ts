@@ -58,7 +58,7 @@ export class TelegramLogins {
   private readonly flows = new Map<string, Login>();
   private readonly writing = new Set<Login>();
 
-  private readonly sessions: TelegramSessions;
+  readonly sessions: TelegramSessions;
   private readonly factory: typeof createClient;
   constructor(sessions = new TelegramSessions(), factory = createClient) {
     this.sessions = sessions;

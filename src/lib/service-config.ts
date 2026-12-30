@@ -8,6 +8,7 @@ import { providerAccounts, type ProviderAccount } from "./provider-config.ts";
 import { writePrivateFile, PrivateWriteError } from "./session-store.ts";
 import { serviceDirectory, type OverviewRange } from "./service-contract.ts";
 import { exportProviderOptions } from "./config-export.ts";
+import type { TelegramBinding } from "./telegram/client.ts";
 import type { TelegramLogins } from "./telegram/login.ts";
 
 export { serviceDirectory };
@@ -139,6 +140,36 @@ export async function createServiceState(directory: string, logins: TelegramLogi
     return operation;
   };
   const path = join(directory, "options.json");
+  const sessions = logins.sessions;
+  async function migrateSessions(registry?: TelegramAccounts) {
+    const migrated: TelegramBinding[] = [];
+    if (registry) {
+      const { apiId, apiHash } = registry;
+      for (const id of registry.accounts) {
+        const binding = { apiId, apiHash, id };
+        try {
+          const saved = await sessions.legacy(binding);
+          if (!saved) continue;
+          const records = registry.sessions ??= {};
+          if (!Object.hasOwn(records, id)) records[id] = saved;
+          migrated.push(binding);
+        } catch {
+          console.warn("[advanced-provider] Telegram 旧登录记录读取失败，已保留原文件");
+        }
+      }
+    }
+    return migrated;
+  }
+  async function cleanupSessions(bindings: TelegramBinding[]) {
+    for (const binding of bindings) {
+      await sessions.removeLegacy(binding).catch(() => console.warn("[advanced-provider] Telegram 旧登录记录清理失败"));
+    }
+  }
+  const migrated = await migrateSessions(options.telegramAccounts);
+  if (migrated.length) {
+    await persistOptions(path, options);
+    await cleanupSessions(migrated);
+  }
   const makeRuntime = (value: ProviderOptions): ProviderRuntime => {
     const runtime = prepareRuntime(value, { requestHistoryFile: join(directory, "request-history", "requests.sqlite"),
       saveCheckinCredential: (account, previous, credential, signal) => enqueue(async () => {
@@ -152,6 +183,30 @@ export async function createServiceState(directory: string, logins: TelegramLogi
     return runtime;
   };
   let current: ServiceSnapshot = { options, revision: randomUUID(), registrationRevision: randomUUID(), runtime: makeRuntime(options) };
+  function registryFor({ apiId, apiHash, id }: TelegramBinding) {
+    const registry = current.options.telegramAccounts;
+    if (registry?.apiId !== apiId || registry.apiHash !== apiHash || !registry.accounts.includes(id))
+      throw new ConfigurationError(409, "Telegram 账号配置已更新");
+    return registry;
+  }
+  sessions.config = {
+    read(binding) {
+      const records = registryFor(binding).sessions;
+      return records && Object.hasOwn(records, binding.id) ? records[binding.id] : undefined;
+    },
+    write: (binding, value, signal) => enqueue(async () => {
+      signal?.throwIfAborted();
+      if (closing) throw new ConfigurationError(503, "服务正在停止");
+      const registry = registryFor(binding);
+      const records = { ...registry.sessions };
+      if (value) records[binding.id] = value;
+      else delete records[binding.id];
+      const next = Object.keys(records).length ? records : undefined;
+      await persistOptions(path, { ...current.options, telegramAccounts: { ...registry, sessions: next } });
+      // Cached check-in handlers share this registry. Publish only after the atomic write.
+      registry.sessions = next;
+    }),
+  };
   const retired = new Set<Promise<void>>();
   logins.configure(options.telegramAccounts);
   return {
@@ -177,8 +232,17 @@ export async function createServiceState(directory: string, logins: TelegramLogi
         let options: ProviderOptions, runtime: ProviderRuntime;
         try { options = importedOptions(input); runtime = makeRuntime(options); }
         catch { throw new ConfigurationError(422, "配置校验失败，请检查配置"); }
+        // Editor drafts omit login secrets. Keep only unchanged app/account bindings.
+        const registry = options.telegramAccounts;
+        const previous = current.options.telegramAccounts;
+        if (registry && !registry.sessions && previous?.sessions && registry.apiId === previous.apiId && registry.apiHash === previous.apiHash) {
+          const retained = Object.entries(previous.sessions).filter(([id]) => registry.accounts.includes(id));
+          if (retained.length) registry.sessions = Object.fromEntries(retained);
+        }
+        const migrated = await migrateSessions(registry);
         try {
           await persistOptions(path, options);
+          await cleanupSessions(migrated);
         } catch {
           await runtime.retire();
           throw new ConfigurationError(500, "私有配置保存失败");

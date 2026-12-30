@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer, request, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -473,6 +473,55 @@ test("starting a second service reports the active service instead of a raw lock
     startService(join(root, "private"), 0),
     /服务已在运行或正在启动.*pnpm run service -- --stop/,
   );
+});
+
+test("Telegram migrates matching local sessions, exports new logins and restores them after import", async t => {
+  const root = await mkdtemp(join(tmpdir(), "telegram-migration-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const directory = join(root, "private");
+  await ensurePrivateDirectory(directory);
+  const path = join(directory, "options.json");
+  const legacy = new TelegramSessions(directory);
+  const old = { session: "synthetic-old", userId: "101" };
+  const other = { ...binding, apiId: 12346 };
+  await legacy.save(binding, old);
+  await legacy.save(other, old);
+  await writePrivateFile(path, JSON.stringify({ providers: {}, global: { telegramAccounts: registry } }));
+  const logins = new TelegramLogins(new TelegramSessions(directory));
+  const state = await createServiceState(directory, logins);
+  t.after(() => state.close());
+  const records = async () => JSON.parse(await readFile(path, "utf8")).telegramAccounts.sessions;
+  assert.deepEqual(await records(), { personal: old });
+  assert.equal(await legacy.read(binding), null);
+  assert.deepEqual(await legacy.read(other), old);
+
+  const saved = { session: "synthetic-new", userId: "9007199254740993" };
+  const { api, config } = await fixture(t, async () => ({
+    async connect() {},
+    async signInUserWithQrCode() { return { className: "User", id: BigInt(saved.userId) }; },
+    session: { save: () => saved.session },
+    async destroy() {},
+  } as unknown as import("teleproto").TelegramClient));
+  const draft = await (await config("get")).json();
+  const { flowId } = await (await api("start")).json();
+  let status;
+  for (let i = 0; i < 100; i++) {
+    status = await (await api("poll", { flowId })).json();
+    if (status.state === "saved") break;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.deepEqual(status, { state: "saved" });
+  assert.deepEqual((await (await config("get")).json()).options.telegramAccounts, registry);
+  const result = await (await config("set", { options: draft.options, revision: draft.revision })).json();
+  assert.deepEqual(result.options.telegramAccounts, registry);
+  const exported = await (await config("export")).json();
+  assert.deepEqual(exported.options.telegramAccounts.sessions, { personal: saved });
+  await state.save(exported.options, state.current.revision);
+  assert.deepEqual(await records(), { personal: saved });
+  assert.deepEqual(await logins.status(binding), { state: "saved" });
+  await logins.forget(binding);
+  assert.equal(await records(), undefined);
+  assert.equal((await state.exportOptions()).options.telegramAccounts?.sessions, undefined);
 });
 
 test("one active scan per binding and no removal during login", async (t) => {

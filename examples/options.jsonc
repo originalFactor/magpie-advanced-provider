@@ -12,9 +12,9 @@
   // 仅限顶层：个人账号共用来自 my.telegram.org 的应用凭据。账号 ID 不是手机号，API Hash 会写入配置。
   // "telegramAccounts": { "apiId": 12345, "apiHash": "0123456789abcdef0123456789abcdef", "accounts": ["personal", "work"] },
   // 保存后，在侧栏 Telegram Accounts 页面点击扫码登录，用 Telegram → 设置 → 设备 → 连接桌面设备扫码。
-  // 明文 HTTP 会暴露配置、二维码和两步验证密码；仅在可信网络使用，建议 HTTPS。不要把会话或密码写进配置。
-  // 会话明文保存在宿主 $XDG_STATE_HOME/magpie-autocompact/_telegram/（默认 ~/.local/state 下），迁移后重新扫码。
-  // 删除或改名前可先清除本机登录；撤销授权请到 Telegram 设备管理。改名后更新 Keyruo 或 iOSAI 的 telegramAccount 或自定义签到的 cred。
+  // 明文 HTTP 会暴露配置、二维码和两步验证密码；仅在可信网络使用，建议 HTTPS。两步验证密码仅用于登录。
+  // 旧会话自动迁移。扫码后自动写入 telegramAccounts.sessions.<账号 ID>（session 和 userId），导出请设置加密密码。
+  // 删除或改名会清除对应会话；撤销授权请到 Telegram 设备管理。改名后更新 Keyruo 或 iOSAI 的 telegramAccount 或自定义签到的 cred。
 
   // 可选：接管路由，只向 Magpie 注册一个供应商。省略 provider.id 时使用 advanced-provider。
   // 开启接管时，公开 ID 不能与 providers 中的任何 ID 重复。

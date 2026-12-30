@@ -247,6 +247,9 @@ export async function loadPage(options: TestOptions, runtime: Runtime = {}): Pro
     const control = byLabel("导入 JSON 配置文件")!;
     control.files = [{ name: "fixture.json", text: async () => text, size }];
     await control.fire("change");
+    if (byLabel("导入 JSON 输入框")?.value === text) {
+      await all().find(el => el.tag === "button" && el.textContent === "载入草稿")!.fire("click");
+    }
   };
   if (!runtime.overviewPage && Object.keys((options.providers ?? {}) as object).length) {
     const [id, provider] = Object.entries(options.providers as Record<string, PageObject>)[0];

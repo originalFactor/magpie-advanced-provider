@@ -390,6 +390,8 @@ return (await response.json()).balance;
 
 ## 签到实现
 
+Telegram 登录使用 Teleproto StringSession。服务通过配置写入队列更新 `telegramAccounts.sessions`，按账号 ID 保存 `{ session, userId }`。普通编辑接口省略会话，保存时保留应用凭据和账号 ID 均未变化的记录。导出接口包含会话，导入时显式提供的会话表优先。
+
 签到配置、自定义代码、Telegram 账号与 HTTP 请求处理见[自定义签到](checkin.md)。
 
 ### 签到预设安装

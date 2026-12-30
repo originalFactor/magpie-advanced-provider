@@ -201,7 +201,10 @@ function telegramFor(config: ProviderConfig, registry?: TelegramAccounts): Teleg
   if (!registry || !config.checkin) return;
   const id = config.checkin.type !== "preset" ? config.cred?.trim()
     : presets.get(config.checkin.preset)!.metadata.telegram ? config.telegramAccount : undefined;
-  if (id && registry.accounts.includes(id)) return { id, apiId: registry.apiId, apiHash: registry.apiHash };
+  if (id && registry.accounts.includes(id)) return {
+    id, apiId: registry.apiId, apiHash: registry.apiHash,
+    savedSession: () => registry.sessions && Object.hasOwn(registry.sessions, id) ? registry.sessions[id] : undefined,
+  };
 }
 
 export const virtualPoolKeyId = (keyId: string, slot: number) => `${keyId}~${slot}`;

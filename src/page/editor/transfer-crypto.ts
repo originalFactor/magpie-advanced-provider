@@ -67,16 +67,16 @@ export async function encryptTransfer(text: string, password: string): Promise<s
 
 export async function decryptTransfer(text: string, password: string): Promise<string> {
   let value: unknown;
-  try { value = JSON.parse(text); } catch { throw new Error("文件不是有效的 JSON"); }
+  try { value = JSON.parse(text); } catch { throw new Error("请输入有效的 JSON"); }
   if (!encryptedTransfer(value)) return text;
   if (value.version !== VERSION || value.encryption !== "AES-256-GCM" || value.kdf !== "PBKDF2-SHA-256"
     || value.iterations !== ITERATIONS || typeof value.salt !== "string" || typeof value.iv !== "string" || typeof value.ciphertext !== "string") {
-    throw new Error("不支持的加密文件格式");
+    throw new Error("不支持的加密格式");
   }
   if (!password) throw new Error("请输入解密密码");
   try {
     const key = await keyFor(password, base64ToBytes(value.salt));
     const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: base64ToBytes(value.iv) }, key, base64ToBytes(value.ciphertext));
     return decoder.decode(plain);
-  } catch { throw new Error("解密失败，请检查密码或文件"); }
+  } catch { throw new Error("解密失败，请检查密码或备份内容"); }
 }

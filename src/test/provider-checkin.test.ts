@@ -354,11 +354,15 @@ test("Telegram failures are fixed messages; even a rejected saved session is red
   const session = "not-a-valid-synthetic-session";
   await new TelegramSessions().save(binding, { session, userId: "1234" });
   assert.deepEqual(await run(), retry);
-  const report = createProviderCheckin({ ...config, checkin: code(`
-    try { await ctx.telegram.getMessages("@test_bot"); }
-    catch { return { outcome: "failed", message: "${session}:${binding.apiHash}", session: "${session}" }; }
-  `) }, binding);
-  assert.deepEqual(await report(), { outcome: "failed", message: "[REDACTED]:[REDACTED]" });
+  const imported = "invalid-imported-session";
+  const report = prepareRuntime({
+    telegramAccounts: { ...telegramAccounts, sessions: { personal: { session: imported, userId: "1234" } } },
+    providers: { checkin: { ...config, checkin: code(`
+      try { await ctx.telegram.getMessages("@test_bot"); }
+      catch { return { outcome: "failed", message: "${imported}:${binding.apiHash}", session: "${imported}" }; }
+    `) } },
+  });
+  assert.deepEqual(await report.checkin("checkin", "key-1"), { outcome: "failed", message: "[REDACTED]:[REDACTED]" });
 });
 
 test("a bound script locks only its account, including idle time, and timeout releases a stalled owner", async t => {

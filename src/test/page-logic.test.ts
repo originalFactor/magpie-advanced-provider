@@ -428,6 +428,8 @@ test("Telegram Accounts 仅全局合法，无供应商、禁用项和未引用�
     assert.equal(Object.hasOwn(L.mergedFor(options, {}), "telegramAccounts"), false);
   }
   const invalid: unknown[] = [null, [], {}, { ...telegramAccounts, session: "sensitive" }, { ...telegramAccounts, password: "sensitive" },
+    ...[null, [], { missing: { session: "x", userId: "1" } }, { personal: { session: "x", userId: "0" } },
+      { personal: { session: "x", userId: "1", password: "secret" } }].map(sessions => ({ ...telegramAccounts, sessions })),
     ...[0, 2147483648, 1.5, "12345"].map((apiId) => ({ ...telegramAccounts, apiId })),
     ...[null, "sensitive", "g".repeat(32)].map((apiHash) => ({ ...telegramAccounts, apiHash })),
     ...[[], "personal", ["personal", "personal"], [1], [""], ["_bad"], ["Invalid"], ["sensitive text"]].map((accounts) => ({ ...telegramAccounts, accounts }))];
@@ -1687,23 +1689,26 @@ test("导出使用服务响应格式化 JSON，脏草稿禁用导出并显示非
   page.window.HTMLAnchorElement.prototype.click = function () { anchors.push(this); };
   try {
     page.nav("导入/导出").fire("click");
-    const button = page.all().find((element) => element.tag === "button" && element.textContent === "导出 JSON");
+    const button = page.all().find((element) => element.tag === "button" && element.textContent === "生成 JSON");
     assert.ok(button);
     assert.equal(button.disabled, false);
     await button.fire("click");
     assert.equal(page.requests.filter(({ action }) => action === "export").length, 1);
+    assert.equal(anchors.length, 0);
+    assert.equal(page.byLabel("导出 JSON 输出框").value, JSON.stringify(exported, null, 2) + "\n");
+    assert.match(page.roots.status.textContent, /共享签到凭据冲突：main/);
+    await clickButton(page, "下载文件");
     assert.equal(anchors[0].download, "magpie-autocompact-options.json");
     const text = await downloadedBlob!.text();
     assert.equal(text, JSON.stringify(exported, null, 2) + "\n");
     assert.match(text, new RegExp(telegramHash));
-    assert.match(page.roots.status.textContent, /共享签到凭据冲突：main/);
     const password = "correct horse battery staple";
     const encrypted = await encryptTransfer(text, password);
     assert.doesNotMatch(encrypted, new RegExp(telegramHash));
     assert.deepEqual(JSON.parse(await decryptTransfer(encrypted, password)), exported);
     await assert.rejects(() => decryptTransfer(encrypted, "wrong password"), /解密失败/);
     await page.importFile(JSON.stringify(wrap({ ...base, name: "draft" })));
-    assert.equal(page.all().find((element) => element.tag === "button" && element.textContent === "导出 JSON")?.disabled, true);
+    assert.equal(page.all().find((element) => element.tag === "button" && element.textContent === "生成 JSON")?.disabled, true);
   } finally {
     page.window.HTMLAnchorElement.prototype.click = click;
     URL.createObjectURL = createObjectURL;
@@ -1711,10 +1716,43 @@ test("导出使用服务响应格式化 JSON，脏草稿禁用导出并显示非
   }
 });
 
+test("文本导入支持解密和重试，剪贴板被拒绝时选中完整输出", async () => {
+  const page = await loadPage(wrap(base));
+  page.nav("导入/导出").fire("click");
+  const input = page.byLabel("导入 JSON 输入框");
+  const output = page.byLabel("导出 JSON 输出框");
+  const password = page.byLabel("AES-256 密码（可选）");
+  Object.defineProperty(page.window.navigator, "clipboard", { value: {
+    async writeText() { throw new Error("blocked"); },
+  } });
+  await clickButton(page, "生成 JSON");
+  await clickButton(page, "复制输出");
+  assert.equal((output.el as HTMLTextAreaElement).selectionEnd, output.value.length);
+  assert.match(page.roots.status.textContent, /已选中/);
+  await password.fire("input", "wrong");
+  assert.equal(output.value, "");
+  const encrypted = await encryptTransfer(JSON.stringify(wrap({ ...base, name: "from text" })), "correct");
+  await input.fire("input", encrypted);
+  const stage = async () => {
+    await clickButton(page, "载入草稿");
+    for (let i = 0; i < 100 && (input.el as HTMLTextAreaElement).readOnly; i++) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+  };
+  await stage();
+  assert.match(page.roots.status.textContent, /解密失败/);
+  assert.equal(input.value, encrypted);
+  await password.fire("input", "correct");
+  await stage();
+  assert.equal(page.requests.some(({ action }) => action === "set"), false);
+  await page.roots.save.fire("click");
+  assert.equal(page.saved().providers.main.name, "from text");
+});
+
 test("导出请求失败只显示错误，不提交配置", async () => {
   const page = await loadPage(wrap(base), { exportFailure: true });
   page.nav("导入/导出").fire("click");
-  await page.all().find((element) => element.tag === "button" && element.textContent === "导出 JSON")?.fire("click");
+  await page.all().find((element) => element.tag === "button" && element.textContent === "生成 JSON")?.fire("click");
   assert.match(page.roots.status.textContent, /导出失败：配置导出失败/);
   assert.equal(page.requests.filter(({ action }) => action === "set").length, 0);
 });

@@ -4,6 +4,7 @@ export interface TelegramBinding {
   id: string;
   apiId: number;
   apiHash: string;
+  savedSession?: () => TelegramSession | undefined;
 }
 
 export class TelegramProxyError extends Error {
