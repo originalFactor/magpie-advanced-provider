@@ -4,12 +4,15 @@ import type { JsonObject, Protocol } from "./types.ts";
 export type CompactionFormat = "line" | "dialogue" | "newSession";
 export type RequestLimit = number | [number, number];
 
+export type CompactionMode = "responses" | "model" | "pack";
+
 export interface Policy {
   [setting: string]: unknown;
   id?: string;
   enabled?: boolean;
   protocol?: Protocol;
-  compactionMode?: "off" | "responses" | "model" | "pack";
+  compactionMode?: "off" | CompactionMode | CompactionMode[];
+  compactionTimeoutMs?: number;
   messageLimitFormat?: "line" | "dialogue";
   sessionRotationFormat?: CompactionFormat | "off";
   sessionRotationNotice?: boolean;
@@ -37,7 +40,7 @@ export interface Policy {
     maxRequests?: RequestLimit;
     timeoutMs?: number;
   };
-  responses?: { enabled?: boolean; maxInputChars?: number; timeoutMs?: number };
+  responses?: { enabled?: boolean; timeoutMs?: number };
   summary?: {
     enabled?: boolean;
     useCurrentModel?: boolean;

@@ -106,6 +106,7 @@ export interface ProviderConfig extends JsonObject {
   enableSearch?: boolean;
   enableImageReadTool?: boolean;
   enablePack?: boolean;
+  compactionTimeoutMs?: number;
   compactionMode?: Policy["compactionMode"];
   messageLimitFormat?: Policy["messageLimitFormat"];
   sessionRotationFormat?: Policy["sessionRotationFormat"];
@@ -362,7 +363,7 @@ export function providerBalanceCredentials(config: JsonObject, id: string) {
 
 export function resolveSummaryProvider(summary: JsonObject | undefined, currentId: string, providers: Record<string, ProviderConfig> = {},
   mode?: Policy["compactionMode"], rotation?: Policy["sessionRotationFormat"]): SummaryTarget | null {
-  if (mode && mode !== "model" && (!rotation || rotation === "off")) return null;
+  if (mode && !mode.includes("model") && (!rotation || rotation === "off")) return null;
   validateSummary(summary);
   const id = summary?.provider;
   if (summary?.useCurrentModel) return null;
@@ -446,6 +447,8 @@ export function providerSettings(raw: JsonObject, id: string, supported?: Readon
   validateRetry(config.retry);
   if (config.responses !== undefined && (!config.responses || typeof config.responses !== "object" || Array.isArray(config.responses))) throw new Error("responses 必须是对象");
   if (config.responses?.enabled !== undefined && typeof config.responses.enabled !== "boolean") throw new Error("responses.enabled 必须是布尔值");
+  const legacyTimeout = config.responses?.timeoutMs;
+  if (legacyTimeout !== undefined && (!Number.isSafeInteger(legacyTimeout) || legacyTimeout < 0)) throw new Error("responses.timeoutMs 必须是非负整数");
   if (config.diagnostics !== undefined && typeof config.diagnostics !== "boolean") throw new Error("diagnostics must be a boolean");
   if (config.stripSubagent !== undefined && typeof config.stripSubagent !== "boolean") throw new Error("stripSubagent 必须是布尔值");
   if (config.useCodexHeaders !== undefined && typeof config.useCodexHeaders !== "boolean") throw new Error("useCodexHeaders 必须是布尔值");
@@ -468,7 +471,15 @@ export function providerSettings(raw: JsonObject, id: string, supported?: Readon
     || config.compactionTargetRatio <= 0 || config.compactionTargetRatio > 1)) throw new Error("compactionTargetRatio 必须大于 0 且不大于 1");
   if (config.compactionNotice !== undefined && typeof config.compactionNotice !== "boolean") throw new Error("compactionNotice must be a boolean");
   if (config.sessionRotationNotice !== undefined && typeof config.sessionRotationNotice !== "boolean") throw new Error("sessionRotationNotice 必须是布尔值");
-  if (config.compactionMode !== undefined && !["off", "responses", "model", "pack"].includes(config.compactionMode)) throw new Error("compactionMode 必须是 off、responses、model 或 pack");
+  const mode = config.compactionMode;
+  if (mode !== undefined && mode !== "off") {
+    const modes = Array.isArray(mode) ? mode : [mode];
+    if (!modes.length || new Set(modes).size !== modes.length || modes.some(m => !["responses", "model", "pack"].includes(m)))
+      throw new Error("compactionMode 必须为 off 或一个或多个不重复的压缩方式（responses、model、pack）");
+  }
+  const timeout = config.compactionTimeoutMs;
+  if (timeout !== undefined && (!Number.isSafeInteger(timeout) || (timeout !== 0 && timeout < 100)))
+    throw new Error("compactionTimeoutMs 必须是 0（不限）或至少 100 的整数");
   if (config.messageLimitFormat !== undefined && !["line", "dialogue"].includes(config.messageLimitFormat)) throw new Error("messageLimitFormat 必须是 line 或 dialogue");
   if (config.sessionRotationFormat !== undefined && !["off", "line", "dialogue", "newSession"].includes(config.sessionRotationFormat)) throw new Error("sessionRotationFormat 必须是 off、dialogue、newSession 或 line");
   const events = config.postCompactionEvents;
@@ -492,7 +503,8 @@ export function providerSettings(raw: JsonObject, id: string, supported?: Readon
   }
   const protocol = accounts?.[0].protocols[0] ?? protocolOf(config), { path, npm } = PROTOCOLS[protocol];
   const available = supported ?? new Set(accounts?.flatMap((account) => account.protocols) ?? [protocol]);
-  if (config.compactionMode === "responses" && !available.has("responses")) throw new Error("Responses 压缩仅支持 responses 上游");
+  const selectedMode = Array.isArray(mode) && mode.length === 1 ? mode[0] : mode;
+  if (selectedMode === "responses" && !available.has("responses")) throw new Error("Responses 压缩仅支持 responses 上游");
   if (config.enableWebSocket === true && !available.has("responses")) throw new Error("enableWebSocket 仅支持 responses 上游");
   if (config.enableSearch === true && !available.has("responses") && !available.has("anthropic")) throw new Error("enableSearch 仅支持 responses 和 anthropic 上游");
   const models: ModelMap = config.models === undefined ? {} : modelMap(config.models);
@@ -507,7 +519,7 @@ export function providerSettings(raw: JsonObject, id: string, supported?: Readon
   const { key: _key, apiKey: _apiKey, keyPools: _keyPools, cred: _cred, balance_key: _balanceKey, accountBalanceKey: _accountBalanceKey, credentialBindings: _credentialBindings, mode: _mode, maxTurns: _maxTurns, keepTurns: _keepTurns, retry: _retry, ...policyConfig } = config;
   const { checkin: _checkin, advancedAutoCheckin: _advanced, checkinCron: _cron,
     diagnosticsRetentionHours: _retention, ...transportConfig } = policyConfig;
-  const policy: StatefulPolicy = { ...transportConfig, protocol, maxMessages: config.maxMessages || undefined, enablePack: config.enablePack ?? true,
+  const policy: StatefulPolicy = { ...transportConfig, protocol, compactionMode: selectedMode, maxMessages: config.maxMessages || undefined, enablePack: config.enablePack ?? true,
     stateful: { enabled: true, url: new URL(path, base).href, maxRequests: config.maxRequests || undefined, timeoutMs: config.timeoutMs } };
   if (protocol !== "responses" && policy.compactionMode === "responses") policy.compactionMode = "off";
   if (protocol === "chat") policy.enableSearch = false;

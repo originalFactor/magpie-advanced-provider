@@ -159,7 +159,8 @@ export async function compactHistory(body: JsonObject, protocol: Protocol, polic
     if (fallbackBody) fallbackBody = keepLatestCommandSessions(fallbackBody, protectedItems);
   }
   const rotationOnly = !overLimit || within(body[key], protocol, policy);
-  const mode = policy.compactionMode;
+  const selected = policy.compactionMode;
+  const mode = Array.isArray(selected) && selected.length === 1 ? selected[0] : selected;
   const planningPolicy = rotationOnly ? { ...policy, maxMessages: body[key].length } : policy;
   const window = planningPolicy.maxMessages!;
   const threshold = policy.maxRetainedRatio;
@@ -428,8 +429,8 @@ export async function compactHistory(body: JsonObject, protocol: Protocol, polic
     return replacement;
   };
   const methods: CompactionMethod[] = [];
-  const nativeEnabled = protocol === "responses" && (mode === "responses" || (!mode && policy.responses?.enabled !== false));
-  const summaryEnabled = mode === "model" || (!mode && policy.summary?.enabled !== false);
+  const nativeEnabled = protocol === "responses" && (mode ? mode.includes("responses") : policy.responses?.enabled !== false);
+  const summaryEnabled = mode ? mode.includes("model") : policy.summary?.enabled !== false;
   // Prefer the handoff summary even when compression itself would trigger rotation.
   if (rotationDue || (rotationFormat && summarySameProvider && (nativeEnabled || summaryEnabled) && willRotate?.(1))) {
     methods.push("summary");
@@ -437,7 +438,7 @@ export async function compactHistory(body: JsonObject, protocol: Protocol, polic
   if (!rotationOnly) {
     if (nativeEnabled) methods.push("compaction_trigger", "/responses/compact");
     if (summaryEnabled && !methods.includes("summary")) methods.push("summary");
-    if (mode === "pack" || (!mode && policy.enablePack !== false)) methods.push("pack");
+    if (mode ? mode.includes("pack") : policy.enablePack !== false) methods.push("pack");
   }
   for (let index = 0; index < methods.length; index++) {
     signal?.throwIfAborted();
@@ -448,7 +449,7 @@ export async function compactHistory(body: JsonObject, protocol: Protocol, polic
       if (method === "summary") return await summarize() ?? reduced;
       if (method === "pack") return pack();
       const p = nativePlan();
-      const replacement = await compactPrefix(p.prefix, "native", policy.responses?.maxInputChars ?? 2000000,
+      const replacement = await compactPrefix(p.prefix, "native", 0,
         (prefix) => nativeReplacement(method, { ...p, prefix }), (result) => result);
       const input = [...p.items.slice(0, p.start), ...replacement, ...restorations(p.prefix), ...p.tail];
       if (!p.forced && exceedsThreshold(input.length)) {

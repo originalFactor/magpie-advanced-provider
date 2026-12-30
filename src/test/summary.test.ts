@@ -69,7 +69,7 @@ for (const source of ["responses", "chat", "anthropic"] as const) for (const tar
     };
     const start = async () => {
       const settings = providerSettings({ baseURL: "https://source.example/v1", protocol: source, maxMessages: 6,
-        maxRequests: 2, timeoutMs: 0, http1Only: source === "responses", responses: { timeoutMs: 0, maxInputChars: 0 }, enablePack: false,
+        maxRequests: 2, timeoutMs: 0, http1Only: source === "responses", compactionTimeoutMs: 0, enablePack: false,
         summary: { provider: "helper", timeoutMs: 0, maxTokens: 0, maxInputChars: 0, ...(prompt === undefined ? {} : { prompt }) } }, "source");
       transport = await createSessionTransport(settings.transportOptions, { stateDir: root, summaryProviders: registry, fetchImpl });
       return settings.transportOptions.providers.source.stateful.url;
@@ -125,19 +125,17 @@ test("summary input limits accept zero while positive limits still reject oversi
   assert.deepEqual(body, original);
 });
 
-test("native input limits accept zero while positive limits prevent native requests", async () => {
-  const body = { model: "test", input: history };
-  let calls = 0;
-  const callbacks = { nativePost: async () => {
-    calls++;
-    return { status: "completed", output: [{ type: "compaction", encrypted_content: "sealed" }] };
-  } };
-  await assert.rejects(compactHistory(body, "responses", { maxMessages: 6, enablePack: false, responses: { maxInputChars: 1 } }, callbacks),
-    (error: CompactionError) => error.attempts.slice(0, 2).every((attempt) => attempt.code === "native_input_too_large"));
-  assert.equal(calls, 0);
-  const result = await compactHistory(body, "responses", { maxMessages: 6, responses: { maxInputChars: 0 } }, callbacks);
-  assert.equal(calls, 1);
-  assert.equal(result.input[0].type, "compaction");
+test("selected methods try native endpoints before pack and skip summary", async () => {
+  const attempts: string[] = [];
+  const result = await compactHistory({ model: "test", input: history }, "responses", {
+    maxMessages: 6, compactionMode: ["pack", "responses"], enablePack: false,
+  }, {
+    nativePost: async () => { attempts.push("trigger"); throw new Error("unsupported"); },
+    compactPost: async () => { attempts.push("compact"); throw new Error("unsupported"); },
+    summaryPost: async () => { attempts.push("summary"); throw new Error("unexpected summary"); },
+  });
+  assert.deepEqual(attempts, ["trigger", "compact"]);
+  assert.ok(result.input.length <= 6);
 });
 
 test("summary sends native media including nested tool results without mutating history", () => {

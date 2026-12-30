@@ -448,7 +448,7 @@ test("a fresh instruction keeps the last slot at the retention threshold", async
   const latest = { role: "user", content: "latest request" };
   const result = await compactSession({ input: [...prefix, latest] }, {
     maxMessages: 2, maxRetainedRatio: 1, postCompactionInput: true,
-    responses: { maxInputChars: JSON.stringify(prefix).length }, summary: { enabled: false }, enablePack: false,
+    compactionMode: "responses",
   }, {
     async nativePost(payload) {
       assert.deepEqual(payload.input.slice(0, -1), prefix);

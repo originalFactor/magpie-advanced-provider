@@ -240,26 +240,18 @@ test("native replay follows the actual cut across tail edits, rollback, replacem
   assert.equal(f.compactions.length, 4, "reads do not extend the deadline");
 });
 
-test("a cold oversized tool loop rebuilds one reusable native prefix in bounded passes", async (t) => {
+test("a cold tool loop sends the entire safe native prefix once and reuses it after restart", async (t) => {
   const input = loopHistory(14);
-  const maxInputChars = 510;
-  const f = await fixture(t, { maxMessages: 6, compactionMode: "responses", responses: { maxInputChars } });
+  const f = await fixture(t, { maxMessages: 6, compactionMode: "responses" });
   const send = () => f.turn({ input, store: false }, { headers: { "session-id": "cold" } });
   await send();
-  const calls = f.compactions.length;
-  assert.ok(calls > 1);
-  const seen: JsonObject[] = [];
-  for (const [index, call] of f.compactions.entries()) {
-    const part = call.input.slice(0, -1);
-    assert.ok(JSON.stringify(part).length <= maxInputChars);
-    if (index) assert.equal(part.shift().type, "compaction");
-    assert.equal(part.at(-1).type, "function_call_output");
-    seen.push(...part);
-  }
-  assert.deepEqual([...seen, ...f.calls[0].body.input.slice(1)], input);
+  assert.equal(f.compactions.length, 1);
+  const prefix = f.compactions[0].input.slice(0, -1);
+  assert.equal(prefix.at(-1).type, "function_call_output");
+  assert.deepEqual([...prefix, ...f.calls[0].body.input.slice(1)], input);
   await f.restart();
   await send();
-  assert.equal(f.compactions.length, calls);
+  assert.equal(f.compactions.length, 1);
   assert.deepEqual(f.calls[1].body.input, f.calls[0].body.input);
 });
 
@@ -996,7 +988,7 @@ for (const stage of ["native", "compact", "summary"] as const) for (const stalle
   test(`${stage} timeout measures upstream silence, not total duration (stalled=${stalled})`, async (t) => {
     let cancelled = false;
     const f = await fixture(t, { maxMessages: 8, enablePack: false, stateful: { timeoutMs: 0 },
-      responses: { timeoutMs: 120 }, summary: { timeoutMs: 120 } }, (url, init) => {
+      compactionTimeoutMs: 120 }, (url, init) => {
       const current = internalStage(url, JSON.parse(init.body as string));
       if (!current) return fetch(url, init);
       if (current !== stage) return new Response(null, { status: 503 });
@@ -1039,7 +1031,7 @@ for (const stage of ["native", "summary"] as const) {
 test("silent compression attempts each start a fresh request idle window", async (t) => {
   const stages: Stage[] = [];
   const f = await fixture(t, { maxMessages: 8, enablePack: false, stateful: { timeoutMs: 210 },
-    responses: { timeoutMs: 140 }, summary: { timeoutMs: 140 } }, (url, init) => {
+    compactionTimeoutMs: 140 }, (url, init) => {
     const stage = internalStage(url, JSON.parse(init.body as string));
     if (!stage) return fetch(url, init);
     stages.push(stage);

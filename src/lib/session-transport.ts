@@ -270,6 +270,7 @@ export async function createSessionTransport(options: PolicyOptions,
     const runSerialized = <T>(key: string | undefined, fn: () => Promise<T> | T): Promise<T> =>
       key ? locks.run(key, signal, fn) : Promise.resolve().then(fn);
     const requestLimit = policy.stateful.maxRequests;
+    const compactionTimeout = policy.compactionTimeoutMs ?? policy.summary?.timeoutMs ?? policy.responses?.timeoutMs ?? 25000;
     const compressOnRotation = requestLimit !== undefined && rotationCompactionFormat(policy) !== undefined;
     const compressionEnabled = policy.maxMessages !== undefined || compressOnRotation;
     let upstreamSessionId: string | undefined, rotatedSessionId: string | undefined;
@@ -749,7 +750,7 @@ export async function createSessionTransport(options: PolicyOptions,
       const { target } = context;
       const summaryProtocol = target?.protocol ?? protocol;
       const model = config?.useCurrentModel ? payload.model : target?.model ?? context.models[payload.model]?.id ?? payload.model;
-      const limits = [config?.timeoutMs ?? 25000, target?.timeoutMs ?? 0].filter((value) => value > 0);
+      const limits = [compactionTimeout, target?.timeoutMs ?? 0].filter((value) => value > 0);
       const summaryTimeout = limits.length ? Math.min(...limits) : 0;
       if (payload.native && target) throw Object.assign(new Error("Encrypted history requires the original summary provider"), { code: "unsupported_summary_content" });
       const { native, ...summaryPayload } = payload;
@@ -1118,20 +1119,20 @@ export async function createSessionTransport(options: PolicyOptions,
           nativePost: async (payload) => {
             rotateIfExhausted();
             const response = await requireUpstreamSuccess(await upstream("POST", upstreamURL, payload, requestSignal,
-              upstreamSessionId, policy.responses?.timeoutMs ?? 25000, onProgress));
+              upstreamSessionId, compactionTimeout, onProgress));
             await countUpstreamCall();
             return readNativeResponse(response.body);
           },
           compactPost: async (payload) => {
             rotateIfExhausted();
             const response = await requireUpstreamSuccess(await upstream("POST", new URL(upstreamURL.toString() + "/compact"), payload,
-              requestSignal, upstreamSessionId, policy.responses?.timeoutMs ?? 25000, onProgress));
+              requestSignal, upstreamSessionId, compactionTimeout, onProgress));
             await countUpstreamCall();
             return readJSON(response.body);
           },
           summaryPost: (payload) => summaryPost(payload, upstreamSessionId, full.prompt_cache_key, onProgress, countUpstreamCall),
           // A foreign summarizer needs the original history in place of a cached native item.
-          ...(replay && context.target && (!policy.compactionMode || full.input.some((item: JsonObject) => item.type === "compaction"))
+          ...(replay && context.target && (!policy.compactionMode || Array.isArray(policy.compactionMode) || full.input.some((item: JsonObject) => item.type === "compaction"))
             ? { fallbackBody: { ...full, input: incoming } } : {}),
         }));
         if (compacted) diagnostic?.({ event: "compaction_completed", method: compacted[COMPACTION_KIND], count: compacted.input.length });
