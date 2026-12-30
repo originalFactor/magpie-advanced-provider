@@ -444,6 +444,35 @@ test("fallback covers native compaction and inference without repeating session 
   assert.doesNotMatch(disk.join(""), /key-one|key-two/);
 });
 
+test("原生压缩能力逐地址和池内密钥记录，重启后跳过全部已知拒绝", async (t) => {
+  const attempts: string[] = [];
+  const { hooks, options } = await mockProvider(t, { test: { ...config, maxMessages: 2, summary: { enabled: false } } }, async (url, init) => {
+    const body = JSON.parse(init.body as string);
+    const method = String(url).endsWith("/compact") ? "compact" : body.input?.at(-1)?.type === "compaction_trigger" ? "trigger" : undefined;
+    if (method) {
+      attempts.push(`${pair(url, init)}:${method}`);
+      return Response.json({ error: { message: "unsupported compaction" } }, { status: 404 });
+    }
+    return reply();
+  });
+  let sequence = 0;
+  const send = async (current: typeof hooks) => {
+    const loader = await current.auth.loader();
+    const response = await loader.fetch(loader.baseURL + "/responses", { method: "POST", body: JSON.stringify({
+      model: "test", store: false, input: [
+        { role: "user", content: `history-${++sequence}` }, { role: "assistant", content: "reply" }, { role: "user", content: "current" },
+      ],
+    }) });
+    assert.equal(response.status, 200, await response.text());
+  };
+  await send(hooks);
+  assert.equal(attempts.length, 8);
+  assert.equal(new Set(attempts).size, 8);
+  await send(hooks);
+  await send(await plugin.server(client, structuredClone(options)));
+  assert.equal(attempts.length, 8);
+});
+
 test("foreign summaries share their target's queue with its own loader and isolate provider state", async (t) => {
   const calls: string[] = [];
   const source = { baseURL: "https://source.example/v1", key: "source-key", models: { test: {} }, maxMessages: 2,

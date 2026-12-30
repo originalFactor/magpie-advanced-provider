@@ -5,6 +5,7 @@ import type { CompactedBody, CompactionCallbacks, SummaryPayload } from "./sessi
 import type { ModelMap, ProviderConfig, SummaryTarget } from "./provider-config.ts";
 import type { Affinity, AffinityBinding, UpstreamAttribution, UpstreamFallback, UpstreamInit } from "./upstream-fallback.ts";
 import { WebSocketUnavailableError, type UpstreamWebSocket } from "./upstream-websocket.ts";
+import { ProviderCapabilities, unsupportedCapability, type CapabilityScope, type NativeCapability } from "./provider-capabilities.ts";
 import type { StreamOutput } from "./session-http.ts";
 import type { IdleTimeout, Progress, TransportFetch } from "./session-request.ts";
 import type { ProgressPrefix, StreamPrefix } from "./session-stream-prefix.ts";
@@ -80,6 +81,7 @@ interface TransportDependencies {
   summaryProviders?: Record<string, ProviderConfig>;
   upstreams?: Map<string, UpstreamFallback>;
   upstreamWebSockets?: Map<string, UpstreamWebSocket>;
+  capabilityStores?: Map<string, ProviderCapabilities>;
   failureSink?: FailureCaptureSink;
   failureAccountId?: (provider: string, key?: string) => string;
   redact?: (provider: string, text: string) => string;
@@ -161,13 +163,14 @@ function storedRotationState(record: RotationRecord | null, limit?: RequestLimit
 }
 
 export async function createSessionTransport(options: PolicyOptions,
-  { stateDir, projected = false, fetchImpl = fetch, summaryProviders = {}, upstreams: supplied, upstreamWebSockets, failureSink, failureAccountId, redact = (_, text) => text, randomIntImpl = randomInt }: TransportDependencies): Promise<SessionTransport> {
+  { stateDir, projected = false, fetchImpl = fetch, summaryProviders = {}, upstreams: supplied, upstreamWebSockets, capabilityStores = new Map(), failureSink, failureAccountId, redact = (_, text) => text, randomIntImpl = randomInt }: TransportDependencies): Promise<SessionTransport> {
   const upstreams = supplied ?? new Map(Object.entries(summaryProviders).filter(([, config]) => config.enabled !== false)
     .map(([id, config]) => [id, createUpstreamFallback(config, id)]));
   const store = new SessionStore(stateDir), locks = new SessionLocks(stateDir);
   const configured = new Map<string, Route>();
   for (const [id, policy] of policies(options)) {
     if (policy.stateful?.enabled !== true) continue;
+    if (!capabilityStores.has(id)) capabilityStores.set(id, new ProviderCapabilities(stateDir, id));
     const target = resolveSummaryProvider(policy.summary, id, summaryProviders, policy.compactionMode, policy.stateful.maxRequests ? policy.sessionRotationFormat : undefined);
     const local = Object.hasOwn(summaryProviders, id) ? providerSettings(summaryProviders[id], id) : null;
     const identity = target && upstreams.get(target.id)?.identityScope;
@@ -525,13 +528,16 @@ export async function createSessionTransport(options: PolicyOptions,
       });
       return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
     };
+    const nativeScopes = new Map<NativeCapability, CapabilityScope>();
+    const capabilities = capabilityStores.get(provider)!;
     const trackedFetch = (url: string | URL, init: RequestInit, {
-      timeoutMs = 0, onProgress, upstreamPolicy = policy, inference,
+      timeoutMs = 0, onProgress, upstreamPolicy = policy, inference, nativeMethod,
     }: {
       timeoutMs?: number;
       onProgress?: Progress;
       upstreamPolicy?: StatefulPolicy | NonNullable<Route["target"]>;
       inference?: JsonObject;
+      nativeMethod?: NativeCapability;
     } = {}) => {
       // URL/key fallback candidates share this stage's request-level deadline.
       requestSignal.throwIfAborted();
@@ -588,7 +594,6 @@ export async function createSessionTransport(options: PolicyOptions,
       };
       const upstreamId = upstreamPolicy === policy ? provider : upstreamPolicy.id!;
       const upstream = upstreams.get(upstreamId);
-      if (!upstream) return attempt(url, fetchInit);
       const report = upstreamPolicy === policy ? onUpstreamAttribution : undefined;
       // With `enableWebSocket`, every Responses `POST …/responses` of that
       // upstream (inference, native compaction, summaries) goes over its
@@ -607,7 +612,24 @@ export async function createSessionTransport(options: PolicyOptions,
           }
         }
         : undefined;
-      return upstream.fetch(url, fetchInit, wsAttempt ?? attempt, upstreamPolicy === policy ? affinity : undefined, report);
+      const send = wsAttempt ?? attempt;
+      const nativeAttempt = nativeMethod ? async (target: string | URL, outgoing: RequestInit) => {
+        nativeScopes.delete(nativeMethod);
+        const scope = capabilities.scope(nativeMethod, target, outgoing.headers, JSON.parse(outgoing.body as string).model);
+        if (await capabilities.supported(scope) === false) return Response.json({ error: {
+          code: "capability_unsupported", message: "上游已标记为不支持此原生压缩方式",
+        } }, { status: 400 });
+        const response = await send(target, outgoing);
+        if (response.ok) nativeScopes.set(nativeMethod, scope);
+        else {
+          let detail: { code?: string; message?: string } | undefined;
+          try { detail = (await response.clone().json())?.error; } catch {}
+          if (unsupportedCapability(nativeMethod, { ...detail, status: response.status })) await capabilities.record(scope, false);
+        }
+        return response;
+      } : send;
+      return upstream ? upstream.fetch(url, fetchInit, nativeAttempt, upstreamPolicy === policy ? affinity : undefined, report)
+        : nativeAttempt(url, fetchInit);
     };
     let progress: ProgressPrefix | undefined;
     const openStream = () => stream(new Response(null, { headers: { "content-type": "text/event-stream" } }));
@@ -619,8 +641,17 @@ export async function createSessionTransport(options: PolicyOptions,
       } : undefined;
       const options: CompactionCallbacks = {
         signal, summarySameProvider: !context.target, willRotate,
-        onFailure(method, durationMs, error) {
+        async onNativeResult(method, supported) {
+          const scope = nativeScopes.get(method);
+          if (scope) await capabilities.record(scope, supported);
+        },
+        async onFailure(method, durationMs, error) {
+          if (method === "compaction_trigger" || method === "/responses/compact") {
+            const scope = nativeScopes.get(method);
+            if (scope && unsupportedCapability(method, error as { code?: string; message?: string })) await capabilities.record(scope, false);
+          }
           if (method === "summary" && rotated && !context.target) rotateUpstreamSession();
+          if ((error as { code?: string })?.code === "capability_unsupported") return;
           diagnostic?.({ event: "compaction_attempt_failed", method, durationMs, ...failureDetails(error, signal) });
         },
       };
@@ -664,12 +695,12 @@ export async function createSessionTransport(options: PolicyOptions,
       return { wire, send };
     }
     async function upstream(method: string, url: URL, payload?: JsonObject, ownSignal = requestSignal,
-      sessionId = upstreamSessionId, timeoutMs = 0, onProgress?: Progress) {
+      sessionId = upstreamSessionId, timeoutMs = 0, onProgress?: Progress, nativeMethod?: NativeCapability) {
       const outgoing = mappedRequest(headers, payload, sessionId);
       if (outgoing.payload && method === "POST" && url.href === upstreamURL.href)
         outgoing.payload = localIR(outgoing.payload, outgoing.headers, null);
       if (outgoing.payload !== undefined) outgoing.headers.set("content-type", "application/json");
-      return trackedFetch(url, { method, headers: outgoing.headers, body: outgoing.payload === undefined ? undefined : JSON.stringify(outgoing.payload), redirect: "error", signal: ownSignal }, { timeoutMs, onProgress,
+      return trackedFetch(url, { method, headers: outgoing.headers, body: outgoing.payload === undefined ? undefined : JSON.stringify(outgoing.payload), redirect: "error", signal: ownSignal }, { timeoutMs, onProgress, nativeMethod,
         inference: method === "POST" && url.href === upstreamURL.href ? outgoing.payload ?? undefined : undefined });
     }
     async function json(method: string, url: URL, payload?: JsonObject, ownSignal?: AbortSignal, sessionId = upstreamSessionId) {
@@ -1119,14 +1150,14 @@ export async function createSessionTransport(options: PolicyOptions,
           nativePost: async (payload) => {
             rotateIfExhausted();
             const response = await requireUpstreamSuccess(await upstream("POST", upstreamURL, payload, requestSignal,
-              upstreamSessionId, compactionTimeout, onProgress));
+              upstreamSessionId, compactionTimeout, onProgress, "compaction_trigger"));
             await countUpstreamCall();
             return readNativeResponse(response.body);
           },
           compactPost: async (payload) => {
             rotateIfExhausted();
             const response = await requireUpstreamSuccess(await upstream("POST", new URL(upstreamURL.toString() + "/compact"), payload,
-              requestSignal, upstreamSessionId, compactionTimeout, onProgress));
+              requestSignal, upstreamSessionId, compactionTimeout, onProgress, "/responses/compact"));
             await countUpstreamCall();
             return readJSON(response.body);
           },

@@ -275,8 +275,9 @@ export function createPageServer(logins: TelegramLogins, state: ServiceState, se
       const isTakeoverCatalog = path === "/api/takeover/catalog";
       const isOverview = path === "/api/overview";
       const isFailures = path === "/api/failures";
+      const isCapabilities = path === "/api/capabilities/get" || path === "/api/capabilities/remove";
       const isRestart = path === "/api/service/restart";
-      if (endpoint || isConfig || isCheckin || isUserAgent || isUsage || isTakeoverCatalog || isOverview || isFailures || isRestart) {
+      if (endpoint || isConfig || isCheckin || isUserAgent || isUsage || isTakeoverCatalog || isOverview || isFailures || isCapabilities || isRestart) {
         const sandbox = req.headers.origin === "null";
         if (!sandbox && req.headers.origin !== origin) return fail(res, 403, "来源无效");
         if (sandbox) res.setHeader("Access-Control-Allow-Origin", "null");
@@ -289,6 +290,18 @@ export function createPageServer(logins: TelegramLogins, state: ServiceState, se
         if (req.method !== "POST") return fail(res, 405);
         if (req.headers["x-page-token"] !== token) return fail(res, 403, "配置页已失效，请刷新页面");
         if (isConfig) return await configRequest(req, res, state, configEndpoints[path]!);
+        if (isCapabilities) {
+          const body = await readJson(req, res, maxLoginBody);
+          if (!body) return;
+          const { providerId, capabilityId } = body;
+          const remove = path === "/api/capabilities/remove";
+          if (typeof providerId !== "string" || Object.keys(body).length !== (remove ? 2 : 1)
+            || (remove && (typeof capabilityId !== "string" || !/^[a-f0-9]{64}$/.test(capabilityId)))) return fail(res, 400);
+          if (!Object.hasOwn(state.current.options.providers ?? {}, providerId)) return fail(res, 404, "请先保存供应商配置");
+          const runtime = state.current.runtime;
+          if (remove) await runtime.removeCapability(providerId, capabilityId as string);
+          return json(res, 200, { capabilities: await runtime.capabilities(providerId) });
+        }
         if (isCheckin) return await checkinRequest(req, res, state);
         if (isUserAgent) {
           const body = await readJson(req, res, maxLoginBody);

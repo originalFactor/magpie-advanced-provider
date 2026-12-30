@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { createSessionTransport } from "../lib/session-transport.ts";
 import { clientSessionKey, mappedRequest } from "../lib/session-identity.ts";
 import { historyPrefixHash } from "../lib/history-cache.ts";
+import { ProviderCapabilities } from "../lib/provider-capabilities.ts";
 import type { JsonObject, Protocol } from "../lib/types.ts";
 import type { Policy } from "../lib/core.ts";
 import type { ProviderConfig } from "../lib/provider-config.ts";
@@ -202,6 +203,86 @@ async function fixture(t: test.TestContext, policy: FixturePolicy = {}, fetchImp
     },
   };
 }
+
+test("原生压缩能力按模型和凭据持久化，移除后重新探测", async (t) => {
+  const attempts: string[] = [];
+  const f = await fixture(t, { summary: { enabled: false } }, async (url, init) => {
+    const body = init?.body ? JSON.parse(String(init.body)) : {};
+    const method = String(url).endsWith("/compact") ? "/responses/compact"
+      : body.input?.at(-1)?.type === "compaction_trigger" ? "compaction_trigger" : undefined;
+    if (!method) return fetch(url, init);
+    attempts.push(method);
+    return Response.json({ error: { code: "unsupported_value", message: `Unsupported ${method}` } }, { status: method === "compaction_trigger" ? 400 : 404 });
+  });
+  let sequence = 0;
+  const send = (model = "test", key = "tenant-a") => f.turn({ model, store: false, input: Array.from({ length: 8 }, (_, i) => ({
+    role: i % 2 ? "assistant" : "user", content: `${sequence}:${i}`,
+  })) }, { key }).then(reply => { sequence++; return reply; });
+  await send();
+  assert.deepEqual(attempts, ["compaction_trigger", "/responses/compact"]);
+  await send();
+  await f.restart();
+  await send();
+  assert.equal(attempts.length, 2);
+  const capabilities = new ProviderCapabilities(f.root, "limited");
+  const records = await capabilities.list();
+  assert.equal(records.length, 2);
+  assert.ok(records.every(record => record.supported === false && record.model === "test"));
+  assert.ok(!JSON.stringify(records).includes("tenant-a"));
+  await capabilities.remove(records.find(record => record.capability === "compaction_trigger")!.id);
+  await send();
+  assert.deepEqual(attempts, ["compaction_trigger", "/responses/compact", "compaction_trigger"]);
+  await send("other-model");
+  await send("test", "tenant-b");
+  assert.equal(attempts.length, 7);
+});
+
+test("原生压缩临时失败继续探测，成功后记录支持", async (t) => {
+  let attempts = 0;
+  const f = await fixture(t, { summary: { enabled: false } }, async (url, init) => {
+    const body = init?.body ? JSON.parse(String(init.body)) : {};
+    if (body.input?.at(-1)?.type !== "compaction_trigger") return fetch(url, init);
+    attempts++;
+    if (attempts <= 2) return Response.json({ error: { message: "temporarily unavailable" } }, { status: attempts === 1 ? 503 : 429 });
+    return fetch(url, init);
+  });
+  const capabilities = new ProviderCapabilities(f.root, "limited");
+  for (let run = 0; run < 3; run++) {
+    await f.turn({ store: false, input: Array.from({ length: 8 }, (_, i) => ({ role: i % 2 ? "assistant" : "user", content: `${run}:${i}` })) });
+    const trigger = (await capabilities.list()).find(record => record.capability === "compaction_trigger");
+    assert.equal(trigger?.supported, run < 2 ? undefined : true);
+  }
+  assert.equal(attempts, 3);
+});
+
+test("Responses 原生压缩流内的明确拒绝会记录能力", async (t) => {
+  let attempts = 0;
+  const f = await fixture(t, { summary: { enabled: false } }, async (url, init) => {
+    const body = init?.body ? JSON.parse(String(init.body)) : {};
+    if (body.input?.at(-1)?.type !== "compaction_trigger") return fetch(url, init);
+    attempts++;
+    return new Response('data: {"type":"error","error":{"code":"unsupported_value","message":"Unsupported compaction_trigger"}}\n\n', { headers: { "content-type": "text/event-stream" } });
+  });
+  for (let run = 0; run < 2; run++) await f.turn({ store: false, input: Array.from({ length: 8 }, (_, i) => ({
+    role: i % 2 ? "assistant" : "user", content: `${run}:${i}`,
+  })) });
+  assert.equal(attempts, 1);
+  assert.equal((await new ProviderCapabilities(f.root, "limited").list()).find(record => record.capability === "compaction_trigger")?.supported, false);
+});
+
+test("已完成响应忽略原生压缩触发器时跳过后续尝试", async (t) => {
+  let attempts = 0;
+  const f = await fixture(t, { summary: { enabled: false } }, async (url, init) => {
+    const body = init?.body ? JSON.parse(String(init.body)) : {};
+    if (body.input?.at(-1)?.type !== "compaction_trigger") return fetch(url, init);
+    attempts++;
+    return Response.json({ status: "completed", output: [{ type: "message", role: "assistant", content: [] }] });
+  });
+  for (let run = 0; run < 2; run++) await f.turn({ store: false, input: Array.from({ length: 8 }, (_, i) => ({
+    role: i % 2 ? "assistant" : "user", content: `${run}:${i}`,
+  })) });
+  assert.equal(attempts, 1);
+});
 
 test("notice cleanup preserves ordinary assistant text and later blocks", async (t) => {
   const f = await fixture(t);

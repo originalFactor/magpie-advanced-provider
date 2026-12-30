@@ -26,6 +26,7 @@
 | `entries.ts` | 供应商与模板的列表和卡片布局、拖拽排序、编辑弹窗和保存状态 |
 | `form.ts` | 默认模板、命名模板与供应商标签页、继承与错误展示 |
 | `accounts.ts` | API key / 账号池、`cred` 与 `balance_key` 绑定、立即签到 |
+| `capabilities.ts` | 供应商能力探测结果与即时移除标记 |
 | `models.ts` | 模型字段：自动获取 / ID 列表 / 手动声明与 catalog 补全 |
 | `telegram.ts` | Telegram 账号：应用凭据、账号行与扫码登录 |
 | `routes.ts` | 路由管理：接管开关、优先级拖动与声明覆盖 |

@@ -37,6 +37,7 @@ export interface SummaryPayload extends JsonObject {
 }
 
 export interface CompactionCallbacks {
+  onNativeResult?: (method: "compaction_trigger" | "/responses/compact", supported: boolean) => Promise<void>;
   protectedItems?: number;
   willRotate?: (additionalCalls: number) => boolean;
   nativePost?: (payload: JsonObject) => Promise<JsonObject>;
@@ -44,7 +45,7 @@ export interface CompactionCallbacks {
   summaryPost?: (payload: SummaryPayload) => Promise<JsonObject>;
   fallbackBody?: JsonObject;
   signal?: AbortSignal;
-  onFailure?: (method: CompactionMethod, durationMs: number, error: unknown) => void;
+  onFailure?: (method: CompactionMethod, durationMs: number, error: unknown) => void | Promise<void>;
   summarySameProvider?: boolean;
 }
 
@@ -146,7 +147,7 @@ function keepLatestCommandSessions(body: JsonObject, protectedItems: number) {
 }
 
 export async function compactHistory(body: JsonObject, protocol: Protocol, policy: Policy,
-  { protectedItems = 0, nativePost, compactPost, summaryPost, fallbackBody, signal, onFailure, willRotate,
+  { protectedItems = 0, nativePost, compactPost, summaryPost, fallbackBody, signal, onFailure, willRotate, onNativeResult,
     summarySameProvider = policy.summary?.useCurrentModel || policy.summary?.provider === undefined }: CompactionCallbacks = {}): Promise<CompactedBody | null> {
   const key = protocol === "responses" ? "input" : "messages";
   const rotationFormat = rotationCompactionFormat(policy);
@@ -399,7 +400,7 @@ export async function compactHistory(body: JsonObject, protocol: Protocol, polic
     }
     return p;
   };
-  const nativeReplacement = async (method: CompactionMethod, p: CompactionPlan) => {
+  const nativeReplacement = async (method: "compaction_trigger" | "/responses/compact", p: CompactionPlan) => {
     let data;
     if (method === "compaction_trigger") {
       if (!nativePost) throw failure("trigger_unavailable", "Native trigger transport is unavailable");
@@ -422,10 +423,12 @@ export async function compactHistory(body: JsonObject, protocol: Protocol, polic
     const completed = method === "compaction_trigger" ? data?.status === "completed"
       : data?.object === "response.compaction" && (data.status === undefined || data.status === "completed");
     if (!completed || !comp.length || !comp.every((x) => typeof x.encrypted_content === "string" && x.encrypted_content)) {
+      if (completed) await onNativeResult?.(method, false);
       throw failure("invalid_compaction", "Upstream did not return completed, nonempty encrypted compaction");
     }
     const replacement: JsonObject[] = method === "compaction_trigger" ? comp : [...output];
     if (replacement.some((x) => !x || typeof x !== "object" || Array.isArray(x))) throw failure("invalid_compaction", "Compacted output contains invalid items");
+    await onNativeResult?.(method, true);
     return replacement;
   };
   const methods: CompactionMethod[] = [];
@@ -460,7 +463,7 @@ export async function compactHistory(body: JsonObject, protocol: Protocol, polic
       if (!within(input, "responses", policy)) throw failure("compaction_over_limit", "Compacted input still exceeds configured limits");
       return finish({ ...body, input }, p.forced ? "forced_compaction" : "compaction", !!p.forced);
     } catch (cause) {
-      onFailure?.(method, Math.round(performance.now() - started), cause);
+      await onFailure?.(method, Math.round(performance.now() - started), cause);
       signal?.throwIfAborted();
       if (rotationOnly) return reduced;
       const error = cause as { name?: string; code?: string; cause?: { code?: string }; status?: number; message?: string };

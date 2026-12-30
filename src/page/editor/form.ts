@@ -8,6 +8,7 @@ import { CredentialBinding, BalanceBinding, KeyConfigField, CheckinAction } from
 import { ModelsField } from "./models.ts";
 import { BalanceField } from "./balance.ts";
 import { CheckinField } from "./checkin.ts";
+import ProviderCapabilities from "./capabilities.ts";
 import { Button } from "./components/ui/button.ts";
 import { Badge } from "./components/ui/badge.ts";
 import { Input } from "./components/ui/input.ts";
@@ -323,7 +324,8 @@ export default defineComponent({
               group.desc ? h("p", { class: "card-desc" }, group.desc) : null,
               h("div", { class: identity ? "grid basic-grid" : "grid" },
                 ...group.fields.map((f) => f.type === "identity" ? identityField : renderField(ctx, f, scopeErrors))));
-          }));
+          }),
+          provider && index === 0 ? h(ProviderCapabilities, { key: name, providerId: name! }) : null);
       });
 
       return h("div", { class: "editor-form" },

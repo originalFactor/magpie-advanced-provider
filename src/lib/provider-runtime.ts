@@ -10,7 +10,8 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import "../page/checkin-cron.ts";
 import "../../page/telegram-config.js";
-import { providerSettings, balanceStyle, providerBalanceCredentials, hasCheckinCredential, modelMap, providerBaseURLs, accountHeaders, providerCredentials, providerAccounts, resolveSummaryProvider, protocolOf } from "./provider-config.ts";
+import { providerSettings, providerStateDir, balanceStyle, providerBalanceCredentials, hasCheckinCredential, modelMap, providerBaseURLs, accountHeaders, providerCredentials, providerAccounts, resolveSummaryProvider, protocolOf } from "./provider-config.ts";
+import { ProviderCapabilities, type CapabilityRecord } from "./provider-capabilities.ts";
 import type { ModelConfig, ModelMap, ProviderAccount, ProviderConfig } from "./provider-config.ts";
 import { createUpstreamFallback, type UpstreamFallback } from "./upstream-fallback.ts";
 import { createUpstreamWebSocket, type UpstreamWebSocket } from "./upstream-websocket.ts";
@@ -245,6 +246,8 @@ export interface ProviderRuntime {
   checkin(id: string, keyId: string, provider?: unknown): Promise<CheckinResult>;
   overview(): Promise<{ providerId: string; providerName: string; keyId: string; accountName: string; history: RequestHistoryBucket[]; checkin: { enabled: boolean; eligible: boolean; result?: CheckinResult } ; usage: ProviderUsage; balanceEnabled?: boolean }[]>;
   failures?(): Promise<FailureHistoryRecord[]>;
+  capabilities(id: string): Promise<CapabilityRecord[]>;
+  removeCapability(id: string, capabilityId: string): Promise<void>;
   forward(id: string, keyId: string, request: Request): Promise<Response>;
   takeoverCatalog?(): Promise<Record<string, { sourceAlias: string; providers: string[]; protocols: string[]; protocol: Protocol }>>;
 }
@@ -281,6 +284,7 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
   const requestHistory = runtimeOptions.requestHistoryFile ? new RequestHistoryStore(runtimeOptions.requestHistoryFile) : undefined;
   const expanded = new Map<string, ProviderAccount[]>();
   const configs = mergeProviders(options, expanded);
+  const capabilityStores = new Map(configs.map(config => [config.id, new ProviderCapabilities(providerStateDir(config, config.id), config.id)]));
   const takeoverConfig = parseTakeoverRouting(options.takeoverRouting);
   if (takeoverConfig.enabled && configs.some((config) => config.id === takeoverConfig.provider.id)) {
     throw new Error(`公开供应商 ID ${takeoverConfig.provider.id} 与上游供应商重复，请修改其中一个 ID`);
@@ -383,7 +387,8 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
   // forced keys and summary routes to that provider share it safely.
   const webSockets = new Map<string, UpstreamWebSocket>();
   for (const entry of prepared) {
-    if (entry?.config.enableWebSocket === true && entry.supported.has("responses")) webSockets.set(entry.id, createUpstreamWebSocket());
+    if (entry?.config.enableWebSocket === true && entry.supported.has("responses"))
+      webSockets.set(entry.id, createUpstreamWebSocket({ capabilities: capabilityStores.get(entry.id) }));
   }
   const providers = new Map<string, RuntimeProvider>();
   const stop = new AbortController();
@@ -535,7 +540,7 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
     const transportDependencies = async (held: Endpoint, forcedKey?: string) => {
       const settings = held.settings, scoped = new Map(upstreams);
       scoped.set(id, forcedKey ? createUpstreamFallback({ ...held.config, key: forcedKey, apiKey: undefined }, id) : held.upstream);
-      return { projected: true, stateDir: settings.stateDir, summaryProviders, upstreams: scoped, upstreamWebSockets: webSockets,
+      return { projected: true, stateDir: settings.stateDir, summaryProviders, upstreams: scoped, upstreamWebSockets: webSockets, capabilityStores,
         ...(requestHistory ? { failureSink: requestHistory } : {}), failureAccountId: failureAccount,
         redact: failureRedaction };
     };
@@ -915,6 +920,8 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
     overview: async () => (await Promise.all([...providers.entries()].filter(([id]) => id !== takeoverRouter?.descriptor.id).map(async ([providerId, runtime]) =>
       (await runtime.overview()).map((account) => ({ providerId, providerName: runtime.descriptor.name, ...account }))))).flat(),
     failures: async () => requestHistory ? requestHistory.readFailures() : [],
+    capabilities: async (id) => capabilityStores.get(id)?.list() ?? [],
+    removeCapability: async (id, capabilityId) => { await capabilityStores.get(id)?.remove(capabilityId); },
     forward: (id, keyId, request) => {
       const forward = () => run(id, p => p.forward(keyId, request));
       return requestHistory

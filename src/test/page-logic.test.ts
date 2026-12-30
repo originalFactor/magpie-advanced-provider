@@ -971,6 +971,28 @@ test("从列表打开编辑器，切换标签并关闭后保留草稿", async ()
   clickButton(page, "关闭");
   assert.ok(page.byLabel("编辑模板 template"));
 });
+test("供应商设置展示能力标记，移除立即生效并保持配置草稿", async () => {
+  const record = { id: "a".repeat(64), capability: "websocket", supported: false, checkedAt: 1, url: "https://upstream.example/v1/responses" };
+  const requests: { url: string; body: unknown }[] = [];
+  const page = await loadPage(wrap({ ...base }), {
+    capabilities(url: string, init: RequestInit) {
+      requests.push({ url, body: JSON.parse(String(init.body)) });
+      return Response.json({ capabilities: url.endsWith("/remove") ? [] : [record] });
+    },
+  });
+  await page.settle();
+  assert.match(page.roots.main.textContent, /已探测能力/);
+  assert.match(page.roots.main.textContent, /不支持/);
+  assert.match(page.roots.main.textContent, /upstream.example/);
+  const original = page.json();
+  await page.byLabel("移除WebSocket能力标记")!.fire("click");
+  await page.settle();
+  assert.deepEqual(requests.at(-1), { url: "api/capabilities/remove", body: { providerId: "main", capabilityId: record.id } });
+  assert.match(page.roots.main.textContent, /暂无能力标记/);
+  assert.match(page.roots.main.textContent, /下次请求将重新探测/);
+  assert.deepEqual(page.json(), original);
+});
+
 test("WebSocket 传输开关仅对 responses 供应商可用，保存后不再提示已停用", async () => {
   const page = await loadPage(wrap({ ...base, enableWebSocket: true }));
   assert.equal(page.all(page.field("WebSocket 传输")!).find((el) => el.tag === "select")!.children.find((option) => option.selected)!.textContent, "开启");

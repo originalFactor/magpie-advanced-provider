@@ -114,7 +114,7 @@ async function mockUpstream(t: test.TestContext, options: MockOptions = {}): Pro
       socket.end(`HTTP/1.1 ${options.redirect} Redirect\r\nLocation: /v1/ws-responses\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`);
       return;
     }
-    const key = (req.headers.authorization ?? "").replace(/^Bearer\\s+/i, "");
+    const key = (req.headers.authorization ?? "").replace(/^Bearer\s+/i, "");
     const rejection = options.reject?.(key);
     if (rejection) {
       socket.end(`HTTP/1.1 ${rejection} Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`);
@@ -246,6 +246,7 @@ test("WebSocket 握手失败后回退 HTTP", async (t) => {
   const text = await response.text();
   assert.match(text, /"type":"response\.completed"/);
   assert.deepEqual(upstream.handshakes.map((item) => item.authorization), ["Bearer bad"]);
+  assert.deepEqual(await runtime.capabilities("a"), [], "临时握手故障保留探测能力");
 });
 
 test("WebSocket 握手 401 后回退 HTTP", async (t) => {
@@ -264,6 +265,48 @@ test("WebSocket 握手 401 后回退 HTTP", async (t) => {
   assert.equal(response.status, 200, "failed WebSocket handshake falls back to HTTP");
   assert.match(await response.text(), /"type":"response.completed"/);
   assert.deepEqual(upstream.handshakes.map((item) => item.authorization), ["Bearer bad"]);
+});
+
+test("WebSocket 能力跨会话和重启复用，移除后重探测并隔离凭据与地址", async (t) => {
+  const upstream = await mockUpstream(t, { reject: key => key === "bad" ? 404 : undefined });
+  const other = await mockUpstream(t);
+  const stateDir = await mkdtemp(join(tmpdir(), "ws-capabilities-"));
+  let runtime: ReturnType<typeof prepareRuntime>;
+  const boot = (key = "bad", port = upstream.port) => prepareRuntime({ providers: { a: {
+    baseURL: `http://127.0.0.1:${port}/v1`, key, models: ["m"], enableWebSocket: true, protocol: "responses", stateDir,
+  } } });
+  runtime = boot();
+  t.after(async () => { await runtime.retire(); await rm(stateDir, { recursive: true, force: true }); });
+  let session = 0;
+  const send = async () => {
+    const response = await runtime.forward("a", "key-1", new Request("http://127.0.0.1/internal/providers/a/accounts/key-1/v1/responses", {
+      method: "POST", headers: { "content-type": "application/json", "session-id": `session-${++session}` },
+      body: JSON.stringify({ model: "m", stream: true, input: "hi" }),
+    }));
+    assert.equal(response.status, 200);
+    assert.match(await response.text(), /response.completed/);
+  };
+  await send();
+  await send();
+  await runtime.retire();
+  runtime = boot();
+  await send();
+  assert.equal(upstream.handshakes.length, 1);
+  const [record] = await runtime.capabilities("a");
+  assert.equal(record.capability, "websocket");
+  assert.equal(record.supported, false);
+  await runtime.removeCapability("a", record.id);
+  await send();
+  assert.equal(upstream.handshakes.length, 2);
+  await runtime.retire();
+  runtime = boot("good");
+  await send();
+  assert.equal(upstream.handshakes.length, 3);
+  assert.equal((await runtime.capabilities("a")).filter(record => record.supported).length, 1);
+  await runtime.retire();
+  runtime = boot("bad", other.port);
+  await send();
+  assert.equal(other.handshakes.length, 1);
 });
 
 test("下游服务端升级：错误 token 拒绝，正确 token 101 并回发事件帧", async (t) => {

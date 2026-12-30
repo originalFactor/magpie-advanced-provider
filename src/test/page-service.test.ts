@@ -15,6 +15,7 @@ import { createServiceState } from "../lib/service-config.ts";
 import { ensurePrivateDirectory } from "../lib/private-files.ts";
 import { writePrivateFile } from "../lib/session-store.ts";
 import { BODY_LIMIT } from "../lib/session-http.ts";
+import { ProviderCapabilities } from "../lib/provider-capabilities.ts";
 import { TelegramLogins } from "../lib/telegram/login.ts";
 import { TelegramSessions } from "../lib/telegram/session.ts";
 
@@ -63,6 +64,33 @@ async function fixture(t: TestContext, factory: ConstructorParameters<typeof Tel
   });
   return { base, token, api, config, headers, sessions, logins };
 }
+
+test("配置页按供应商查看和移除持久化能力标记，并校验令牌与记录 ID", async (t) => {
+  const { base, config, headers } = await fixture(t);
+  const root = await mkdtemp(join(tmpdir(), "page-capabilities-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const initial = await (await config("get")).json();
+  const options = { providers: { a: { baseURL: "https://upstream.example/v1", key: "secret", models: ["m"], stateDir: root },
+    b: { baseURL: "https://upstream.example/v1", key: "other", models: ["m"], stateDir: root } } };
+  assert.equal((await config("set", { options, revision: initial.revision })).status, 200);
+  const a = new ProviderCapabilities(root, "a"), b = new ProviderCapabilities(root, "b");
+  await a.record(a.scope("websocket", "https://user:password@upstream.example/v1/responses?secret=hidden", { authorization: "Bearer secret" }), false);
+  await b.record(b.scope("compaction_trigger", "https://upstream.example/v1/responses", { authorization: "Bearer other" }, "m"), true);
+  const api = (action: string, body: unknown, token = headers["X-Page-Token"]) => fetch(base + "api/capabilities/" + action, {
+    method: "POST", headers: { ...headers, "X-Page-Token": token }, body: JSON.stringify(body),
+  });
+  assert.equal((await api("get", { providerId: "a" }, "wrong")).status, 403);
+  assert.equal((await api("get", { providerId: "missing" })).status, 404);
+  assert.equal((await api("remove", { providerId: "a", capabilityId: "../options" })).status, 400);
+  const { capabilities } = await (await api("get", { providerId: "a" })).json();
+  assert.equal(capabilities.length, 1);
+  assert.equal(capabilities[0].url, "https://upstream.example/v1/responses");
+  assert.equal(capabilities[0].supported, false);
+  assert.doesNotMatch(JSON.stringify(capabilities), /password|secret|hidden/);
+  assert.deepEqual(await (await api("remove", { providerId: "a", capabilityId: capabilities[0].id })).json(), { capabilities: [] });
+  assert.deepEqual(await a.list(), []);
+  assert.equal((await b.list()).length, 1);
+});
 
 test("host-assigned page port relays the editor and APIs without exposing internal routes", async (t) => {
   const { base } = await fixture(t);

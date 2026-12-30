@@ -28,6 +28,7 @@ interface Runtime {
   exportFailure?: boolean;
   overviewPage?: boolean;
   fetch?: (url: string, init: RequestInit) => Promise<Response | undefined> | Response | undefined;
+  capabilities?: (url: string, init: RequestInit) => Promise<Response> | Response;
   AutocompactHost?: { reload(): Promise<boolean> };
   addEventListener?: (name: string, callback: () => void) => void;
   removeEventListener?: (name: string) => void;
@@ -164,6 +165,7 @@ export async function loadPage(options: TestOptions, runtime: Runtime = {}): Pro
       return Response.json({ userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36" });
     }
     if (url === "api/overview" && !runtime.overviewPage) return Response.json({ accounts: [] });
+    if (url.startsWith("api/capabilities/")) return runtime.capabilities ? runtime.capabilities(url, init) : Response.json({ capabilities: [] });
     if (runtime.fetch) return await runtime.fetch(url, init);
     if (url === "api/telegram/status") return Response.json({ state: "empty" });
     if (url === "api/telegram/start") return Response.json({ state: "starting" });

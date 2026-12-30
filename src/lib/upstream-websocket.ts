@@ -15,6 +15,7 @@ import { isIP, connect as netConnect, type Socket } from "node:net";
 import { connect as tlsConnect } from "node:tls";
 import type { UpstreamInit } from "./upstream-fallback.ts";
 import { failureTrace } from "./failure-trace.ts";
+import { unsupportedCapability, type ProviderCapabilities } from "./provider-capabilities.ts";
 import { acceptKey, closeFrame, createFrameDecoder, encodeFrame, pongFrame } from "./websocket-frames.ts";
 
 const TERMINAL = new Set(["response.completed", "response.incomplete", "response.failed", "response.cancelled"]);
@@ -39,10 +40,12 @@ export class WebSocketUnavailableError extends Error {
   // Set while a lane is cooling down after a handshake failure: the caller
   // uses HTTP without recording another failure.
   readonly silent: boolean;
-  constructor(message: string, options: { cause?: unknown; silent?: boolean } = {}) {
+  readonly status?: number;
+  constructor(message: string, options: { cause?: unknown; silent?: boolean; status?: number } = {}) {
     super(message, { cause: options.cause });
     this.name = "WebSocketUnavailableError";
     this.silent = options.silent === true;
+    this.status = options.status;
   }
 }
 
@@ -59,6 +62,7 @@ export interface Connection {
 export interface SocketOptions { signal?: AbortSignal; rejectUnauthorized?: boolean; timeoutMs: number }
 
 export interface UpstreamWebSocketDependencies {
+  capabilities?: ProviderCapabilities;
   openSocket?: (url: string, headers: Headers, options: SocketOptions) => Promise<Connection>;
   handshakeTimeoutMs?: number;
   env?: Record<string, string | undefined>;
@@ -211,7 +215,7 @@ export async function openRawSocket(url: string, headers: Headers, options: Sock
       return await openRawSocket(redirected.toString(), nextHeaders, options, env, redirects + 1);
     }
     if (reply.status !== 101 || reply.headers.get("sec-websocket-accept") !== acceptKey(key)) {
-      throw new Error(`unexpected handshake response ${reply.status}`);
+      throw new WebSocketUnavailableError(`unexpected handshake response ${reply.status}`, { status: reply.status });
     }
     return wrapSocket(socket, reply.rest);
   } catch (error) {
@@ -557,6 +561,9 @@ export function createUpstreamWebSocket(deps: UpstreamWebSocketDependencies = {}
       const target = new URL(String(url));
       // Handshake headers carry the credential applied by upstream-fallback.
       const headers = new Headers(init.headers);
+      const capability = deps.capabilities?.scope("websocket", target, headers);
+      if (capability && await deps.capabilities!.supported(capability) === false)
+        throw new WebSocketUnavailableError("上游已标记为不支持 WebSocket", { silent: true });
       const lane = JSON.stringify([target.href, ...LANE_HEADERS.map((name) => headers.get(name))]);
       const laneKey = createHash("sha256").update(lane).digest("hex");
       const until = cooldown.get(laneKey);
@@ -580,10 +587,14 @@ export function createUpstreamWebSocket(deps: UpstreamWebSocketDependencies = {}
           try {
             connection = await openSocket(target.href, headers, { signal, rejectUnauthorized: init.tls?.rejectUnauthorized, timeoutMs });
           } catch (error) {
-            if (error instanceof WebSocketUnavailableError && !signal?.aborted) coolDown(laneKey, Date.now() + COOLDOWN_MS);
+            if (error instanceof WebSocketUnavailableError && !signal?.aborted) {
+              if (capability && unsupportedCapability("websocket", error)) await deps.capabilities!.record(capability, false);
+              else coolDown(laneKey, Date.now() + COOLDOWN_MS);
+            }
             throw error;
           }
           cooldown.delete(laneKey);
+          if (capability) await deps.capabilities!.record(capability, true);
           if (closed) { connection.close(); throw new WebSocketUnavailableError("Upstream WebSocket is closed", { silent: true }); }
           live.add(connection);
         }
