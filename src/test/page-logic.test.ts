@@ -116,7 +116,7 @@ test("页面校验与服务端接受/拒绝结果一致", async () => {
 
 test("压缩策略按继承的协议校验模式，并拒绝无效的压缩格式和 SID 轮换提示", async () => {
   for (const protocol of ["responses", "chat", "anthropic"]) {
-    for (const compactionMode of ["off", "responses", "model", "pack"]) {
+    for (const compactionMode of ["off", "responses", "model", "pack", ["responses", "pack"], ["model", "pack"]]) {
       const options = wrap({ ...base, compactionMode, sessionRotationFormat: "off" }, { defaultTemplate: { protocol } });
       const accepted = compactionMode !== "responses" || protocol === "responses";
       assert.deepEqual(L.validateAll(options).map(e => e.field), accepted ? [] : ["compactionMode"], JSON.stringify(options));
@@ -124,7 +124,7 @@ test("压缩策略按继承的协议校验模式，并拒绝无效的压缩格�
     }
   }
   for (const [field, value] of Object.entries({
-    compactionMode: "unknown", messageLimitFormat: "off", sessionRotationFormat: "unknown", sessionRotationNotice: "false",
+    compactionMode: ["off", "model"], compactionTimeoutMs: 99, messageLimitFormat: "off", sessionRotationFormat: "unknown", sessionRotationNotice: "false",
   })) {
     const options = wrap({ ...base, [field]: value });
     assert.deepEqual(L.validateAll(options).map(e => e.field), [field]);
@@ -544,10 +544,33 @@ test("三级签到调度错误定位到原字段，未使用模板和 JSON 保�
   assert.equal(await serverAccepts(disabled), true);
 });
 
+function toggleMethod(page: Awaited<ReturnType<typeof loadPage>>, label: string) {
+  const field = page.byLabel(label);
+  const input = field.el as HTMLInputElement;
+  input.checked = !input.checked;
+  field.fire("change");
+}
+
+test("多选压缩方式和共享超时覆盖模板，跳过未选择的摘要供应商", async () => {
+  const page = await loadPage(wrap({ ...base }, { defaultTemplate: { summary: { provider: "missing" } } }));
+  page.nav("main").fire("click");
+  page.byLabel("消息超限后").fire("click");
+  toggleMethod(page, "模型摘要");
+  assert.ok(!page.byLabel("压缩模型"));
+  page.byLabel("压缩超时（ms）").fire("input", "8000");
+  await page.roots.save.fire("click");
+  const saved = page.saved();
+  assert.deepEqual(saved.providers.main.compactionMode, ["responses", "pack"]);
+  assert.equal(saved.providers.main.compactionTimeoutMs, 8000);
+  assert.equal(await serverAccepts(saved), true);
+});
+
 test("压缩策略按层保存两种超限操作、压缩目标比例、强制压缩阈值和客户端提示", async () => {
   const page = await loadPage(wrap({ ...base, templates: ["t"] }, { templates: { t: {} } }));
   page.nav("默认模板").fire("click");
-  page.byLabel("消息超限后").fire("change", "pack");
+  page.byLabel("消息超限后").fire("click");
+  toggleMethod(page, "原生压缩");
+  toggleMethod(page, "模型摘要");
   page.byLabel("调用次数超限后").fire("change", "dialogue");
   page.byLabel("调用次数上限").fire("input", "40");
   page.field("压缩目标比例").children.find(el => el.tag === "input").fire("input", "0.7");
@@ -556,7 +579,8 @@ test("压缩策略按层保存两种超限操作、压缩目标比例、强制�
   page.byLabel("压缩提示").fire("change", "true");
   page.nav("t").fire("click");
   assert.ok(page.byLabel("压缩模型"));
-  page.byLabel("消息超限后").fire("change", "off");
+  page.byLabel("消息超限后").fire("click");
+  toggleMethod(page, "本地打包");
   page.byLabel("调用次数超限后").fire("change", "newSession");
   assert.ok(page.field("强制压缩阈值"));
   assert.ok(page.field("压缩目标比例"));
@@ -584,8 +608,11 @@ test("消息打包与轮换摘要独立，只有启用轮换时才需要摘要�
     { defaultTemplate: { maxRequests: 40, enablePack: false, summary: { provider: "missing" } } });
   const page = await loadPage(options);
   page.nav("main").fire("click");
-  page.byLabel("消息超限后").fire("change", "pack");
-  assert.equal(page.byLabel("消息超限后").value, "pack");
+  page.byLabel("消息超限后").fire("click");
+  assert.ok(!page.byLabel("原生压缩"));
+  toggleMethod(page, "本地打包");
+  toggleMethod(page, "模型摘要");
+  assert.equal(page.byLabel("消息超限后").textContent, "本地打包");
   assert.ok(page.byLabel("压缩模型"));
   assert.equal(page.byLabel("启用 pack"), undefined);
   assert.equal(page.byLabel("调用次数超限后").value, "dialogue");
@@ -837,7 +864,7 @@ test("全局和模板显示公共配置并正确呈现继承值，供应商保�
   const selected = (label: string) => select(label).children.find((option) => option.selected)!;
   const imageTool = "将用户图片转为工具结果";
   const checkFields = (provider: boolean) => {
-    for (const label of ["消息数上限", "诊断日志", "启用原生压缩", "单次尝试超时（ms）"]) {
+    for (const label of ["消息数上限", "诊断日志", "消息超限后", "压缩超时（ms）"]) {
       assert.ok(page.field(label), `${label} 字段应出现`);
     }
     for (const label of ["启用", "显示名称", "Base URL", "API key / 账号池", "模型列表"]) {
@@ -864,8 +891,8 @@ test("全局和模板显示公共配置并正确呈现继承值，供应商保�
   assert.equal(page.field("压缩目标比例").children.find((el) => el.tag === "input").attrs.placeholder, "继承：0.7");
   assert.equal(selected("诊断日志").textContent, "继承（开启）");
   assert.equal(selected(imageTool).textContent, "继承（开启）");
-  assert.equal(selected("启用原生压缩").textContent, "继承（关闭）");
-  assert.equal(page.field("单次尝试超时（ms）").children.find((el) => el.tag === "input").attrs.placeholder, "继承：9000");
+  assert.equal(page.byLabel("消息超限后").textContent, "继承（模型摘要、本地打包）");
+  assert.equal(page.field("压缩超时（ms）").children.find((el) => el.tag === "input").attrs.placeholder, "继承：9000");
   page.nav("main").fire("click");
   checkFields(true);
   assert.equal(page.field("消息数上限").children.find((el) => el.tag === "input").attrs.placeholder, "继承：40", "供应商解析到所引用模板的有效继承值");

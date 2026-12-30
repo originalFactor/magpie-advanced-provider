@@ -441,7 +441,12 @@ declare var AutocompactLogic: PageLogic;
           && mr[0] <= mr[1]);
       if (!valid) add("maxRequests", "必须是 0–100000 的整数，或 [最小, 最大] 整数范围（1–100000 且最小不超过最大）");
     }
-    if (cfg.compactionMode !== undefined && !["off", "responses", "model", "pack"].includes(cfg.compactionMode)) add("compactionMode", "必须是 off、responses、model 或 pack");
+    if (cfg.compactionMode !== undefined && cfg.compactionMode !== "off") {
+      const modes = asList(cfg.compactionMode);
+      if (!modes.length || new Set(modes).size !== modes.length || modes.some(m => !["responses", "model", "pack"].includes(m)))
+        add("compactionMode", "请选择一个或多个不重复的压缩方式，或选择 off 关闭");
+    }
+    int("compactionTimeoutMs", cfg.compactionTimeoutMs, { min: 100 });
     if (cfg.messageLimitFormat !== undefined && !["line", "dialogue"].includes(cfg.messageLimitFormat)) add("messageLimitFormat", "必须是 line 或 dialogue");
     if (cfg.sessionRotationFormat !== undefined && !["off", "line", "dialogue", "newSession"].includes(cfg.sessionRotationFormat)) add("sessionRotationFormat", "必须是 off、dialogue、newSession 或 line");
     int("timeoutMs", cfg.timeoutMs, { min: 100 });
@@ -507,10 +512,7 @@ declare var AutocompactLogic: PageLogic;
       if (!isObj(cfg.responses)) add("responses", "必须是对象");
       else {
         if (cfg.responses.enabled !== undefined && typeof cfg.responses.enabled !== "boolean") add("responses.enabled", "必须是布尔值");
-        for (const field of ["timeoutMs", "maxInputChars"]) {
-          const value = cfg.responses[field];
-          if (value !== undefined && (!Number.isSafeInteger(value) || value < 0)) add(`responses.${field}`, "必须是 0（不限）或正整数");
-        }
+        int("responses.timeoutMs", cfg.responses.timeoutMs);
       }
     }
     if (cfg.summary !== undefined) {
@@ -815,12 +817,13 @@ declare var AutocompactLogic: PageLogic;
       if (cfg.baseURL === undefined && !hasLayerError(scope, "baseURL")) add(scope, "baseURL", "请填写 Base URL");
       if (cfg.key === undefined && cfg.apiKey === undefined) add(scope, "key", "请填写密钥或密钥账号列表");
       const supported = providerProtocols(cfg);
-      if (cfg.compactionMode === "responses" && !supported.includes("responses")) add(scope, "compactionMode", "Responses 压缩需要至少一个支持 responses 的账号");
+      const modes = asList(cfg.compactionMode);
+      if (modes.length === 1 && modes[0] === "responses" && !supported.includes("responses")) add(scope, "compactionMode", "Responses 压缩需要至少一个支持 responses 的账号");
       if (cfg.enableWebSocket === true && !supported.includes("responses")) add(scope, "enableWebSocket", "需要至少一个支持 responses 的账号");
       if (cfg.enableSearch === true && !supported.some((p) => p === "responses" || p === "anthropic")) add(scope, "enableSearch", "需要至少一个支持 responses 或 anthropic 的账号");
       const summary = cfg.summary;
       const summarizeOnRotation = cfg.maxRequests && cfg.sessionRotationFormat && cfg.sessionRotationFormat !== "off";
-      if ((!cfg.compactionMode || cfg.compactionMode === "model" || summarizeOnRotation) && isObj(summary) && !summary.useCurrentModel && !hasLayerError(scope, "summary")) {
+      if ((!cfg.compactionMode || modes.includes("model") || summarizeOnRotation) && isObj(summary) && !summary.useCurrentModel && !hasLayerError(scope, "summary")) {
         if (summary.provider === undefined || summary.provider === id) {
           if (summary.useCurrentModel === false && !summary.model) add(scope, "summary.model", "请选择或填写压缩模型");
         } else if (typeof summary.provider === "string" && ID_RE.test(summary.provider)) {

@@ -1,5 +1,5 @@
 // 默认模板/模板/供应商表单：按 sections 渲染分区卡片、字段与错误。
-import { defineComponent, ref, type PropType, type VNode } from "vue";
+import { defineComponent, h as vueH, onMounted, onUnmounted, ref, type PropType, type VNode } from "vue";
 import { h } from "./vnode.ts";
 import { buildSections, type SectionField } from "./sections.ts";
 import { state, touch, refreshMain, layerOf, errorsFor, scopeOf, isObj, renameEntry, duplicateProvider, removeEntry, type FormSelection } from "./runtime.ts";
@@ -31,6 +31,34 @@ function errorForField(scopeErrors: { field: string; message: string }[], path: 
   const found = scopeErrors.filter((e) => e.field === key || e.field.startsWith(`${key}.`));
   return found.length ? found.map((e) => e.message).join("；") : undefined;
 }
+
+const MethodDropdown = defineComponent({
+  setup(_, { slots }) {
+    const root = ref<HTMLDivElement>();
+    const open = ref(false);
+    function closeOutside(event: Event) {
+      if (!root.value?.contains(event.target as Node)) open.value = false;
+    }
+    onMounted(() => document.addEventListener("pointerdown", closeOutside));
+    onUnmounted(() => document.removeEventListener("pointerdown", closeOutside));
+    return () => h("div", {
+      ref: root, class: "method-dropdown",
+      onFocusout: (event: FocusEvent) => {
+        if (event.relatedTarget && !root.value?.contains(event.relatedTarget as Node)) open.value = false;
+      },
+      onKeydown: (event: KeyboardEvent) => {
+        if (open.value && event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          open.value = false;
+          root.value?.querySelector("button")?.focus();
+        }
+      },
+    }, h("button", { type: "button", class: "ui-select", "aria-label": "消息超限后", "aria-expanded": open.value,
+      onClick: () => { open.value = !open.value; } }, slots.title?.()),
+    open.value ? h("div", { class: "method-options", role: "group", "aria-label": "压缩方式" }, slots.default?.()) : null);
+  },
+});
 
 function BasicControl(ctx: FormCtx, def: SectionField): VNode | null {
   const value = L.getPath(ctx.layer, def.path);
@@ -85,6 +113,20 @@ function BasicControl(ctx: FormCtx, def: SectionField): VNode | null {
     case "select": return h(NativeSelect, { "aria-label": def.label, value: value === undefined ? "" : String(value), onChange: (e: Event) => { const next = (e.target as HTMLSelectElement).value; commit(next === "" ? undefined : next); } },
       h("option", { value: "" }, inheritLabel(def.labels?.[String(effectiveInherited)] ?? effectiveInherited)),
       (def.options ?? []).map((o) => h("option", { value: o }, def.labels?.[o] ?? o)));
+    case "methods": {
+      const { options = [], selected = [], labels = {} } = def;
+      const title = selected.map(id => labels[id]).join("、") || "关闭";
+      return vueH(MethodDropdown, {}, {
+        title: () => value === undefined ? inheritLabel(title) : title,
+        default: () => options.map(id => h("label", { class: "check", key: id },
+          h("input", { type: "checkbox", "aria-label": labels[id], checked: selected.includes(id),
+            onChange: (event: Event) => {
+              const checked = (event.target as HTMLInputElement).checked;
+              const next = options.filter(key => key === id ? checked : selected.includes(key));
+              commit(next.length > 1 ? next : next[0] ?? "off");
+            } }), id === "responses" ? "原生压缩（仅 Responses）" : id === "pack" ? "本地打包（pack）" : labels[id])),
+      });
+    }
     case "events": {
       const labels: Record<string, string> = { compaction: "压缩后", sessionRotation: "session ID 轮换后", both: "压缩后或 session ID 轮换后" };
       const choice = (events: unknown) => Array.isArray(events) ? (events.length === 2 ? "both" : events[0]) : "";
@@ -195,15 +237,17 @@ export default defineComponent({
         inherited: provider ? L.mergedFor(state.options, { templates: layer.templates }) : kind === "template" ? L.mergedFor(state.options, {}) : {},
         set: (path, value) => L.setPath(layer, path, value),
       };
-      const protocols = L.providerProtocols({ ...ctx.inherited, ...layer });
+      const config = { ...ctx.inherited, ...layer };
+      const protocols = L.providerProtocols(config);
       const title = kind === "defaultTemplate" ? "默认模板" : kind === "template" ? `模板：${name}` : String(layer.name || name);
       const intro = kind === "defaultTemplate" ? "所有供应商共用的默认值，上层配置优先。"
         : kind === "template" ? "可复用的配置片段，由供应商引用。" : layer.name && layer.name !== name ? `供应商 ID：${name}` : "";
       const scope = scopeOf(sel);
       const scopeErrors = errorsFor(scope);
-      const sections = buildSections(provider, protocols, layer.compactionMode ?? ctx.inherited.compactionMode,
-        { ...ctx.inherited.summary, ...layer.summary }, layer.sessionRotationFormat ?? ctx.inherited.sessionRotationFormat,
-        layer.messageLimitFormat ?? ctx.inherited.messageLimitFormat);
+      const sections = buildSections(provider, protocols, {
+        ...config, summary: { ...ctx.inherited.summary, ...layer.summary },
+        responses: { ...ctx.inherited.responses, ...layer.responses },
+      });
       const ids = sections.map((_, i) => `sec-${i}`);
       const sectionErrors = sections.map((section) => scopeErrors.filter((e) =>
         section.groups.some((group) => group.fields.some((f) => {
