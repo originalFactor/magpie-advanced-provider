@@ -188,6 +188,12 @@ importers:
       '@lucide/vue':
         specifier: ^1.94.0
         version: 1.94.0(vue@3.5.48(typescript@5.9.3))
+      '@noble/ciphers':
+        specifier: ^2.5.0
+        version: 2.5.0
+      '@noble/hashes':
+        specifier: ^2.5.1
+        version: 2.5.1
       class-variance-authority:
         specifier: ^0.7.1
         version: 0.7.1
@@ -506,6 +512,14 @@ packages:
     resolution: {integrity: sha512-p5Zn9teNLyrZqF3hC5ZnynqXqOOmw+Ax5d1aZ8QgqvkU1tQ9sI+m2M3AQdz4q2JwGWnkY6sz1q0CpD2jsGIfZQ==}
     peerDependencies:
       vue: '>=3.0.1'
+
+  '@noble/ciphers@2.5.0':
+    resolution: {integrity: sha512-8GB6VZwFrAex77/Mu3UBHhoTKxod8lc0yXxoGyhhyp9uXDLBVE4LoIQCJyOcQInmU7s7GcT0jqa3Vm7aTu7Xww==}
+    engines: {node: '>= 20.19.0'}
+
+  '@noble/hashes@2.5.1':
+    resolution: {integrity: sha512-mhnBGOEFngMqupzVZ3fN0kiDrb5SMM9mXnG3FE4FlUSR+wRlaUr1P5GGvTc7aaiZfW5ZtDwPMILuy7IyNpIE4g==}
+    engines: {node: '>= 20.19.0'}
 
   '@oxc-project/types@0.164.0':
     resolution: {integrity: sha512-1JjEcP70HexWwqyVcprAljkmeuPuX455ayiUrqnbXEt3NeN/N0+qxCkln3Gywccyd625TfmrqY3nwoLyKO6r6g==}
@@ -1508,6 +1522,10 @@ snapshots:
   '@lucide/vue@1.94.0(vue@3.5.48(typescript@5.9.3))':
     dependencies:
       vue: 3.5.48(typescript@5.9.3)
+
+  '@noble/ciphers@2.5.0': {}
+
+  '@noble/hashes@2.5.1': {}
 
   '@oxc-project/types@0.164.0': {}
 

@@ -82,6 +82,8 @@
   },
   "dependencies": {
     "@lucide/vue": "^1.94.0",
+    "@noble/ciphers": "^2.5.0",
+    "@noble/hashes": "^2.5.1",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "echarts": "^6.1.0",

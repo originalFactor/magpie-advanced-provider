@@ -1,3 +1,7 @@
+import { gcm } from "@noble/ciphers/aes.js";
+import { pbkdf2Async } from "@noble/hashes/pbkdf2.js";
+import { sha256 } from "@noble/hashes/sha2.js";
+
 const FORMAT = "magpie-autocompact-transfer";
 const VERSION = 1;
 const ITERATIONS = 210_000;
@@ -40,13 +44,27 @@ function encryptedTransfer(value: unknown): value is EncryptedTransfer {
   return record(value)?.format === FORMAT;
 }
 
-async function keyFor(password: string, salt: Uint8Array<ArrayBuffer>): Promise<CryptoKey> {
-  const material = await crypto.subtle.importKey("raw", encoder.encode(password), "PBKDF2", false, ["deriveKey"]);
-  salt = browserBytes(salt);
-  return crypto.subtle.deriveKey(
+async function transformTransfer(
+  operation: "encrypt" | "decrypt", password: string, salt: Uint8Array<ArrayBuffer>,
+  iv: Uint8Array<ArrayBuffer>, data: Uint8Array<ArrayBuffer>,
+): Promise<Uint8Array> {
+  const { subtle } = crypto;
+  const secret = encoder.encode(password);
+  // 部分嵌入页面只提供 getRandomValues，仍使用相同的备份格式。
+  if (!subtle) {
+    const key = await pbkdf2Async(sha256, secret, salt, { c: ITERATIONS, dkLen: 32 });
+    try {
+      return gcm(key, iv)[operation](data);
+    } finally {
+      key.fill(0);
+    }
+  }
+  const material = await subtle.importKey("raw", secret, "PBKDF2", false, ["deriveKey"]);
+  const key = await subtle.deriveKey(
     { name: "PBKDF2", salt, iterations: ITERATIONS, hash: "SHA-256" }, material,
-    { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"],
+    { name: "AES-GCM", length: 256 }, false, [operation],
   );
+  return new Uint8Array(await subtle[operation]({ name: "AES-GCM", iv }, key, data));
 }
 
 export function isEncryptedTransfer(value: unknown): value is EncryptedTransfer {
@@ -57,11 +75,10 @@ export async function encryptTransfer(text: string, password: string): Promise<s
   if (!password) throw new Error("请输入加密密码");
   const salt = browserBytes(crypto.getRandomValues(new Uint8Array(16)));
   const iv = browserBytes(crypto.getRandomValues(new Uint8Array(12)));
-  const key = await keyFor(password, salt);
-  const ciphertext = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, encoder.encode(text));
+  const ciphertext = await transformTransfer("encrypt", password, salt, iv, encoder.encode(text));
   return JSON.stringify({
     format: FORMAT, version: VERSION, encryption: "AES-256-GCM", kdf: "PBKDF2-SHA-256",
-    iterations: ITERATIONS, salt: bytesToBase64(salt), iv: bytesToBase64(iv), ciphertext: bytesToBase64(new Uint8Array(ciphertext)),
+    iterations: ITERATIONS, salt: bytesToBase64(salt), iv: bytesToBase64(iv), ciphertext: bytesToBase64(ciphertext),
   } satisfies EncryptedTransfer);
 }
 
@@ -75,8 +92,8 @@ export async function decryptTransfer(text: string, password: string): Promise<s
   }
   if (!password) throw new Error("请输入解密密码");
   try {
-    const key = await keyFor(password, base64ToBytes(value.salt));
-    const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: base64ToBytes(value.iv) }, key, base64ToBytes(value.ciphertext));
+    const plain = await transformTransfer("decrypt", password, base64ToBytes(value.salt),
+      base64ToBytes(value.iv), base64ToBytes(value.ciphertext));
     return decoder.decode(plain);
   } catch { throw new Error("解密失败，请检查密码或备份内容"); }
 }

@@ -1716,6 +1716,19 @@ test("导出使用服务响应格式化 JSON，脏草稿禁用导出并显示非
   }
 });
 
+test("页面缺少 crypto.subtle 时加密备份与 Web Crypto 双向兼容", async (t) => {
+  const text = JSON.stringify({ name: "测试配置" });
+  const password = "备份密码🔑";
+  const native = await encryptTransfer(text, password);
+  const getRandomValues = crypto.getRandomValues.bind(crypto);
+  const mock = t.mock.getter(globalThis, "crypto", () => ({ getRandomValues }));
+  const fallback = await encryptTransfer(text, password);
+  assert.equal(await decryptTransfer(native, password), text);
+  await assert.rejects(decryptTransfer(native, "wrong"), /解密失败/);
+  mock.mock.restore();
+  assert.equal(await decryptTransfer(fallback, password), text);
+});
+
 test("文本导入支持解密和重试，剪贴板被拒绝时选中完整输出", async () => {
   const page = await loadPage(wrap(base));
   page.nav("导入/导出").fire("click");

@@ -14,7 +14,8 @@ export const classicPageScripts: ClassicPageScript[] = ["logic", "checkin-cron",
 
 /** 仅用于运行时构建配置页的依赖：源码安装需要它们，发布打包时剥离并由预构建产物替代。 */
 export const pageBuildDependencies = [
-  "@lucide/vue", "class-variance-authority", "clsx", "echarts", "esbuild", "reka-ui", "tailwind-merge", "vue", "vue-echarts",
+  "@lucide/vue", "@noble/ciphers", "@noble/hashes", "class-variance-authority", "clsx", "echarts",
+  "esbuild", "reka-ui", "tailwind-merge", "vue", "vue-echarts",
 ];
 
 const sourceRoot = new URL("../page/", import.meta.url);
