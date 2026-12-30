@@ -87,6 +87,27 @@ test("public models retain metadata, isolate accounts and replace private header
   await assert.rejects(runtime.models("a", "one", signal()), /停用/);
 });
 
+test("model previews reuse the TTL cache and force refresh bypasses it", async t => {
+  const previous = globalThis.fetch;
+  let modelRequests = 0;
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    if (url === "https://pi.dev/api/models") return Response.json({});
+    assert.equal(url, "https://preview.example/v1/models");
+    modelRequests++;
+    return Response.json({ data: [{ id: "model-" + modelRequests }] });
+  };
+  const runtime = prepareRuntime({ catalogCacheHours: 24, providers: { preview: {
+    baseURL: "https://preview.example/v1", key: "preview-key", modelCacheHours: 24,
+  } } });
+  t.after(async () => { await runtime.retire(); globalThis.fetch = previous; });
+
+  assert.deepEqual(Object.keys(await runtime.previewModels("preview", signal())), ["model-1"]);
+  assert.deepEqual(Object.keys(await runtime.previewModels("preview", signal())), ["model-1"]);
+  assert.deepEqual(Object.keys(await runtime.previewModels("preview", signal(), true, false)), ["model-2"]);
+  assert.equal(modelRequests, 2);
+});
+
 test("retirement waits for an accepted response body without admitting new work", async t => {
   const directory = await mkdtemp(join(tmpdir(), "provider-runtime-"));
   const previous = globalThis.fetch;

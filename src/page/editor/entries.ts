@@ -118,8 +118,15 @@ export default defineComponent({
           const label = provider ? String(cfg.name || name) : name;
           const target = { kind, name };
           const errors = navCount(target);
-          const detail = provider ? L.providerProtocols(L.mergedFor(state.options, cfg)).join("、")
+          const effective = provider ? L.mergedFor(state.options, cfg) : undefined;
+          const detail = provider ? L.providerProtocols(effective).join("、")
             : providers.filter((item) => L.asList(item?.templates).includes(name)).length + " 个供应商引用";
+          const modelConfig = effective?.models;
+          const modelCount = Array.isArray(modelConfig) ? [...new Set(modelConfig)].length
+            : isObj(modelConfig) ? Object.keys(modelConfig).length : chrome.modelCounts[name];
+          const modelText = provider
+            ? modelCount === undefined ? "模型：自动获取" : "模型：" + modelCount + " 个"
+            : undefined;
           return h("div", {
             key: name, "data-entry": name,
             class: ["entry-item", { dragging: dragging.value === name, "drag-over": over.value === name && dragging.value !== name }],
@@ -130,7 +137,7 @@ export default defineComponent({
             onClick: () => select(target),
           },
             h("span", { class: "entry-name" }, h("strong", {}, label), label !== name ? h("small", {}, name) : null),
-            h("span", { class: "entry-detail" }, detail),
+            h("span", { class: "entry-detail" }, detail, modelText ? " · " + modelText : null),
             provider ? h("span", { class: "entry-state" }, h("span", { class: cfg.enabled === false ? "dot" : "dot on" }), cfg.enabled === false ? "已停用" : "已启用") : null,
             errors ? h(Badge, { variant: "destructive" }, errors + " 个问题") : null,
             h(Icon, { name: "chevron-right" })));

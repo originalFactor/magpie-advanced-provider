@@ -353,6 +353,31 @@ test("single-account usage refresh enforces page authorization and saved account
   assert.deepEqual(await response.json(), { windows: [] });
 });
 
+test("provider model preview requires page authorization and returns only public model metadata", async t => {
+  const { base, config, headers } = await fixture(t);
+  const initial = await (await config("get")).json();
+  const saved = await (await config("set", { revision: initial.revision, options: { providers: { demo: {
+    baseURL: "https://preview.example/v1", key: "private-key", models: {
+      alias: { id: "upstream-id", name: "Demo", headers: { "x-private": "secret-value" }, keys: "key-1" },
+    },
+  } } } })).json();
+  const body = { revision: saved.revision, providerId: "demo" };
+  const run = (value: unknown = body, overrides = {}) => fetch(base + "api/provider/models", {
+    method: "POST", headers: { ...headers, ...overrides }, body: JSON.stringify(value),
+  });
+  assert.equal((await run(body, { "X-Page-Token": "expired" })).status, 403);
+  assert.equal((await run({ ...body, revision: initial.revision })).status, 409);
+  assert.equal((await run({ ...body, providerId: "missing" })).status, 404);
+  assert.equal((await run({ ...body, force: "true" })).status, 400);
+  const response = await run({ ...body, force: true });
+  assert.equal(response.status, 200);
+  const preview = await response.json();
+  assert.equal(preview.models.alias.id, "upstream-id");
+  assert.equal(preview.models.alias.name, "Demo");
+  assert.ok(!("keys" in preview.models.alias));
+  assert.doesNotMatch(JSON.stringify(preview), /private-key|secret-value|x-private/);
+});
+
 test("pool member overview refresh and checkin use independent saved credentials", async t => {
   const { base, config, headers } = await fixture(t);
   const seen: string[] = [];

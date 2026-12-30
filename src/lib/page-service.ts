@@ -151,6 +151,27 @@ async function usageRequest(req: IncomingMessage, res: ServerResponse, state: Se
   catch { fail(res, 502, "余额查询失败，请检查上游服务"); }
 }
 
+async function modelPreviewRequest(req: IncomingMessage, res: ServerResponse, state: ServiceState) {
+  const body = await readJson(req, res, maxLoginBody);
+  if (!body) return;
+  const { revision, providerId, force } = body;
+  const keys = Object.keys(body);
+  if ((keys.length !== 2 && keys.length !== 3) || keys.some((key) => !["revision", "providerId", "force"].includes(key))
+    || (keys.length === 3 && !keys.includes("force"))
+    || typeof revision !== "string" || typeof providerId !== "string" || !providerId.trim()
+    || (force !== undefined && typeof force !== "boolean")) return fail(res, 400);
+  const current = state.current;
+  if (revision !== current.revision) return fail(res, 409, "配置已被修改，请刷新页面后预览模型");
+  const provider = configurations(current.options).find((entry) => entry.id === providerId && entry.enabled !== false);
+  if (!provider || providerId === current.options.takeoverRouting?.provider?.id) return fail(res, 404, "供应商不存在或未启用");
+  try {
+    const models = await current.runtime.previewModels(providerId, AbortSignal.timeout(15_000), force === true, false);
+    return json(res, 200, { models });
+  } catch {
+    return fail(res, 502, "模型获取失败，请检查上游服务或供应商配置");
+  }
+}
+
 // The Vue editor bundle and classic scripts are built from src/page sources at runtime; static pages load from page/.
 const classicAssets: Record<string, ClassicPageScript> = {
   "/logic.js": "logic", "/checkin-cron.js": "checkin-cron", "/service-bridge.js": "service-bridge",
@@ -272,12 +293,13 @@ export function createPageServer(logins: TelegramLogins, state: ServiceState, se
       const isCheckin = path === "/api/checkin/run";
       const isUserAgent = path === "/api/checkin/user-agent";
       const isUsage = path === "/api/usage/refresh";
+      const isModelPreview = path === "/api/provider/models";
       const isTakeoverCatalog = path === "/api/takeover/catalog";
       const isOverview = path === "/api/overview";
       const isFailures = path === "/api/failures";
       const isCapabilities = path === "/api/capabilities/get" || path === "/api/capabilities/remove";
       const isRestart = path === "/api/service/restart";
-      if (endpoint || isConfig || isCheckin || isUserAgent || isUsage || isTakeoverCatalog || isOverview || isFailures || isCapabilities || isRestart) {
+      if (endpoint || isConfig || isCheckin || isUserAgent || isUsage || isModelPreview || isTakeoverCatalog || isOverview || isFailures || isCapabilities || isRestart) {
         const sandbox = req.headers.origin === "null";
         if (!sandbox && req.headers.origin !== origin) return fail(res, 403, "来源无效");
         if (sandbox) res.setHeader("Access-Control-Allow-Origin", "null");
@@ -310,6 +332,7 @@ export function createPageServer(logins: TelegramLogins, state: ServiceState, se
           return json(res, 200, { userAgent: createWafBrowserUserAgent() });
         }
         if (isUsage) return await usageRequest(req, res, state);
+        if (isModelPreview) return await modelPreviewRequest(req, res, state);
         if (isOverview) {
           const body = await readJson(req, res, maxLoginBody);
           if (!body) return;

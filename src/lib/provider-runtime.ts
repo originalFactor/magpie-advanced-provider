@@ -241,6 +241,7 @@ export interface ProviderRuntime {
   retire(): Promise<void>;
   registration(id: string, signal: AbortSignal): Promise<{ models: ModelMap }>;
   models(id: string, keyId: string, signal: AbortSignal): Promise<ModelMap>;
+  previewModels(id: string, signal?: AbortSignal, force?: boolean, refreshCatalog?: boolean): Promise<ModelMap>;
   hasAccount(id: string, keyId: string): boolean;
   usage(id: string, keyId: string, force?: boolean): Promise<ProviderUsage>;
   checkin(id: string, keyId: string, provider?: unknown): Promise<CheckinResult>;
@@ -257,6 +258,7 @@ interface RuntimeProvider {
   registration(signal: AbortSignal): Promise<{ models: ModelMap }>;
   models(keyId: string, signal: AbortSignal): Promise<ModelMap>;
   rawModels(keyId: string, signal?: AbortSignal, force?: boolean, refreshCatalog?: boolean): Promise<ModelMap>;
+  previewModels(signal?: AbortSignal, force?: boolean, refreshCatalog?: boolean): Promise<ModelMap>;
   hasAccount(keyId: string): boolean;
   usage(keyId: string, force?: boolean): Promise<ProviderUsage>;
   checkin(keyId: string, provider?: unknown): Promise<CheckinResult>;
@@ -398,6 +400,7 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
   const unsubscribe: (() => void)[] = [];
   let activated = false;
   const usageLimit = createLimiter(OVERVIEW_USAGE_CONCURRENCY);
+  const modelLimit = createLimiter(8);
   const runtimeProviders = prepared.map((entry) => entry ? prepareProvider(entry, scheduledCheckinResults.get(entry.id) ?? new Map()) : null);
   runtimeProviders.forEach((provider) => { if (provider) providers.set(provider.descriptor.id, provider); });
   let takeoverRouter: TakeoverRouter | undefined;
@@ -430,6 +433,7 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
       registration: (signal) => router.registration(signal),
       models: (_keyId, signal) => router.models(signal),
       rawModels: () => router.models(),
+      previewModels: (signal) => router.models(signal),
       hasAccount: () => false,
       usage: async () => ({ windows: [] }),
       checkin: async () => ({ outcome: "inactive", message: "接管路由模式不提供供应商签到" }),
@@ -779,6 +783,15 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
           return availableModels(await registeredModels(held, signal), held.account);
         }
       },
+      async previewModels(signal, force = false, refreshCatalog = false) {
+        const models = new Map<string, ModelConfig>();
+        const discovered = await Promise.all(accounts.map((held) => modelLimit(async () =>
+          availableModels(await registeredModels(held, signal, force, refreshCatalog), held.account))));
+        for (const accountModels of discovered) {
+          for (const [name, model] of Object.entries(accountModels)) if (!models.has(name)) models.set(name, model);
+        }
+        return Object.fromEntries(models) as ModelMap;
+      },
       forward: forwardIndependent,
       forwardWithKey: (keyId, key, request) => forwardTracked(keyId, request, key),
     };
@@ -914,6 +927,8 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
     },
     registration: (id, signal) => run(id, p => p.registration(signal)),
     models: (id, keyId, signal) => run(id, p => p.models(keyId, signal)),
+    previewModels: (id, signal, force = false, refreshCatalog = false) => run(id, async p =>
+      publicModels(await p.previewModels(signal, force, refreshCatalog))),
     hasAccount: (id, keyId) => providers.get(id)?.hasAccount(keyId) ?? false,
     usage: (id, keyId, force) => run(id, p => p.usage(keyId, force)),
     checkin: (id, keyId, provider) => run(id, p => p.checkin(keyId, provider)),

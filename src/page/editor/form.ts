@@ -179,7 +179,7 @@ export default defineComponent({
       return false;
     }
 
-    function renderField(ctx: FormCtx, def: SectionField, scopeErrors: { field: string; message: string }[]): VNode {
+    function renderField(ctx: FormCtx, def: SectionField, scopeErrors: { field: string; message: string }[], active = false): VNode {
       const error = errorForField(scopeErrors, def.path);
       const value = L.getPath(ctx.layer, def.path);
       const own = def.own ?? value !== undefined;
@@ -220,7 +220,7 @@ export default defineComponent({
         case "prompt": return frame(h(PromptField, { ctx, def }));
         case "templates": return frame(h(TemplatesField, { ctx, def }));
         case "keyConfig": return frame(h(KeyConfigField, { ctx }), { noReset: def.noReset });
-        case "models": return frame(h(ModelsField, { ctx }));
+        case "models": return frame(h(ModelsField, { ctx, active }));
         case "checkin": return h(CheckinField, { ctx, def, error: errorForField(scopeErrors, def.path) });
         default: return frame(BasicControl(ctx, def) ?? h("span"));
       }
@@ -323,7 +323,7 @@ export default defineComponent({
               h(group.optional ? "summary" : "h3", { class: "group-title" }, group.title),
               group.desc ? h("p", { class: "card-desc" }, group.desc) : null,
               h("div", { class: identity ? "grid basic-grid" : "grid" },
-                ...group.fields.map((f) => f.type === "identity" ? identityField : renderField(ctx, f, scopeErrors))));
+                ...group.fields.map((f) => f.type === "identity" ? identityField : renderField(ctx, f, scopeErrors, selected))));
           }),
           provider && index === 0 ? h(ProviderCapabilities, { key: name, providerId: name! }) : null);
       });

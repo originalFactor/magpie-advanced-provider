@@ -1,7 +1,7 @@
 // 模型字段（Vue）：自动获取 / ID 列表 / 手动声明；手动声明可编辑元数据并从离线 pi catalog 补全。
-import { defineComponent, ref, type PropType, type VNode } from "vue";
+import { defineComponent, ref, watch, type PropType, type VNode } from "vue";
 import { h } from "./vnode.ts";
-import { state, chrome, touch, refreshMain, isObj, uniqueName } from "./runtime.ts";
+import { state, chrome, touch, refreshMain, pageFetch, isObj, uniqueName } from "./runtime.ts";
 import { TagList, modalityField, KvList } from "./fields.ts";
 import { ValueEditor } from "./value-editor.ts";
 import type { FormCtx } from "./form.ts";
@@ -27,8 +27,61 @@ const KNOWN_FIELDS: Record<string, true> = {
 /** 模型 card 的会话内展开状态由 state.open 保存。 */
 export const ModelsField = defineComponent({
   name: "ModelsField",
-  props: { ctx: { type: Object as PropType<FormCtx>, required: true } },
+  props: { ctx: { type: Object as PropType<FormCtx>, required: true }, active: Boolean },
   setup(props) {
+    const preview = ref<{ loading: boolean; ids: string[]; error?: string }>();
+    let requestId = 0;
+
+    const effectiveModels = () => L.mergedFor(state.options, props.ctx.layer).models;
+
+    async function loadPreview(force = false): Promise<void> {
+      const ctx = props.ctx;
+      if (!props.active || ctx.kind !== "provider" || !ctx.name || effectiveModels() !== undefined || !chrome.revision) {
+        preview.value = undefined;
+        return;
+      }
+      const id = ++requestId;
+      const previousIds = preview.value?.ids ?? [];
+      preview.value = { loading: true, ids: previousIds };
+      try {
+        const response = await pageFetch("api/provider/models", {
+          revision: chrome.revision, providerId: ctx.name, ...(force ? { force: true } : {}),
+        });
+        let reply: unknown;
+        try { reply = await response.json(); } catch { reply = undefined; }
+        if (!response.ok) throw new Error(isObj(reply) && typeof reply.error === "string" ? reply.error : "模型获取失败（HTTP " + response.status + "）");
+        if (id !== requestId || props.ctx.name !== ctx.name || props.ctx.layer.models !== undefined) return;
+        const models = isObj(reply) && isObj(reply.models) ? Object.keys(reply.models).sort((a, b) => a.localeCompare(b)) : [];
+        preview.value = { loading: false, ids: models };
+        chrome.modelCounts[ctx.name] = models.length;
+      } catch (error) {
+        if (id !== requestId) return;
+        preview.value = { loading: false, ids: previousIds, error: (error as Error).message ?? String(error) };
+      }
+    }
+
+    watch(() => [props.active, props.ctx.name, chrome.revision, JSON.stringify(effectiveModels())], () => {
+      requestId++;
+      if (effectiveModels() === undefined) void loadPreview();
+      else preview.value = undefined;
+    }, { immediate: true });
+
+    function previewView(ctx: FormCtx): VNode | null {
+      if (ctx.kind !== "provider" || effectiveModels() !== undefined) return null;
+      const current = preview.value;
+      const buttonLabel = current?.loading ? "获取中…" : "立即刷新";
+      return h("div", { class: "model-preview" },
+        h("div", { class: "model-preview-head" },
+          h("span", { class: "inline-title" }, "上游模型预览"),
+          h(Button, { variant: "outline", size: "sm", title: "忽略 modelCacheHours，立即从上游获取模型列表", disabled: current?.loading, onClick: () => void loadPreview(true) },
+            h(Icon, { name: current?.loading ? "loader" : "refresh", class: current?.loading ? "spin" : undefined }), buttonLabel)),
+        current?.error ? h("p", { class: "hint warn", role: "alert" }, current.error)
+          : current?.loading ? h("p", { class: "hint" }, "正在从上游获取模型列表…")
+            : h("p", { class: "hint" }, current ? "已获取 " + current.ids.length + " 个模型。预览使用当前已保存配置，不会写入 models；立即刷新会忽略缓存 TTL。" : "正在准备模型预览…"),
+        current && !current.loading && current.ids.length ? h("div", { class: "tag-items model-preview-list" },
+          ...current.ids.map(id => h("span", { class: "tag-item", key: id }, h("span", {}, id)))) : null);
+    }
+
     return () => {
       const ctx = props.ctx;
       const value = ctx.layer.models;
@@ -43,10 +96,12 @@ export const ModelsField = defineComponent({
         h("option", { value: "auto" }, "自动获取"),
         h("option", { value: "list" }, "模型 ID 列表"),
         h("option", { value: "object" }, "手动声明"));
+      const inheritedModels = ctx.layer.models === undefined && effectiveModels() !== undefined;
       const body = mode === "list"
         ? h(TagList, { items: value, label: "模型 ID", placeholder: "输入模型 ID，支持粘贴多行",
           onChange: (items: string[]) => { ctx.set(["models"], items); touch(); } })
-        : mode === "object" ? h(ObjectModels, { ctx }) : h("p", { class: "hint" }, "从上游 /models 获取模型并自动补齐元数据。");
+        : mode === "object" ? h(ObjectModels, { ctx }) : h("div", { class: "stack" },
+          h("p", { class: "hint" }, inheritedModels ? "当前继承了模板中的模型配置。" : "从上游 /models 获取模型并自动补齐元数据。"), previewView(ctx));
       return h("div", { class: "stack" }, picker, body);
     };
   },

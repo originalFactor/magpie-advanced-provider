@@ -585,6 +585,9 @@ details textarea { margin-top: 8px; }
 .model-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
 .model-toolbar.add input { flex: 1 1 200px; min-width: 0; width: auto; }
 .model-toolbar .grow { flex: 1; min-width: 0; }
+.model-preview { display: flex; flex-direction: column; gap: 8px; padding: 11px 12px; border: 1px solid color-mix(in srgb, var(--primary) 16%, var(--border)); border-radius: 10px; background: color-mix(in srgb, var(--accent) 38%, transparent); }
+.model-preview-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.model-preview-list { max-height: 220px; overflow: auto; }
 .model-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px 12px; }
 .model-grid.wide-chips { grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); }
 .model-actions { justify-content: flex-end; align-items: center; }
