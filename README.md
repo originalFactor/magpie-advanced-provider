@@ -144,7 +144,7 @@ magpie plugin add magpie-advanced-provider
 
 ### 🗜️ 自动压缩
 
-在「压缩策略」中设置两种上限，客户端保留原始对话和会话 ID。
+在「压缩策略」中设置两种上限。「消息超限后」支持多选，按原生压缩、模型摘要、本地打包的顺序尝试已选方式。清空选择可关闭消息超限压缩。原生压缩和模型摘要共用「压缩超时」，默认每次尝试 25 秒。
 
 | 触发条件 | 可选策略 |
 | --- | --- |
@@ -154,7 +154,8 @@ magpie plugin add magpie-advanced-provider
 
 ```json
 {
-  "compactionMode": "model",
+  "compactionMode": ["model", "pack"],
+  "compactionTimeoutMs": 25000,
   "summary": { "useCurrentModel": true },
   "maxMessages": 80,
   "compactionTargetRatio": 0.5,

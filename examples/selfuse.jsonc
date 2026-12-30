@@ -52,19 +52,13 @@
       "contextWindowPrompt": true,
 
       // 关闭打包阶段；保留 Responses 原生压缩和摘要阶段。
-      "enablePack": false,
-
-      // Responses 原生压缩限制；0 表示不限。
-      "responses": {
-        "maxInputChars": 0,
-        "timeoutMs": 0
-      },
+      "compactionMode": ["responses", "model"],
+      "compactionTimeoutMs": 0,
 
       // 摘要阶段限制；maxTokens 为 0 表示不限制输出 token。
       "summary": {
         "maxInputChars": 0,
-        "maxTokens": 0,
-        "timeoutMs": 0
+        "maxTokens": 0
       }
     }
   },

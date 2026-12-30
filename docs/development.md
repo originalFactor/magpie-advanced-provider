@@ -115,7 +115,7 @@ npm run service -- --stop           # 停止当前用户服务
 | `checkin` | 签到配置；12ZX 的 `targetBalance` 指定维持的公益站余额（$），按差额兑换，省略则兑换全部可用算力；配置公益站 `balance_key` 后每次执行自动续期余额 24 小时 |
 | `checkinCron` | 服务自动签到 Cron，默认 `5 0 * * *` |
 | `models` | 模型列表与别名；`models.keys` 指定可用账号 |
-| `compactionMode` | 消息超限策略。可选 `responses` 原生压缩（限 Responses 协议）、`model` 模型压缩、`pack` 本地打包、`off` 关闭。省略时按顺序尝试 |
+| `compactionMode` | 消息超限后选择 `responses`（仅 Responses）、`model`、`pack` 中的一项或多项。单项可填字符串，多项填数组，`off` 关闭。默认启用所有适用方式 |
 | `maxMessages` | 超过该消息数时压缩，`0` 或省略关闭消息数限制 |
 | `messageLimitFormat` | 可选的消息压缩格式，支持 `line` 和 `dialogue`。配置页仅在已有该设置时显示 |
 | `sessionRotationFormat` | `off` 或省略时仅轮换会话 ID，`dialogue` 重建短对话，`newSession` 总结后开启新会话。兼容 `line` 单行摘要 |
@@ -127,11 +127,9 @@ npm run service -- --stop           # 停止当前用户服务
 | `compactionTargetRatio` | 压缩目标比例，范围 `(0, 1]`，默认 `0.5` |
 | `maxRetainedRatio` | 强制压缩阈值，范围 `(0, 1]`，省略时关闭 |
 | `compactionNotice` | 按压缩方式与保留消息数显示提示，默认关闭 |
-| `responses.enabled` | Responses 原生压缩，默认 `true` |
-| `summary.enabled` | 摘要阶段，默认 `true` |
+| `compactionTimeoutMs` | 原生压缩和模型摘要共用的单次尝试静默超时，默认 25000 毫秒。可填至少 100 的整数，0 关闭此层超时 |
 | `summary.useCurrentModel` | `true` 使用本次请求模型，优先于继承的 `summary.provider` 和 `summary.model`。`false` 选择其他模型 |
 | `summary.provider` / `summary.model` | 供应商 ID 与模型别名或 ID。当前供应商可只填模型，其他供应商可默认用首个配置模型 |
-| `enablePack` | 省略 `compactionMode` 时启用最后的打包阶段，默认 `true` |
 | `enableSearch` | “基本”页的通用搜索，默认关闭。Responses 使用原生 `/alpha/search`，Anthropic 使用工具搜索 |
 | `enableImageReadTool` | 将用户图片转为 `view_image` 工具结果，默认 `false`，支持三种协议 |
 | `useCodexHeaders` | 使用 Codex 风格的请求，默认 `false`。对 Responses、Chat Completions 和 Anthropic Messages 的推理请求生效，摘要使用目标供应商的配置 |
@@ -397,8 +395,9 @@ return (await response.json()).balance;
 - 压缩或摘要期间，流式请求会发送保活：上游有进度时立即发送，静默时每 15 秒一次。
 - `sessionRotationNotice` 和 `compactionNotice` 分别控制轮换与压缩提示，可同时开启。提示仅在客户端响应中出现。客户端回传历史时，插件在计数、缓存、压缩和转发前移除助手消息开头的提示和空文本消息，保留正文、工具调用和空的工具结果。
 - 非流式响应与单个 SSE 事件上限为 16 MiB；WebSocket 单帧上限为 8 MiB，单条消息上限为 16 MiB。
-- 显式选择 `responses` 时依次尝试 `compaction_trigger` 和 `/responses/compact`。`model` 仅调用压缩模型，默认生成单行摘要。`off` 只关闭消息超限压缩。省略模式时依次尝试原生压缩、摘要和打包，非 Responses 协议从摘要开始。
-- `pack` 在本地合并相邻的可打包消息，保留加密项、指令及完整的工具调用批次。显式选择时忽略 `enablePack` 和 `messageLimitFormat`。轮换时仍可独立使用模型重建历史。
+- 「消息超限后」按原生压缩（`compaction_trigger`、`/responses/compact`）、模型摘要、本地打包的顺序尝试已勾选的方式。数组顺序不影响执行顺序。其他协议跳过原生压缩。清空选择保存为 `off`，调用次数超限策略独立生效。
+- 旧配置省略 `compactionMode` 时沿用 `responses.enabled`、`summary.enabled` 和 `enablePack`。省略 `compactionTimeoutMs` 时优先沿用 `summary.timeoutMs`，其次为 `responses.timeoutMs`。原生压缩取消历史前缀字符上限，`summary.maxInputChars` 仅限制摘要输入。
+- `pack` 在本地合并相邻的可打包消息，保留加密项、指令及完整的工具调用批次。打包忽略 `messageLimitFormat`。轮换时仍可独立使用模型重建历史。
 - 仅轮换触发重建时，完整命中压缩缓存或缺少可安全缩短的历史会跳过摘要。摘要失败时，插件保留完整有效历史，在新会话继续推理。
 - 同时触发两种上限时，优先按 `sessionRotationFormat` 重建历史。选择仅轮换或重建失败时，按消息超限策略压缩，跳过已失败的摘要。显式选择 `model` 时，摘要失败即返回错误。
 - 消息超限时，压缩目标比例和强制压缩阈值以 `maxMessages` 为分母。仅调用次数超限时，以当前有效历史条数为分母。插件优先按 `compactionTargetRatio` 保留近期完整对话。预计保留比例超过 `maxRetainedRatio` 时触发强制压缩，同时保护当前用户指令和未完成的工具调用。保留比例恰好等于阈值时沿用常规压缩结果。
@@ -409,7 +408,7 @@ return (await response.json()).balance;
 - 消息超限且所有已启用的压缩方式都失败时，尚未开流的请求返回 HTTP 422 和 `compaction_failed`。已开流的 Responses 请求通过 `response.failed` 的 `response.error` 返回各阶段失败原因，Chat 和 Anthropic 通过各自的 SSE 错误帧报告。
 - 正常推理响应不做完整性校验，上游错误和不完整响应继续透传。只有足以恢复会话的响应才写入会话状态。
 - 原生压缩、摘要和打包在各账号的状态目录中按客户端会话键覆盖保存一条前缀，写入后 24 小时过期。单凭据匿名请求共用一个槽位，多凭据匿名请求跳过缓存。读取时校验模型、工具、策略、凭据绑定及原始前 N 条消息的归一化哈希，命中后接上当前请求的剩余消息。合并到用户消息中的历史背景单独保存。上游 SID 轮换后仍可复用该前缀。
-- 有效历史超限时重新压缩。超过单次输入字符上限或上游报告上下文超长时，插件按完整轮次或已结束的工具批次切分，每次纳入上次结果，全部成功后写入最终前缀。每次同供应商调用计入会话预算。缺少安全切点或中间结果无法缩短时，按已配置的策略回退。
+- 有效历史超限时重新压缩。摘要超过单次输入字符上限或上游报告上下文超长时，插件按完整轮次或已结束的工具批次切分，每次纳入上次结果，全部成功后写入最终前缀。每次同供应商调用计入会话预算。缺少安全切点或中间结果无法缩短时，按已配置的策略回退。
 - `postCompactionEvents` 中的 `compaction` 包括原生压缩、摘要和打包成功。只复用缓存时跳过该事件。`sessionRotation` 对应 `maxRequests` 触发的轮换，包括内部压缩用完剩余次数后、推理前发生的轮换。可单独开启轮换并设置 `["sessionRotation"]`。
 - Responses、Chat 和 Anthropic 收到新用户指令并触发压缩时，保留当前指令并跳过自动追加。强制压缩、同时轮换 session ID、重放同一条已压缩的指令也遵守此规则。Anthropic 的 `tool_result` 同时带有用户指令时，按新指令处理。
 - 工具结果全部返回后触发压缩，或单独轮换 session ID 时，按配置在最终推理输入末尾追加一次 `user` 消息。自定义内容保留换行、空格和字面量 `{n}`。仍有工具结果待返回时跳过追加。
