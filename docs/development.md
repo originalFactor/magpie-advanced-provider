@@ -88,6 +88,23 @@ npm run service -- --stop           # 停止当前用户服务
 
 完整字段见 [`examples/options.jsonc`](../examples/options.jsonc) 的注释。
 
+### 常用选项
+
+| 选项 | 说明 |
+| --- | --- |
+| `enableSearch` | “基本”页的通用搜索，默认关闭。Responses 使用原生 `/alpha/search`，Anthropic 使用工具搜索。开启后插件向 Magpie 注册 `searches: true`；Responses 原生搜索需要宿主转发 `POST /alpha/search`，当前本机 Magpie 集成测试中宿主已注册搜索能力但未转发该请求 |
+| `useCodexHeaders` | “基本”页的“使用 Codex 风格的请求”，默认关闭。在协议转换前生成 Codex CLI 请求头和 Responses 客户端身份、轮次元数据及缓存键，保留上游认证 |
+| `stripSubagent` | “基本”页的“剥离子代理特征”，默认关闭。清理请求头、正文和消息里的 Codex 子代理标记，将子线程映射到独立的上游会话，可与 `useCodexHeaders` 分别启用 |
+| `enableWebSocket` | “基本”页的 WebSocket 传输，仅用于 Responses，默认关闭 |
+| `modelCacheHours` | 上游模型列表缓存及后台刷新间隔，默认 24 小时 |
+| `catalogCacheHours` | 仅限顶层，所有供应商共用的 Pi 模型目录缓存及后台刷新间隔，默认 24 小时 |
+| `balanceCacheMinutes` | 余额缓存及后台刷新间隔，默认 30 分钟 |
+| `diagnostics` | “高级”页的诊断日志，默认关闭。插件启动的服务写入 Magpie 日志（`magpie log -f`），手动启动的独立服务仅写入 stderr。按请求编号查看缓存命中、压缩结果、推理状态和耗时 |
+| `enableImageReadTool` | “高级”页的图片处理选项，将用户粘贴或上传的图片作为 `view_image` 工具结果发送，默认关闭。上游需支持在工具结果中接收图片 |
+| `balanceUseWafer` | 通过 wafer-ts 查询余额，默认关闭 |
+
+### 完整选项
+
 | 选项 | 说明 |
 | --- | --- |
 | `key[].protocols` | 在单账号或账号池对象中选择一个或多个上游协议，支持 `responses`、`anthropic` 和 `chat` |
@@ -144,6 +161,17 @@ npm run service -- --stop           # 停止当前用户服务
 - 模型列表和推理请求始终跳过 wafer-ts。余额查询默认关闭 wafer-ts，可在默认模板、引用模板或供应商中设置 `balanceUseWafer: true` 开启。开启后的余额查询和默认的签到请求通过 `wafer-ts` 的 `withWaf` 自动处理 ACW、阿里云 WAF、Baxia 与 Cloudflare 挑战。阿里云 WAF 验证码由纯 JavaScript 求解器在本地 `happy-dom` 仿真环境中处理，无需浏览器；完成后缓存同源 WAF Cookie 并重放原请求。求解请求使用内置的 Windows 桌面 Chrome UA 随机列表，读取服务启动环境中的 `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`，并按 `NO_PROXY` 跳过直连地址。Cloudflare 求解需要可选依赖 `patchright` 与 Chromium。
 - `retry` 字段：`sameKeyRetries`、`maxRetries`、`pool.sameKeyRetries`、`pool.switchKeyRetries`、`initialDelayMs`（默认 `500`）、`maxDelayMs`（默认 `30000`）。
 - 直接请求按默认模板、引用模板声明顺序和供应商逐层应用 `headers`，同名请求头忽略大小写，后者覆盖前者。经过 wafer-ts 时忽略固定请求头和 `checkin.headers`，保留协议要求的请求头、认证、会话 Cookie 和脚本或预设显式传入的请求头。
+- `enableWebSocket` 开启后，该上游所有 `POST …/responses` 请求（推理、原生压缩 `compaction_trigger`、指向该供应商的摘要）都通过 Responses WebSocket 发送，每个请求对应一个 `response.create` 文本帧；`/responses/compact`、conversations、响应查询和模型发现继续走 HTTP。
+- `diagnostics` 开启后，每个事件占一行，按短请求编号关联同一次请求的缓存命中、上下文条数、压缩方式、推理结果、失败原因和耗时；日志省略正文、会话标识和凭据。
+- `enableImageReadTool` 开启后，插件在发送推理请求前为用户消息中的每张图片生成一对 `view_image` 调用和结果，接管路由按最终选中的供应商配置和协议转换。
+
+## 配置迁移与导入导出
+
+- 配置文件顶层的 `version` 当前为 `3`。服务启动时将无版本配置视为版本 0，把 `global` 中的 `telegramAccounts`、`takeoverRouting` 和 `catalogCacheHours` 移到顶层，其余设置移入 `defaultTemplate`。旧模板和供应商中的 `catalogCacheHours` 也会移到顶层。若多处值不同，服务会保留原文件并停止启动，请先统一这些值。旧版 Alpha 搜索并入通用搜索，保留各供应商原有的搜索启用状态。校验通过后自动写回。导入旧文件时先迁移为草稿，点击“保存”后生效。
+- 从旧版本升级：复制旧配置页“JSON 源码”的完整 JSON，或运行 `magpie plugin options <旧插件名>`，输出保存到私有目录；更新插件后在“导入/导出”页粘贴备份 JSON 或选择文件，点击“载入草稿”后保存；将 Magpie 插件 options 清理为 `{}`，重新加载插件、刷新模型；删除不再使用的旧 Magpie 账号及导出文件。旧版插件名可能是 `magpie-autocompact`，可用 `magpie plugin list` 核对。
+- 导入导出：Telegram 账号的应用凭据、账号 ID 和登录会话随配置导入和导出，服务自动迁移已配置账号的旧会话。需要保护 API key、Telegram 登录会话等配置凭据时，在“导入/导出”页填写备份密码，点击“生成 JSON”后复制输出或下载文件；配置将使用 AES-256-GCM 加密，导入时使用相同密码。Magpie 限制文件操作时可直接使用文本框，剪贴板权限受限时可手动复制。
+- “供应商”和“模板”页支持列表、卡片两种布局，服务端分别自动保存布局选择。拖动条目左侧的手柄，或聚焦手柄后使用方向键调整顺序，点击“保存”提交。供应商定义顺序会影响未指定优先级的路由顺序；模板的应用顺序由各供应商的“引用模板”决定。整数型名称的显示顺序由配置页按需写入 `pageEntryOrder`。
+- 不启动 Magpie 时，安装 Bun 后运行 `npm install && npm run service`，再访问 `http://127.0.0.1:37461/`。
 
 ## 余额查询
 
@@ -395,6 +423,8 @@ Telegram 登录使用 Teleproto StringSession。服务通过配置写入队列�
 签到配置、自定义代码、Telegram 账号与 HTTP 请求处理见[自定义签到](checkin.md)。
 
 ### 签到预设安装
+
+旧版自行安装的签到预设请从 `presets/` 迁入 `checkin_presets/`，配置中的 ID 保持不变。插件启动时从 `balance_presets/<id>/` 和 `checkin_presets/<id>/` 分别读取余额与签到预设。
 
 在插件安装目录的 `checkin_presets/<id>/` 放入 `preset.json` 和入口 `index.ts`，参考 [OmniAI](../checkin_presets/omniai/)。增删或修改后重启独立服务并刷新配置页，无需重新编译。只安装可信来源的预设：入口以服务用户权限运行。
 
