@@ -27,6 +27,7 @@ interface Runtime {
   exportWarnings?: string[];
   exportFailure?: boolean;
   overviewPage?: boolean;
+  providerModels?: (body: PageObject) => Promise<Response> | Response;
   fetch?: (url: string, init: RequestInit) => Promise<Response | undefined> | Response | undefined;
   capabilities?: (url: string, init: RequestInit) => Promise<Response> | Response;
   AutocompactHost?: { reload(): Promise<boolean> };
@@ -166,6 +167,7 @@ export async function loadPage(options: TestOptions, runtime: Runtime = {}): Pro
     }
     if (url === "api/overview" && !runtime.overviewPage) return Response.json({ accounts: [] });
     if (url.startsWith("api/capabilities/")) return runtime.capabilities ? runtime.capabilities(url, init) : Response.json({ capabilities: [] });
+    if (url === "api/provider/models") return runtime.providerModels?.(JSON.parse(String(init.body))) ?? Response.json({ models: {} });
     if (runtime.fetch) return await runtime.fetch(url, init);
     if (url === "api/telegram/status") return Response.json({ state: "empty" });
     if (url === "api/telegram/start") return Response.json({ state: "starting" });

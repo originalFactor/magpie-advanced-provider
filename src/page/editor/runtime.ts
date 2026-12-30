@@ -164,7 +164,6 @@ export const chrome = reactive({
   overviewRange: "30d" as OverviewRange,
   cardLayout: { provider: false, template: false },
   discoveredCatalog: {} as Record<string, string[]>,
-  modelCounts: Object.create(null) as Record<string, number | undefined>,
 });
 
 let layoutWrite = Promise.resolve();

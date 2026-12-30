@@ -244,6 +244,8 @@ button:disabled { cursor: not-allowed; }
 .entry-cards .entry-handle { margin-top: 12px; }
 .entry-cards .entry-row { align-self: stretch; flex-wrap: wrap; gap: 14px 10px; min-height: 112px; padding: 14px 16px 16px 10px; }
 .entry-cards .entry-name { flex-basis: 100%; gap: 3px; font-size: 15px; }
+.entry-cards .entry-name:has(.entry-model-count) { grid-template-columns: minmax(0, 1fr) auto; column-gap: 10px; }
+.entry-model-count { grid-area: 1 / 2 / span 2; align-self: start; font-variant-numeric: tabular-nums; }
 .entry-cards .entry-row > .icon { margin-left: auto; }
 .entry-cards .entry-detail { padding: 2px 8px; background: var(--muted); border-radius: 6px; }
 .entry-row {

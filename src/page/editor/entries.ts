@@ -1,4 +1,4 @@
-import { defineComponent, nextTick, onBeforeUnmount, ref, type PropType } from "vue";
+import { defineComponent, nextTick, onBeforeUnmount, ref, watch, type PropType } from "vue";
 import { h } from "./vnode.ts";
 import {
   addProvider, addTemplate, chrome, dirtyNow, entryNames, isObj, listFor, moveEntry, navCount, save, select, setCardLayout, state,
@@ -8,6 +8,7 @@ import { EmptyState, PageHead } from "./components/page-shell.ts";
 import { Button } from "./components/ui/button.ts";
 import { Badge } from "./components/ui/badge.ts";
 import FormView from "./form.ts";
+import { loadPreview, previews } from "./models.ts";
 import Icon from "./icons.ts";
 
 const L = globalThis.AutocompactLogic;
@@ -21,6 +22,26 @@ export default defineComponent({
     saveLabel: String,
   },
   setup(props) {
+    watch([() => props.kind, () => chrome.revision], ([kind, revision], _, onCleanup) => {
+      previews.clear();
+      if (kind !== "provider" || !revision) return;
+      const saved = JSON.parse(state.saved);
+      const queue = Object.keys(saved.providers ?? {}).filter(name => {
+        const cfg = saved.providers[name];
+        return isObj(cfg) && cfg.enabled !== false && L.mergedFor(saved, cfg).models === undefined;
+      });
+      for (const name of queue) previews.set(name, { loading: false });
+      onCleanup(() => { queue.length = 0; });
+      async function worker() {
+        while (queue.length) {
+          const name = queue.shift()!;
+          const preview = previews.get(name);
+          if (preview && !preview.ids && !preview.error) await loadPreview(name);
+        }
+      }
+      for (let i = 0; i < 4; i++) void worker();
+    }, { immediate: true });
+
     const close = () => select(listFor(props.kind));
     const dragging = ref<string>();
     const over = ref<string>();
@@ -122,11 +143,11 @@ export default defineComponent({
           const detail = provider ? L.providerProtocols(effective).join("、")
             : providers.filter((item) => L.asList(item?.templates).includes(name)).length + " 个供应商引用";
           const modelConfig = effective?.models;
-          const modelCount = Array.isArray(modelConfig) ? [...new Set(modelConfig)].length
-            : isObj(modelConfig) ? Object.keys(modelConfig).length : chrome.modelCounts[name];
-          const modelText = provider
-            ? modelCount === undefined ? "模型：自动获取" : "模型：" + modelCount + " 个"
-            : undefined;
+          const preview = provider && cfg.enabled !== false ? previews.get(name) : undefined;
+          const modelCount = Array.isArray(modelConfig) ? new Set(modelConfig).size
+            : isObj(modelConfig) ? Object.keys(modelConfig).length : preview?.ids?.length;
+          const modelText = modelCount !== undefined ? modelCount + " 个模型"
+            : !preview ? "模型 —" : preview.error ? "获取失败" : "获取中…";
           return h("div", {
             key: name, "data-entry": name,
             class: ["entry-item", { dragging: dragging.value === name, "drag-over": over.value === name && dragging.value !== name }],
@@ -136,8 +157,9 @@ export default defineComponent({
             type: "button", class: "entry-row", "aria-label": "编辑" + title + " " + label,
             onClick: () => select(target),
           },
-            h("span", { class: "entry-name" }, h("strong", {}, label), label !== name ? h("small", {}, name) : null),
-            h("span", { class: "entry-detail" }, detail, modelText ? " · " + modelText : null),
+            h("span", { class: "entry-name" }, h("strong", {}, label), label !== name ? h("small", {}, name) : null,
+              provider && cards ? h(Badge, { variant: "secondary", class: "entry-model-count", title: preview?.error }, modelText) : null),
+            h("span", { class: "entry-detail" }, detail, provider && !cards ? " · " + modelText : null),
             provider ? h("span", { class: "entry-state" }, h("span", { class: cfg.enabled === false ? "dot" : "dot on" }), cfg.enabled === false ? "已停用" : "已启用") : null,
             errors ? h(Badge, { variant: "destructive" }, errors + " 个问题") : null,
             h(Icon, { name: "chevron-right" })));

@@ -918,6 +918,33 @@ test("打开配置页时恢复服务端保存的布局", async () => {
   assert.ok(page.document.querySelector(".entry-list"));
 });
 
+test("进入供应商页自动统计模型，卡片单独显示数量并同步模型页刷新结果", async () => {
+  const calls: unknown[] = [];
+  const page = await loadPage({
+    providers: { main: { ...base }, manual: { ...base, templates: ["fixed"] }, off: { ...base, enabled: false } },
+    templates: { fixed: { models: ["a"] } },
+  }, { overviewPage: true, providerModels(body) {
+    calls.push(body);
+    return Response.json({ models: body.force ? { updated: {} } : { a: {}, b: {} } });
+  } });
+  await page.nav("供应商").fire("click");
+  const row = (name: string) => page.document.querySelector('[data-entry="' + name + '"]')!;
+  assert.match(row("main").textContent!, /2 个模型/);
+  assert.match(row("manual").textContent!, /1 个模型/);
+  await clickButton(page, "卡片");
+  const count = () => row("main").querySelector(".entry-name [data-slot=badge]")?.textContent;
+  assert.equal(count(), "2 个模型");
+  assert.equal(row("main").querySelector(".entry-detail")?.textContent, "responses");
+  await page.byLabel("编辑供应商 main")!.fire("click");
+  await clickButton(page, "模型");
+  await clickButton(page, "立即刷新");
+  assert.equal(count(), "1 个模型");
+  assert.equal(page.document.querySelector(".model-preview-list")?.textContent, "updated");
+  const request = { providerId: "main", revision: "fixture-revision-0" };
+  assert.deepEqual(calls, [request, { ...request, force: true }]);
+  assert.equal(page.roots.save.disabled, true);
+});
+
 test("供应商与模板分别切换布局，排序可还原并随配置保存", async () => {
   const page = await loadPage({
     providers: { main: { ...base, templates: ["one", "2"] }, backup: { ...base } },

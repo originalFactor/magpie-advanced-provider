@@ -1,5 +1,5 @@
 // 模型字段（Vue）：自动获取 / ID 列表 / 手动声明；手动声明可编辑元数据并从离线 pi catalog 补全。
-import { defineComponent, ref, watch, type PropType, type VNode } from "vue";
+import { defineComponent, ref, shallowReactive, watch, type PropType, type VNode } from "vue";
 import { h } from "./vnode.ts";
 import { state, chrome, touch, refreshMain, pageFetch, isObj, uniqueName } from "./runtime.ts";
 import { TagList, modalityField, KvList } from "./fields.ts";
@@ -24,61 +24,58 @@ const KNOWN_FIELDS: Record<string, true> = {
   limit: true, modalities: true, cost: true, variants: true, headers: true, options: true,
 };
 
+type Preview = { loading: boolean; ids?: string[]; error?: string };
+export const previews = shallowReactive(new Map<string, Preview>());
+
+export async function loadPreview(providerId: string, force = false): Promise<void> {
+  const previous = previews.get(providerId);
+  if (!chrome.revision || previous?.loading) return;
+  const pending = { loading: true, ids: previous?.ids };
+  previews.set(providerId, pending);
+  try {
+    const response = await pageFetch("api/provider/models", {
+      revision: chrome.revision, providerId, ...(force ? { force: true } : {}),
+    });
+    const reply: unknown = await response.json().catch(() => undefined);
+    if (!response.ok || !isObj(reply) || !isObj(reply.models)) {
+      throw new Error(isObj(reply) && typeof reply.error === "string" ? reply.error : "模型获取失败（HTTP " + response.status + "）");
+    }
+    if (previews.get(providerId) !== pending) return;
+    const ids = Object.keys(reply.models).sort((a, b) => a.localeCompare(b));
+    previews.set(providerId, { loading: false, ids });
+  } catch (error) {
+    if (previews.get(providerId) !== pending) return;
+    previews.set(providerId, { loading: false, ids: pending.ids, error: (error as Error).message ?? String(error) });
+  }
+}
+
 /** 模型 card 的会话内展开状态由 state.open 保存。 */
 export const ModelsField = defineComponent({
   name: "ModelsField",
   props: { ctx: { type: Object as PropType<FormCtx>, required: true }, active: Boolean },
   setup(props) {
-    const preview = ref<{ loading: boolean; ids: string[]; error?: string }>();
-    let requestId = 0;
-
     const effectiveModels = () => L.mergedFor(state.options, props.ctx.layer).models;
-
-    async function loadPreview(force = false): Promise<void> {
+    watch([() => props.active, () => props.ctx.name, () => chrome.revision, () => effectiveModels() === undefined], () => {
       const ctx = props.ctx;
-      if (!props.active || ctx.kind !== "provider" || !ctx.name || effectiveModels() !== undefined || !chrome.revision) {
-        preview.value = undefined;
-        return;
+      if (props.active && ctx.kind === "provider" && ctx.name && effectiveModels() === undefined && !previews.get(ctx.name)?.ids) {
+        void loadPreview(ctx.name);
       }
-      const id = ++requestId;
-      const previousIds = preview.value?.ids ?? [];
-      preview.value = { loading: true, ids: previousIds };
-      try {
-        const response = await pageFetch("api/provider/models", {
-          revision: chrome.revision, providerId: ctx.name, ...(force ? { force: true } : {}),
-        });
-        let reply: unknown;
-        try { reply = await response.json(); } catch { reply = undefined; }
-        if (!response.ok) throw new Error(isObj(reply) && typeof reply.error === "string" ? reply.error : "模型获取失败（HTTP " + response.status + "）");
-        if (id !== requestId || props.ctx.name !== ctx.name || props.ctx.layer.models !== undefined) return;
-        const models = isObj(reply) && isObj(reply.models) ? Object.keys(reply.models).sort((a, b) => a.localeCompare(b)) : [];
-        preview.value = { loading: false, ids: models };
-        chrome.modelCounts[ctx.name] = models.length;
-      } catch (error) {
-        if (id !== requestId) return;
-        preview.value = { loading: false, ids: previousIds, error: (error as Error).message ?? String(error) };
-      }
-    }
-
-    watch(() => [props.active, props.ctx.name, chrome.revision, JSON.stringify(effectiveModels())], () => {
-      requestId++;
-      if (effectiveModels() === undefined) void loadPreview();
-      else preview.value = undefined;
     }, { immediate: true });
 
     function previewView(ctx: FormCtx): VNode | null {
-      if (ctx.kind !== "provider" || effectiveModels() !== undefined) return null;
-      const current = preview.value;
+      if (ctx.kind !== "provider" || !ctx.name || effectiveModels() !== undefined) return null;
+      const name = ctx.name;
+      const current = previews.get(name);
       const buttonLabel = current?.loading ? "获取中…" : "立即刷新";
       return h("div", { class: "model-preview" },
         h("div", { class: "model-preview-head" },
           h("span", { class: "inline-title" }, "上游模型预览"),
-          h(Button, { variant: "outline", size: "sm", title: "忽略 modelCacheHours，立即从上游获取模型列表", disabled: current?.loading, onClick: () => void loadPreview(true) },
+          h(Button, { variant: "outline", size: "sm", title: "忽略 modelCacheHours，立即从上游获取模型列表", disabled: current?.loading, onClick: () => void loadPreview(name, true) },
             h(Icon, { name: current?.loading ? "loader" : "refresh", class: current?.loading ? "spin" : undefined }), buttonLabel)),
         current?.error ? h("p", { class: "hint warn", role: "alert" }, current.error)
           : current?.loading ? h("p", { class: "hint" }, "正在从上游获取模型列表…")
-            : h("p", { class: "hint" }, current ? "已获取 " + current.ids.length + " 个模型。预览使用当前已保存配置，不会写入 models；立即刷新会忽略缓存 TTL。" : "正在准备模型预览…"),
-        current && !current.loading && current.ids.length ? h("div", { class: "tag-items model-preview-list" },
+            : h("p", { class: "hint" }, current?.ids ? "已获取 " + current.ids.length + " 个模型。预览使用当前已保存配置，不会写入 models；立即刷新会忽略缓存 TTL。" : "正在准备模型预览…"),
+        current?.ids?.length ? h("div", { class: "tag-items model-preview-list" },
           ...current.ids.map(id => h("span", { class: "tag-item", key: id }, h("span", {}, id)))) : null);
     }
 

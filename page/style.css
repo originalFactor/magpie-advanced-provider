@@ -1146,6 +1146,15 @@ button:disabled {
   gap: 3px;
   font-size: 15px;
 }
+.entry-cards .entry-name:has(.entry-model-count) {
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 10px;
+}
+.entry-model-count {
+  grid-area: 1 / 2 / span 2;
+  align-self: start;
+  font-variant-numeric: tabular-nums;
+}
 .entry-cards .entry-row > .icon {
   margin-left: auto;
 }
