@@ -495,7 +495,7 @@ function rememberSecrets(value: unknown, privateField = false) {
   }
 }
 
-async function setOptions(options: { providers: Record<string, JsonObject>; takeoverRouting?: JsonObject; defaultTemplate?: JsonObject; telegramAccounts?: JsonObject; templates?: JsonObject }) {
+async function setOptions(options: { providers: Record<string, JsonObject>; takeoverRouting?: JsonObject & { provider?: { id?: string } }; defaultTemplate?: JsonObject; telegramAccounts?: JsonObject; templates?: JsonObject }) {
   rememberSecrets(options);
   const token = await pageToken();
   const current = await configRequest("get", token, {});
@@ -505,7 +505,7 @@ async function setOptions(options: { providers: Record<string, JsonObject>; take
   await command(["plugin", "options", pluginDir, JSON.stringify({ pagePort })]);
   await command(["plugin", "off", pluginDir]);
   await command(["plugin", "on", pluginDir]);
-  expectedProviders = options.takeoverRouting?.enabled ? ["advanced-provider"] : Object.entries(options.providers).filter(([, config]) => config.enabled !== false).map(([id]) => id);
+  expectedProviders = options.takeoverRouting?.enabled ? [options.takeoverRouting.provider?.id ?? "advanced-provider"] : Object.entries(options.providers).filter(([, config]) => config.enabled !== false).map(([id]) => id);
 }
 
 async function waitService(signal?: AbortSignal) {
@@ -1255,10 +1255,13 @@ async function testMultiProvider() {
   await checkNativeEntrypoints("compact_a/test");
   await stopGateway();
   await setOptions({ ...mixed, providers: { ...mixed.providers, chat_upstream: multi.providers.chat_upstream },
-    takeoverRouting: { enabled: true, metadata: { test: { protocol: "anthropic" }, "chat-test": { protocol: "responses" } } } });
+    takeoverRouting: { enabled: true, provider: { id: "custom-route" }, metadata: {
+      unified: { targets: ["compact_a/test", "chat-test"], protocol: "anthropic" },
+      "chat-test": { protocol: "responses" },
+    } } });
   await startGateway();
-  await checkNativeEntrypoints("advanced-provider/test");
-  await checkNativeEntrypoints("advanced-provider/chat-test", "chat/completions");
+  await checkNativeEntrypoints("custom-route/unified");
+  await checkNativeEntrypoints("custom-route/chat-test", "chat/completions");
   console.log("PASS: Magpie preserves all three inference entrypoints for direct providers and takeover models.");
 }
 

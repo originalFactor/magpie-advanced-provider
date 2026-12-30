@@ -780,6 +780,7 @@ test("路由覆盖用表单编辑推理档位、模态和嵌套列表", async ()
     takeoverRouting: { enabled: true, metadata: { m: { options: { items: [1, false] }, modalities: { output: ["text"] } } } },
   });
   page.nav("路由管理").fire("click");
+  page.byLabel("m 元数据").fire("click");
   page.byLabel("m 输入模态 图片").fire("click");
   page.byLabel("m 输出模态 文本").fire("click");
   page.byLabel("m 输入模态").fire("change", "custom");
@@ -2419,8 +2420,12 @@ test("接管配置校验、顺序规则和派生模型与运行时一致", async
     { ...valid, defaultTemplate: { gateway: { body: { fields: [" "] } } } },
     { ...valid, takeoverRouting: { enabled: "yes" } },
     { ...valid, takeoverRouting: { perProvider: "true" } },
+    { ...valid, takeoverRouting: { enabled: true, provider: { id: "a" } } },
+    { ...valid, takeoverRouting: { enabled: true, provider: { id: "bad/id" } } },
+    { ...valid, takeoverRouting: { provider: { id: 42 } } },
     { ...valid, takeoverRouting: { enabled: true, metadata: { coder: { protocol: "bad" } } } },
     { ...valid, takeoverRouting: { enabled: true, metadata: { coder: { keys: ["x"] } } } },
+    ...["coder", [], [" "], [42]].map(targets => ({ ...valid, takeoverRouting: { enabled: true, metadata: { coder: { targets } } } })),
     { ...valid, takeoverRouting: { enabled: true, order: "a" } },
     { ...valid, templates: { t: { takeoverRouting: {} } } },
   ];
@@ -2429,8 +2434,53 @@ test("接管配置校验、顺序规则和派生模型与运行时一致", async
     assert.equal(await serverAccepts(options), false, JSON.stringify(options.takeoverRouting ?? options.templates));
   }
   const reserved = { ...valid, providers: { ...valid.providers, "advanced-provider": { baseURL: "https://c.example/v1", key: "kc", models: ["m"] } } };
-  assert.ok(L.validateAll(reserved).some((error) => error.scope === "routes" && error.field === "takeoverRouting"));
+  assert.ok(L.validateAll(reserved).some((error) => error.scope === "routes" && error.field === "takeoverRouting.provider.id"));
   assert.equal(await serverAccepts(reserved), false);
+  const custom = { ...reserved, takeoverRouting: { enabled: true, provider: { id: "route_1" } } };
+  assert.deepEqual(L.validateAll(custom), []);
+  assert.equal(await serverAccepts(custom), true);
+});
+
+test("对外声明可修改公开供应商 ID，清空后恢复默认并保留名称", async () => {
+  const page = await loadPage({ ...wrap(base), takeoverRouting: { enabled: true, provider: { name: "统一入口" } } });
+  page.nav("路由管理").fire("click");
+  page.byLabel("公开供应商 ID").fire("input", "my-route");
+  await page.roots.save.fire("click");
+  assert.deepEqual(page.saved().takeoverRouting.provider, { id: "my-route", name: "统一入口" });
+  page.byLabel("公开供应商 ID").fire("input", "");
+  await page.roots.save.fire("click");
+  assert.deepEqual(page.saved().takeoverRouting.provider, { name: "统一入口" });
+});
+
+test("别名表仅显示手动项，两种模式均补全聚合和指定供应商目标，调整标签顺序后保留映射", async () => {
+  const page = await loadPage({ takeoverRouting: { enabled: true }, providers: {
+    main: { ...base, models: { coder: {} } }, other: { ...base, protocol: "chat" },
+  } }, { fetch: async (url: string) => url === "api/takeover/catalog" ? Response.json({ models: {
+    "other/org/chat": { sourceAlias: "org/chat", providers: ["other"] },
+  } }) : undefined });
+  page.nav("路由管理").fire("click");
+  await page.settle();
+  const table = page.byLabel("别名映射");
+  assert.equal(table.tag, "table");
+  assert.doesNotMatch(table.textContent, /coder|org\/chat/);
+  page.byLabel("新增覆盖的公开模型别名").fire("input", "assistant");
+  page.all().find(el => el.tag === "button" && el.textContent === "添加映射").fire("click");
+  for (const mode of ["false", "true"]) {
+    page.byLabel("分供应商路由").fire("change", mode);
+    const list = page.byLabel("assistant 映射目标").attrs.list;
+    assert.deepEqual(page.all().find(el => el.attrs.id === list).children.map(el => el.value).sort(), ["coder", "main/coder", "org/chat", "other/org/chat"]);
+  }
+  page.byLabel("assistant 映射目标").fire("change", "coder,other/org/chat,coder");
+  page.byLabel("前移 assistant 映射目标 other/org/chat").fire("click");
+  page.byLabel("assistant 元数据").fire("click");
+  assert.match(page.byLabel("assistant 注册主协议").textContent, /推导（chat）/);
+  page.byLabel("assistant 显示名称").fire("input", "助手");
+  page.all().find(el => el.tag === "button" && el.textContent === "恢复推导声明").fire("click");
+  await page.roots.save.fire("click");
+  assert.deepEqual(page.saved().takeoverRouting.metadata, { assistant: { targets: ["other/org/chat", "coder"] } });
+  page.byLabel("删除映射 assistant").fire("click");
+  await page.roots.save.fire("click");
+  assert.equal(page.saved().takeoverRouting.metadata, undefined);
 });
 
 test("路由管理页始终显示，顶部开关启用接管并写回草稿", async () => {
@@ -2449,7 +2499,7 @@ test("路由管理页始终显示，顶部开关启用接管并写回草稿", as
   assert.ok(page.nav("路由管理"));
   page.nav("路由管理").fire("click");
   assert.match(page.roots.main.textContent, /路由优先级/);
-  assert.match(page.roots.main.textContent, /由 b → a 提供|由 a → b 提供|注册主协议/);
+  page.byLabel("coder 元数据").fire("click");
   const toggle = page.byLabel("启用接管路由");
   assert.ok(toggle);
   assert.equal(toggle.children.find((option) => option.selected)?.value, "true");
@@ -2462,13 +2512,18 @@ test("路由管理页始终显示，顶部开关启用接管并写回草稿", as
   assert.equal(page.byLabel("coder 显示名称").value, "Coder UI 2");
   page.byLabel("分供应商路由").fire("change", "true");
   assert.doesNotMatch(page.roots.main.textContent, /路由优先级/);
-  assert.equal(page.byLabel("a/coder 显示名称").value, "");
+  assert.equal(page.byLabel("a/coder 映射目标"), undefined);
+  page.byLabel("新增覆盖的公开模型别名").fire("input", "b/coder");
+  page.all().find(el => el.tag === "button" && el.textContent === "添加映射").fire("click");
+  page.byLabel("b/coder 元数据").fire("click");
   page.byLabel("b/coder 显示名称").fire("input", "乙模型");
   page.byLabel("分供应商路由").fire("change", "false");
   assert.match(page.roots.main.textContent, /路由优先级/);
-  assert.match(page.roots.main.textContent, /由 b → a 提供/);
-  assert.equal(page.byLabel("coder 显示名称").value, "Coder UI 2");
   assert.equal(page.byLabel("b/coder 显示名称").value, "乙模型");
+  page.byLabel("coder 元数据").fire("click");
+  assert.equal(page.byLabel("coder 显示名称").value, "Coder UI 2");
+  await page.roots.save.fire("click");
+  assert.deepEqual(page.saved().takeoverRouting.order, ["b", "a"]);
 
   const disabled = L.clone(modelOptions);
   (disabled.takeoverRouting as PageObject).enabled = false;

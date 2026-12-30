@@ -405,12 +405,10 @@ details[open] > summary .section-chevron { transform: rotate(90deg); }
    closing visible because <details> hides its content immediately after open flips. */
 @supports (interpolate-size: allow-keywords) and selector(details::details-content) {
   details.card.collapsible,
-  .override-card,
   details.model.collapsible {
     interpolate-size: allow-keywords;
   }
   details.card.collapsible::details-content,
-  .override-card::details-content,
   details.model.collapsible::details-content {
     block-size: 0;
     overflow: clip;
@@ -419,7 +417,6 @@ details[open] > summary .section-chevron { transform: rotate(90deg); }
     transition: block-size 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease, content-visibility 0.24s allow-discrete;
   }
   details.card.collapsible[open]::details-content,
-  .override-card[open]::details-content,
   details.model.collapsible[open]::details-content {
     block-size: auto;
     opacity: 1;
@@ -427,15 +424,13 @@ details[open] > summary .section-chevron { transform: rotate(90deg); }
   }
   @starting-style {
     details.card.collapsible[open]::details-content,
-    .override-card[open]::details-content,
     details.model.collapsible[open]::details-content {
       block-size: 0;
       opacity: 0;
     }
   }
 }
-details.card.collapsible > summary,
-.override-card > summary {
+details.card.collapsible > summary {
   transition: background-color 0.15s ease, border-color 0.15s ease;
 }
 .section-error-count { height: 20px; padding: 0 7px; font-size: 11px; }
@@ -546,8 +541,8 @@ input[type="file"]::file-selector-button {
 }
 input[type="file"]::file-selector-button:hover { background: var(--accent); }
 details > summary { cursor: pointer; }
-details:not(.card):not(.model):not(.override-card) > summary { color: var(--muted-foreground); font-size: 12px; font-weight: 550; }
-details:not(.card):not(.model):not(.override-card) > summary:hover { color: var(--foreground); }
+details:not(.card):not(.model) > summary { color: var(--muted-foreground); font-size: 12px; font-weight: 550; }
+details:not(.card):not(.model) > summary:hover { color: var(--foreground); }
 details textarea { margin-top: 8px; }
 
 .notice {
@@ -736,13 +731,19 @@ fieldset.chips legend { padding: 0 4px; color: var(--muted-foreground); font-siz
 .route-title-row strong { font-size: 13px; font-weight: 600; }
 .route-id-badge { height: 18px; padding: 0 6px; font-size: 10px; font-weight: 500; }
 .route-actions { display: flex; flex: none; gap: 4px; }
-.override-card { margin-top: 10px; padding: 0; border: 1px solid var(--border); border-radius: 11px; background: color-mix(in srgb, var(--card) 82%, transparent); }
-.override-card > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 10px 12px; list-style: none; cursor: pointer; }
-.override-card > summary::-webkit-details-marker { display: none; }
-.override-card > summary strong { font-size: 13px; font-weight: 620; }
-.override-card[open] > summary { border-bottom: 1px solid var(--border); }
-.override-card-body { display: flex; flex-direction: column; gap: 12px; padding: 12px; }
-.override-card-body .grid { gap: 12px 14px; }
+.alias-mappings { margin-top: 18px; border-top: 1px solid var(--border); padding-top: 16px; }
+.alias-mappings h4 { font-size: 14px; font-weight: 620; }
+.mapping-table { width: 100%; table-layout: fixed; border-collapse: collapse; text-align: left; font-size: 13px; }
+.mapping-table th, .mapping-table td { padding: 12px 10px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.mapping-table th { font-weight: 560; }
+.mapping-table thead th { padding-block: 8px; background: var(--muted); color: var(--muted-foreground); font-size: 12px; }
+.mapping-table thead th:first-child { width: 23%; }
+.mapping-table thead th:last-child { width: 150px; }
+.mapping-table .route-actions { align-items: center; }
+.mapping-table button[aria-expanded="true"] .icon-chevron-right { transform: rotate(90deg); }
+.mapping-table .mapping-editor { padding: 14px; background: color-mix(in srgb, var(--muted) 35%, transparent); }
+.mapping-editor .grid { gap: 12px 14px; }
+.mapping-table .tag-item > button { flex: none; }
 
 /* ---------- Telegram ---------- */
 .telegram-credentials { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px; }
@@ -945,6 +946,12 @@ details code, details .hint code { padding: 1px 4px; border-radius: 4px; backgro
   .model-toolbar.add { align-items: stretch; }
   .model-toolbar.add input { flex-basis: 100%; }
   .route-row { align-items: flex-start; }
+  .mapping-table, .mapping-table tbody, .mapping-table tr, .mapping-table td { display: block; }
+  .mapping-table thead { display: none; }
+  .mapping-table .mapping-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 12px 0; border-bottom: 1px solid var(--border); }
+  .mapping-row .mapping-targets { grid-column: 1 / -1; grid-row: 2; }
+  .mapping-row th, .mapping-row td { border: 0; padding: 0; }
+  .mapping-editor .grid { grid-template-columns: minmax(0, 1fr); }
   .brand h1 { font-size: 14px; }
   .topbar { flex-wrap: wrap; }
   .top-actions { width: 100%; justify-content: flex-start; }

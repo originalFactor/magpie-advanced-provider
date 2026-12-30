@@ -3,10 +3,11 @@ import { join, resolve } from "node:path";
 import { protocolOf } from "./provider-config.ts";
 import type { JsonObject, Protocol } from "./types.ts";
 
-export const TAKEOVER_PROVIDER_ID = "advanced-provider";
+const DEFAULT_TAKEOVER_ID = "advanced-provider";
 export const TAKEOVER_SYNTHETIC_KEY_ID = "takeover";
 
 export interface TakeoverModelMetadata extends JsonObject {
+  targets?: string[];
   protocol?: Protocol;
   name?: string;
   tool_call?: boolean;
@@ -23,12 +24,12 @@ export interface TakeoverModelMetadata extends JsonObject {
 export interface TakeoverRoutingConfig {
   enabled: boolean;
   perProvider: boolean;
-  provider: { name?: string };
+  provider: { id: string; name?: string };
   order: string[];
   metadata: Map<string, TakeoverModelMetadata>;
 }
 
-const METADATA_FIELDS = new Set(["protocol", "name", "tool_call", "reasoning", "temperature", "attachment", "modalities", "cost", "limit", "options", "variants"]);
+const METADATA_FIELDS = ["targets", "protocol", "name", "tool_call", "reasoning", "temperature", "attachment", "modalities", "cost", "limit", "options", "variants"];
 
 function object(value: unknown, path: string): JsonObject {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${path} 必须是对象`);
@@ -65,9 +66,10 @@ function strings(value: unknown, path: string) {
 function parseMetadata(value: unknown, alias: string): TakeoverModelMetadata {
   const source = object(value, `takeoverRouting.metadata.${alias}`);
   for (const key of Object.keys(source)) {
-    if (!METADATA_FIELDS.has(key)) throw new Error(`takeoverRouting.metadata.${alias}.${key} 不是支持的声明字段`);
+    if (!METADATA_FIELDS.includes(key)) throw new Error(`takeoverRouting.metadata.${alias}.${key} 不是支持的声明字段`);
   }
   const result: TakeoverModelMetadata = {};
+  if (source.targets !== undefined) result.targets = strings(source.targets, `metadata.${alias}.targets`);
   if (source.protocol !== undefined) {
     if (typeof source.protocol !== "string") throw new Error(`metadata.${alias}.protocol 必须是 responses、chat 或 anthropic`);
     result.protocol = protocolOf({ protocol: source.protocol });
@@ -120,10 +122,14 @@ export function parseTakeoverRouting(value: unknown): TakeoverRoutingConfig {
   }
   const enabled = source.enabled === undefined ? false : boolean(source.enabled, "takeoverRouting.enabled");
   const perProvider = source.perProvider === undefined ? false : boolean(source.perProvider, "takeoverRouting.perProvider");
-  const provider: TakeoverRoutingConfig["provider"] = {};
+  const provider: TakeoverRoutingConfig["provider"] = { id: DEFAULT_TAKEOVER_ID };
   if (source.provider !== undefined) {
     const entry = object(source.provider, "takeoverRouting.provider");
-    for (const key of Object.keys(entry)) if (key !== "name") throw new Error(`takeoverRouting.provider.${key} 不是支持的声明字段`);
+    for (const key of Object.keys(entry)) if (key !== "id" && key !== "name") throw new Error(`takeoverRouting.provider.${key} 不是支持的声明字段`);
+    if (entry.id !== undefined) {
+      if (typeof entry.id !== "string" || !/^[a-z0-9][a-z0-9_-]*$/.test(entry.id)) throw new Error("takeoverRouting.provider.id 必须是有效的供应商 ID");
+      provider.id = entry.id;
+    }
     if (entry.name !== undefined) provider.name = nonEmpty(entry.name, "takeoverRouting.provider.name");
   }
   const order: string[] = [];
@@ -145,6 +151,32 @@ export function parseTakeoverRouting(value: unknown): TakeoverRoutingConfig {
 
 export function publicModelId(config: TakeoverRoutingConfig, providerId: string, alias: string): string {
   return config.perProvider ? `${providerId}/${alias}` : alias;
+}
+
+// 先索引原始上游，再替换公开条目。映射可覆盖同名模型，不会递归引用其他映射。
+export function applyTakeoverMappings<T extends { provider: { id: string }; sourceAlias: string }>(
+  config: TakeoverRoutingConfig, routes: Map<string, T[]>,
+) {
+  if (!config.metadata.size) return;
+  const qualified = new Map<string, T>();
+  const aggregate = new Map<string, T[]>();
+  for (const group of routes.values()) for (const source of group) {
+    qualified.set(`${source.provider.id}/${source.sourceAlias}`, source);
+    const matches = aggregate.get(source.sourceAlias);
+    if (matches) matches.push(source);
+    else aggregate.set(source.sourceAlias, [source]);
+  }
+  for (const [alias, { targets }] of config.metadata) {
+    if (!targets) continue;
+    const matches = new Set<T>();
+    for (const target of targets) {
+      const single = qualified.get(target);
+      if (single) matches.add(single);
+      else for (const source of aggregate.get(target) ?? []) matches.add(source);
+    }
+    if (matches.size) routes.set(alias, [...matches]);
+    else routes.delete(alias);
+  }
 }
 
 export function effectiveRouteOrder({ perProvider, order }: TakeoverRoutingConfig, providerIds: string[]): string[] {

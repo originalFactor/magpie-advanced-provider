@@ -16,11 +16,13 @@
   // 会话明文保存在宿主 $XDG_STATE_HOME/magpie-autocompact/_telegram/（默认 ~/.local/state 下），迁移后重新扫码。
   // 删除或改名前可先清除本机登录；撤销授权请到 Telegram 设备管理。改名后更新 Keyruo 或 iOSAI 的 telegramAccount 或自定义签到的 cred。
 
-  // 可选：接管路由，只向 Magpie 注册固定 ID 为 advanced-provider 的一个供应商。
+  // 可选：接管路由，只向 Magpie 注册一个供应商。省略 provider.id 时使用 advanced-provider。
+  // 开启接管时，公开 ID 不能与 providers 中的任何 ID 重复。
   // 默认合并同名模型。perProvider 开启后公开 responses-main/coder 等完整 ID，metadata 也按完整 ID 匹配。
   // 分供应商模式保留并忽略 order，只在指定供应商内尝试账号和 key。
   // order 是启用供应商的偏好顺序；未列出或未知的条目忽略，其余按 providers 定义顺序追加。
-  // metadata 按公开模型别名覆盖向 Magpie 声明的字段；未覆盖字段取优先级最高的候选声明。
+  // metadata 按公开模型 ID 配置映射和声明。省略 targets 时只覆盖同名公开模型的声明。
+  // 两种模式都可按顺序混用 provider/model 和聚合 model。首个可用目标提供默认元数据。
   // 同一别名的不同供应商可以协议和实际模型 ID 不同，服务会转换协议并替换 model。
   // 转换仅支持消息推理与函数工具；原生压缩/搜索/生图接口或无法无损表示的字段会跳过该候选或明确报错。
   // 会话优先绑定到上次成功的具体 key（即使后续调整顺序），失败时尝试其他候选并在成功后改绑。
@@ -28,11 +30,12 @@
   // "takeoverRouting": {
   //   "enabled": true,
   //   "perProvider": false,
-  //   "provider": { "name": "高级供应商" },
+  //   "provider": { "id": "my-route", "name": "高级供应商" },
   //   "order": ["responses-main"],
   //   // protocol 只选择注册主协议。所有公开模型都可使用三个推理入口。
   //   "metadata": {
-  //     "coder": { "protocol": "responses", "name": "统一编程模型", "tool_call": true }
+  //     "coder": { "protocol": "responses", "name": "统一编程模型", "tool_call": true },
+  //     "assistant": { "targets": ["responses-main/coder", "chat"], "name": "助手" }
   //   }
   // },
 

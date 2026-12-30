@@ -13,7 +13,7 @@ import { failureTrace } from "./failure-trace.ts";
 import { FAILURE_BODY_LIMIT } from "./request-history.ts";
 import { SessionStore, hash } from "./session-store.ts";
 import { failureMessage } from "./diagnostics.ts";
-import { TAKEOVER_PROVIDER_ID, TAKEOVER_SYNTHETIC_KEY_ID, publicModelId, type TakeoverModelMetadata, type TakeoverRoutingConfig } from "./takeover-config.ts";
+import { TAKEOVER_SYNTHETIC_KEY_ID, applyTakeoverMappings, publicModelId, type TakeoverModelMetadata, type TakeoverRoutingConfig } from "./takeover-config.ts";
 import {
   TranslationError, collectStreamResponse, encodeInferenceRequest, encodeInferenceResponse, encodeStream, parseInferenceRequest,
   parseInferenceResponse, publicParts, streamEvents, nativeStream, type SseEvent, type CanonicalMessage, type CanonicalPart, type CanonicalRequest, type CanonicalResponse,
@@ -226,7 +226,7 @@ export function publicTakeoverModel(alias: string, metadata: Partial<TakeoverMod
   const { keys: _keys, headers: _headers, id: _id, provider: _provider, ...rest } = base;
   const merged: JsonObject = {
     ...rest,
-    ...(metadata ? Object.fromEntries(Object.entries(metadata).filter(([key, value]) => key !== "protocol" && value !== undefined)) : {}),
+    ...(metadata ? Object.fromEntries(Object.entries(metadata).filter(([key, value]) => key !== "protocol" && key !== "targets" && value !== undefined)) : {}),
     name: metadata?.name ?? (typeof rest.name === "string" && rest.name ? rest.name : alias),
     tool_call: metadata?.tool_call ?? rest.tool_call ?? true,
     provider: { npm: PROTOCOLS[protocol].npm },
@@ -306,14 +306,15 @@ export class TakeoverRouter {
     for (const provider of this.providers) for (const account of provider.accounts) for (const key of account.keys) if (key.length > 7) this.secrets.add(key);
     this.store = new SessionStore(options.stateDir);
     this.started = this.store.start();
+    const { id, name } = options.config.provider;
     this.descriptor = {
-      id: TAKEOVER_PROVIDER_ID,
-      name: options.config.provider.name ?? "高级供应商",
+      id,
+      name: name ?? "高级供应商",
       npm: PROTOCOLS.responses.npm,
       searches: false,
       manualModels: true,
       usage: false,
-      accounts: [{ keyId: TAKEOVER_SYNTHETIC_KEY_ID, authKey: TAKEOVER_PROVIDER_ID, ...(options.config.provider.name ? { name: options.config.provider.name } : {}) }],
+      accounts: [{ keyId: TAKEOVER_SYNTHETIC_KEY_ID, authKey: id, ...(name ? { name } : {}) }],
     };
   }
 
@@ -321,52 +322,53 @@ export class TakeoverRouter {
     this.catalogCache = undefined;
   }
 
-  private buildCatalog(signal?: AbortSignal, refresh = false, refreshCatalog = false) {
-    const build = (async () => {
-      const result = new Map<string, CatalogEntry>();
-      const providerOrder = [...this.providers];
-      const loaded = await Promise.all(providerOrder.map(async provider => {
-        const models = new Map<string, ModelMap>();
-        await Promise.all(provider.accounts.map(async account => {
-          try { models.set(account.keyId, await account.models(signal, refresh, refreshCatalog)); }
-          catch { /* Skip unavailable accounts for this build. */ }
-        }));
-        return { provider, models };
+  private async loadRoutes(signal?: AbortSignal, refresh = false, refreshCatalog = false) {
+    const routes = new Map<string, CatalogProvider[]>();
+    const loaded = await Promise.all(this.providers.map(async provider => {
+      const models = await Promise.all(provider.accounts.map(async account => {
+        try { return await account.models(signal, refresh, refreshCatalog); }
+        catch { return undefined; }
       }));
-      for (const { provider, models } of loaded) {
-        signal?.throwIfAborted();
-        const byAlias = new Map<string, CatalogProvider["accounts"]>();
-        for (const account of provider.accounts) {
-          const accountModels = models.get(account.keyId);
-          if (!accountModels) continue;
-          for (const [alias, model] of Object.entries(accountModels)) {
-            let entries = byAlias.get(alias);
-            if (!entries) byAlias.set(alias, entries = []);
-            entries.push({ account, model });
+      return { provider, models };
+    }));
+    for (const { provider, models } of loaded) {
+      signal?.throwIfAborted();
+      const byAlias = new Map<string, CatalogProvider>();
+      for (const [index, accountModels] of models.entries()) {
+        if (!accountModels) continue;
+        const account = provider.accounts[index];
+        for (const [sourceAlias, model] of Object.entries(accountModels)) {
+          let source = byAlias.get(sourceAlias);
+          if (!source) {
+            source = { provider, sourceAlias, accounts: [] };
+            byAlias.set(sourceAlias, source);
+            const alias = publicModelId(this.config, provider.id, sourceAlias);
+            const group = routes.get(alias);
+            if (group) group.push(source);
+            else routes.set(alias, [source]);
           }
-        }
-        for (const [sourceAlias, accounts] of byAlias) {
-          const alias = publicModelId(this.config, provider.id, sourceAlias);
-          let entry = result.get(alias);
-          if (!entry) {
-            const base = accounts[0].model;
-            const protocol = accounts[0].account.protocols[0];
-            const override = this.config.metadata.get(alias);
-            const publicProtocol = override?.protocol ?? protocol;
-            entry = { alias, protocol: publicProtocol, model: publicTakeoverModel(alias, override, base, publicProtocol), providers: [] };
-            result.set(alias, entry);
-          }
-          entry.providers.push({ provider, sourceAlias, accounts });
+          source.accounts.push({ account, model });
         }
       }
-      return result;
-    })();
-    return build;
+    }
+    return routes;
+  }
+
+  private resolveCatalog(routes: Map<string, CatalogProvider[]>) {
+    applyTakeoverMappings(this.config, routes);
+    const catalog = new Map<string, CatalogEntry>();
+    for (const [alias, providers] of routes) {
+      const first = providers[0].accounts[0];
+      const override = this.config.metadata.get(alias);
+      const protocol = override?.protocol ?? first.account.protocols[0];
+      catalog.set(alias, { alias, protocol, model: publicTakeoverModel(alias, override, first.model, protocol), providers });
+    }
+    return catalog;
   }
 
   private catalog(signal?: AbortSignal) {
     if (!this.catalogCache) {
-      const pending = this.buildCatalog(signal);
+      const pending = this.loadRoutes(signal).then(routes => this.resolveCatalog(routes));
       this.catalogCache = pending;
       pending.catch(() => { if (this.catalogCache === pending) this.catalogCache = undefined; });
     }
@@ -374,20 +376,20 @@ export class TakeoverRouter {
   }
 
   // An explicit refresh must not stall inference using the current routes.
-  private async refreshRoutes(signal?: AbortSignal, refreshCatalog = false) {
-    const catalog = await this.buildCatalog(signal, true, refreshCatalog);
+  private refreshRoutes(routes: Map<string, CatalogProvider[]>) {
+    const catalog = this.resolveCatalog(routes);
     this.catalogCache = Promise.resolve(catalog);
     return catalog;
   }
 
   async registration(signal: AbortSignal) {
-    const catalog = await this.buildCatalog(signal);
+    const catalog = this.resolveCatalog(await this.loadRoutes(signal));
     const models = Object.fromEntries([...catalog.entries()].map(([alias, entry]) => [alias, entry.model])) as ModelMap;
     return { models };
   }
 
   async models(signal?: AbortSignal) {
-    const catalog = await this.refreshRoutes(signal);
+    const catalog = this.refreshRoutes(await this.loadRoutes(signal, true));
     return Object.fromEntries([...catalog.entries()].map(([alias, entry]) => [alias, entry.model])) as ModelMap;
   }
 
@@ -446,7 +448,7 @@ export class TakeoverRouter {
     responseHeaders?: Record<string, string> | null; responseBody?: string | null;
   }) {
     if (!this.failureSink) return;
-    void this.failureSink.recordFailure(TAKEOVER_PROVIDER_ID, `${candidate.providerId}/${candidate.accountKeyId}:${candidate.keyHash}`, {
+    void this.failureSink.recordFailure(this.descriptor.id, `${candidate.providerId}/${candidate.accountKeyId}:${candidate.keyHash}`, {
       at: Date.now(), method: "POST", url: request.url,
       status: input.status ?? null, contentType: input.contentType ?? null,
       error: input.error,
@@ -512,7 +514,7 @@ export class TakeoverRouter {
     const suffix = match[1];
     if (request.method === "GET" && /^models(?:\/.*)?$/.test(suffix)) {
       const catalog = await this.catalog(request.signal);
-      return Response.json({ object: "list", data: [...catalog.keys()].map((id) => ({ id, object: "model", created: 0, owned_by: TAKEOVER_PROVIDER_ID })) }, { headers: { "cache-control": "no-store" } });
+      return Response.json({ object: "list", data: [...catalog.keys()].map((id) => ({ id, object: "model", created: 0, owned_by: this.descriptor.id })) }, { headers: { "cache-control": "no-store" } });
     }
     const routeProtocol = inferenceProtocol(suffix);
     if (!routeProtocol) return jsonError("responses", 400, "接管路由只支持 Responses、Chat Completions 和 Anthropic 消息推理", "unsupported_route");
@@ -811,13 +813,16 @@ export class TakeoverRouter {
   }
 
   async catalogSummary() {
-    const catalog = await this.refreshRoutes(undefined, true);
-    return Object.fromEntries([...catalog.entries()].map(([alias, entry]) => [alias, {
-      sourceAlias: entry.providers[0].sourceAlias,
-      providers: entry.providers.map((item) => item.provider.id),
-      protocols: [...new Set(entry.providers.flatMap((item) => item.accounts.flatMap(({ account }) => account.protocols)))],
-      protocol: entry.protocol,
+    // 补全需要原始模型，包括被同名映射替换掉的上游。
+    const routes = await this.loadRoutes(undefined, true, true);
+    const summary = Object.fromEntries([...routes].map(([alias, providers]) => [alias, {
+      sourceAlias: providers[0].sourceAlias,
+      providers: providers.map((item) => item.provider.id),
+      protocols: [...new Set(providers.flatMap((item) => item.accounts.flatMap(({ account }) => account.protocols)))],
+      protocol: this.config.metadata.get(alias)?.protocol ?? providers[0].accounts[0].account.protocols[0],
     }]));
+    this.refreshRoutes(routes);
+    return summary;
   }
 
   async retire() {

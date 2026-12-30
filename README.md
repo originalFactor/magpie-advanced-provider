@@ -206,7 +206,7 @@ NewAPI / AnyRouter 必须填写 `balance_key`。填用户 ID 时写成 JSON：
 
 ## 接管路由
 
-开启后只向 Magpie 注册一个供应商 `advanced-provider`，默认按优先级调度上游。
+开启后只向 Magpie 注册一个供应商，默认按优先级调度上游。在「路由管理 → 对外声明」中可修改公开供应商 ID 和名称。ID 留空时使用 `advanced-provider`，开启接管时须与所有上游供应商 ID 不同。修改后，请同步更新客户端使用的模型前缀，例如 `my-route/coder`。
 
 ```jsonc
 {
@@ -214,13 +214,20 @@ NewAPI / AnyRouter 必须填写 `balance_key`。填用户 ID 时写成 JSON：
   "takeoverRouting": {
     "enabled": true,
     "perProvider": false,
-    "order": ["main", "backup"]
+    "provider": { "id": "my-route", "name": "高级供应商" },
+    "order": ["main", "backup"],
+    "metadata": {
+      "assistant": { "targets": ["main/coder", "chat"], "name": "助手" }
+    }
   }
 }
 ```
 
-- 默认合并同名模型。开启「路由管理 → 分供应商路由」（`perProvider: true`）后，分别提供 `main/coder`、`backup/coder` 等模型，只在指定供应商内尝试账号和 key。页面隐藏路由优先级，关闭后恢复原顺序。
-- `metadata` 按完整公开模型 ID 匹配，例如 `main/coder`。
+在「路由管理 → 对外声明 → 别名映射」中输入公开模型 ID，点击「添加映射」。表格只显示手动添加的映射和覆盖。目标输入框可补全已配置和已发现的模型，回车添加标签，点击上箭头可前移目标。
+
+- 默认合并同名模型。开启「分供应商路由」（`perProvider: true`）后，自动公开 `main/coder`、`backup/coder` 等模型。页面隐藏路由优先级，关闭后恢复原顺序。
+- 两种模式都支持混合映射。示例中的 `my-route/assistant` 先尝试 `main` 的 `coder`，失败后尝试所有提供 `chat` 的上游。首个可用目标提供默认元数据，手动设置的名称等字段优先。
+- 留空映射目标可单独覆盖同名公开模型的元数据，例如 `main/coder`。删除表格行可恢复自动声明。
 - 同一会话优先使用上次成功的 key。
 - 协议不同时会转换请求，常见文本、图像与函数工具调用支持。
 - 失败时按顺序尝试下一候选。

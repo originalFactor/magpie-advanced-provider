@@ -23,10 +23,11 @@ async function withMock(t: test.TestContext, handler: typeof fetch) {
 }
 
 async function host(options: ProviderOptions) {
-  const hooks = await runtimeHooks(0, { client: { auth: { set: async () => {} } } }, options);
+  const keys = new Map<string, string>();
+  const hooks = await runtimeHooks(0, { client: { auth: { set: ({ path, body }) => keys.set(path.id, body.key) } } }, options);
   const cfg: Record<string, any> = {};
   await hooks.config(cfg);
-  const loader = await hooks.auth.loader(async () => ({ type: "api", key: "advanced-provider:takeover:takeover", metadata: { autocompact: { keyId: "takeover" } } }));
+  const loader = await hooks.auth.loader(async () => ({ type: "api", key: keys.get(hooks.auth.provider) }));
   return { hooks, cfg, loader };
 }
 
@@ -76,7 +77,7 @@ test("分供应商路由隔离同名模型、保留上游别名并限制失败�
     return Response.json({ id: "r", object: "response", status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: "ok" }] }] });
   });
   const runtimeOptions = options({
-    takeoverRouting: { enabled: true, perProvider: true, order: ["b", "a"],
+    takeoverRouting: { enabled: true, provider: { id: "my-route" }, perProvider: true, order: ["b", "a"],
       metadata: { coder: { name: "共享" }, "b/coder": { name: "乙模型" } } },
     providers: {
       a: { protocol: "responses", baseURL: "https://a.example/v1", key: "ka", models: { coder: { id: "a-real" } } },
@@ -85,7 +86,10 @@ test("分供应商路由隔离同名模型、保留上游别名并限制失败�
   });
   t.after(() => retireRuntime(runtimeOptions));
   const { cfg, loader } = await host(runtimeOptions);
-  const models = cfg.provider["advanced-provider"].models;
+  assert.deepEqual(Object.keys(cfg.provider), ["my-route"]);
+  const models = cfg.provider["my-route"].models;
+  const list = await (await loader.fetch(loader.baseURL + "/models")).json();
+  assert.deepEqual(list.data.map((model: { owned_by: string }) => model.owned_by), ["my-route", "my-route", "my-route"]);
   assert.deepEqual(Object.keys(models), ["a/coder", "b/coder", "b/org/model"]);
   assert.notEqual(models["a/coder"].name, "共享");
   assert.equal(models["b/coder"].name, "乙模型");
@@ -108,6 +112,45 @@ test("分供应商路由隔离同名模型、保留上游别名并限制失败�
   const nested = await send("b/org/model");
   assert.equal((await nested.json()).model, "b/org/model");
   assert.equal(calls.at(-1)?.[2], "org/model");
+});
+
+test("两种路由模式都可混用指定和聚合目标，首项决定声明，重合目标只尝试一次", async t => {
+  const calls: string[] = [];
+  await withMock(t, async (url, init) => {
+    const model = JSON.parse(String(init?.body)).model;
+    calls.push(`${new URL(String(url)).host}/${model}`);
+    if (model !== "fallback") return Response.json({ error: { message: "down" } }, { status: 503 });
+    return Response.json({ id: "r", object: "response", status: "completed", output: [] });
+  });
+  for (const perProvider of [false, true]) {
+    const config = options({ takeoverRouting: { enabled: true, perProvider, metadata: {
+      assistant: { targets: ["b/coder", "coder", "a/org/other"], tool_call: false },
+      combined: { targets: ["coder"], name: "自定义" },
+      missing: { targets: ["none"] },
+      [perProvider ? "a/coder" : "coder"]: { targets: ["a/org/other"] },
+    } }, providers: {
+      a: { baseURL: "https://a.example/v1", key: "ka", models: { coder: { id: "a-real", name: "甲" }, "org/other": { id: "fallback", name: "备用" } } },
+      b: { protocol: "chat", baseURL: "https://b.example/v1", key: "kb", models: { coder: { id: "b-real", name: "乙", reasoning: true, limit: { context: 8192 } } } },
+    } });
+    t.after(() => retireRuntime(config));
+    const { cfg, hooks, loader } = await host(config);
+    const models = cfg.provider["advanced-provider"].models;
+    assert.equal(models.assistant.name, "乙");
+    assert.equal(models.assistant.provider.npm, "@ai-sdk/openai-compatible");
+    assert.equal(models.assistant.limit.context, 8192);
+    assert.equal(models.assistant.reasoning, true);
+    assert.equal(models.assistant.tool_call, false);
+    assert.equal(models.assistant.targets, undefined);
+    assert.equal(models.combined.name, "自定义");
+    assert.equal(models.combined.provider.npm, "@ai-sdk/openai");
+    assert.equal(models.missing, undefined);
+    assert.equal(models[perProvider ? "a/coder" : "coder"].name, "备用");
+    assert.equal((await hooks.provider.models({ models })).assistant.name, "乙");
+    const response = await loader.fetch(loader.baseURL + "/responses", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "assistant", input: "hi", stream: false }) });
+    assert.equal((await response.json()).model, "assistant");
+    assert.deepEqual(calls.splice(0), ["b.example/b-real", "a.example/a-real", "a.example/fallback"]);
+  }
 });
 
 test("首选 key 精确到池中的单把密钥，失败后回退并在成功后改绑", async (t) => {
@@ -311,7 +354,7 @@ test("previous_response_id 使用公开会话历史而不依赖上游响应 ID",
 test("接管配置校验拒绝非顶层位置、保留 ID 和非法元数据", async (t) => {
   await withMock(t, async () => new Response("", { status: 500 }));
   assert.throws(() => prepareRuntime({ takeoverRouting: { enabled: true }, templates: { t: { takeoverRouting: {} } }, providers: {} }), /只能配置在顶层/);
-  assert.throws(() => prepareRuntime({ takeoverRouting: { enabled: true }, providers: { "advanced-provider": { baseURL: "https://a.example/v1", key: "k", models: [] } } }), /保留/);
+  assert.throws(() => prepareRuntime({ takeoverRouting: { enabled: true }, providers: { "advanced-provider": { baseURL: "https://a.example/v1", key: "k", models: [] } } }), /advanced-provider.*重复/);
   assert.throws(() => prepareRuntime({ takeoverRouting: { enabled: true, metadata: { m: { protocol: "bad" } } }, providers: {} }), /protocol/);
   assert.throws(() => prepareRuntime({ takeoverRouting: { enabled: true, metadata: { m: { keys: ["x"] } } }, providers: {} }), /不是支持/);
   assert.doesNotThrow(() => prepareRuntime({ takeoverRouting: { enabled: false }, providers: { "advanced-provider": { baseURL: "https://a.example/v1", key: "k", models: ["m"] } } }));
@@ -516,13 +559,13 @@ test("接管路由失败记录覆盖 network/http/mid-response 并脱敏", async
     return new Response(new ReadableStream({ start(controller) { for (const chunk of chunks) controller.enqueue(encoder.encode(chunk)); controller.close(); } }), { status: 200, headers: { "content-type": "text/event-stream" } });
   });
   const historyFile = join(directory, "request-history", "requests.sqlite");
-  const runtime = prepareRuntime(options({ providers: {
+  const runtime = prepareRuntime(options({ takeoverRouting: { enabled: true, provider: { id: "public-route" } }, providers: {
     a: { protocol: "responses", baseURL: "https://a.example/v1", key: "secret-key-a", models: { coder: { id: "a-real" } } },
     b: { protocol: "responses", baseURL: "https://b.example/v1", key: "secret-key-b", models: { coder: { id: "b-real" } }, retry: { maxRetries: 1, initialDelayMs: 0 } },
     c: { protocol: "responses", baseURL: "https://c.example/v1", key: "secret-key-c", models: { coder: { id: "c-real" } } },
   } }), { requestHistoryFile: historyFile });
   t.after(() => runtime.retire());
-  const response = await runtime.forward("advanced-provider", "takeover", new Request("http://127.0.0.1/internal/providers/advanced-provider/accounts/takeover/v1/responses", {
+  const response = await runtime.forward("public-route", "takeover", new Request("http://127.0.0.1/internal/providers/public-route/accounts/takeover/v1/responses", {
     method: "POST", headers: { "content-type": "application/json", authorization: "Bearer client-token" },
     body: JSON.stringify({ model: "coder", input: "hi", stream: true }),
   }));
@@ -530,13 +573,13 @@ test("接管路由失败记录覆盖 network/http/mid-response 并脱敏", async
   const body: any = await response.json();
   assert.equal(body.error.message, "quota exhausted [REDACTED]");
   const failures = await runtime.failures!();
-  const takeover = failures.filter((item) => item.providerId === "advanced-provider");
+  const takeover = failures.filter((item) => item.providerId === "public-route");
   const kinds = new Set(takeover.map((item) => item.error));
   for (const kind of ["network_error", "http_error", "sse_error", "upstream_failed"]) assert.ok(kinds.has(kind), `missing ${kind}`);
   for (const failure of takeover) {
     assert.match(failure.accountId, /^(a|b|c)\/key-1:[0-9a-f]+$/);
     assert.equal(failure.method, "POST");
-    assert.match(failure.url, /internal\/providers\/advanced-provider\/accounts\/takeover\/v1\/responses$/);
+    assert.match(failure.url, /internal\/providers\/public-route\/accounts\/takeover\/v1\/responses$/);
     assert.equal(failure.inboundHeaders?.authorization, "[REDACTED]");
     assert.equal(JSON.parse(failure.inboundBody!).model, "coder");
     assert.equal(failure.requestHeaders?.authorization, "[REDACTED]");

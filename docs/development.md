@@ -268,7 +268,7 @@ return (await response.json()).balance;
 
 ## 接管路由
 
-`takeoverRouting.enabled` 为 `true` 时，只向 Magpie 注册固定 ID 为 `advanced-provider` 的一个供应商和一个合成账号。接管路由配置位于顶层；关闭后恢复每个供应商独立注册。`providers` 中不能使用 `advanced-provider` 作为 ID。
+顶层 `takeoverRouting.enabled` 为 `true` 时，只向 Magpie 注册一个供应商和一个合成账号。`takeoverRouting.provider.id` 默认为 `advanced-provider`，须以小写字母或数字开头，后续可使用小写字母、数字、`_` 和 `-`。开启接管时，公开 ID 不能与 `providers` 中的键重复。关闭后恢复每个供应商独立注册。
 
 ```jsonc
 {
@@ -276,10 +276,11 @@ return (await response.json()).balance;
   "takeoverRouting": {
     "enabled": true,
     "perProvider": false,
-    "provider": { "name": "高级供应商" },
+    "provider": { "id": "my-route", "name": "高级供应商" },
     "order": ["main", "backup"],
     "metadata": {
-      "coder": { "protocol": "chat", "name": "统一编程模型", "tool_call": true }
+      "coder": { "protocol": "chat", "name": "统一编程模型", "tool_call": true },
+      "assistant": { "targets": ["main/coder", "chat"], "name": "助手" }
     }
   }
 }
@@ -288,7 +289,9 @@ return (await response.json()).balance;
 - `perProvider` 默认为 `false`，合并所有启用供应商的同名模型。开启后按 `providers` 定义顺序公开 `供应商 ID/模型别名`，保留并忽略 `order`，页面隐藏路由优先级。每次请求只使用指定供应商的账号和 key。例如 `main/org/coder` 对应 `main` 的 `org/coder`，转发时使用该模型的 `id` 或原别名。
 - 省略 `models` 的供应商只贡献成功发现的模型。某个供应商发现失败不影响其他供应商。`models.keys` 只限制账号能否接模型，不改变公开清单。
 - `order` 只排序整个供应商；未列出的启用供应商按 `providers` 定义顺序追加，未知或重复条目忽略。
-- `metadata` 按完整公开模型 ID 覆盖字段，例如分供应商模式下使用 `main/coder`。未覆盖的协议、名称、能力、模态、限额取首个候选的声明。没有候选的覆盖保留但暂不生效。
+- `metadata` 的键是完整公开模型 ID。省略 `targets` 时仅覆盖同名公开模型的声明。指定 `targets` 时创建或替换该 ID 的路由，分供应商模式也保留自定义 ID。
+- `targets` 为有序非空字符串数组。两种模式下都先按 `供应商 ID/上游别名` 精确匹配，未命中时按完整上游别名聚合同名模型。目标只引用原始上游，支持带 `/` 的模型名。聚合目标沿用当前供应商顺序，同一供应商的同一别名只展开一次。
+- 按目标顺序跳过缺失项，首个可用目标的首个候选提供协议、名称、能力、模态和限额，当前公开 ID 的手动覆盖优先。所有目标都缺失时保留配置，暂不注册该 ID。
 - 服务展开候选的顺序：`order` 中的供应商 → 供应商账号配置顺序 → 账号池中的 key 顺序。一把具体 key 是一次尝试；同一把 key 内继续尝试多个地址和重试。接管模式由路由层选择 key，账号池不再自行换 key。
 - 会话优先固定到上次成功终态响应的具体 key（供应商、账号、key 摘要和目标模型身份）。即使调整顺序，下次仍先试这把 key；失败后按优先级尝试其他候选。全部失败不改绑；删除 key、账号、供应商或改变目标模型身份会使旧绑定失效。无会话标识的请求不绑定。
 - 注册时保留主协议的 `npm`，在模型顶层 `also` 列出另外两个 AI SDK 包名，供应商启用 `passthrough`。静态注册、自动发现和账号模型刷新使用同一声明。
@@ -298,7 +301,7 @@ return (await response.json()).balance;
 - 任一候选返回网络错误、非 2xx 或请求无法转换时，尝试下一候选。
 - 上游返回 2xx 后，接管路由先读取并缓冲上游 SSE，只有收到终态才提交会话并一次性返回公开流/响应；首次成功前不向客户端发送半截响应。流在终态前报错时，把已经收集的 assistant 文本、推理和工具调用追加到下一轮输入；同一 key 的原地重试次数沿用 `retry.sameKeyRetries` 及账号类型覆盖规则，`retry.pool.switchKeyRetries` 省略时尝试全部 key，设为 `0` 只使用当前 key，预算耗尽后按顺序切换下一个候选。
 - 无法恢复时返回最后一次失败详情：优先上游 `error.message`，没有时返回 HTTP 状态码（`Upstream returned HTTP <status>`）或连接错误类型/码，消息在返回前脱敏。
-- 接管模式的候选网络错误、非 2xx、mid-response 错误、每次重试和最终失败都会写入失败记录，`providerId` 为 `advanced-provider`，`accountId` 为 `底层供应商/账号:keyHash`；请求头、响应体和错误消息按凭据脱敏，取消的请求不记录。
+- 接管模式的候选网络错误、非 2xx、mid-response 错误、每次重试和最终失败都会写入失败记录，`providerId` 为公开供应商 ID，`accountId` 为 `底层供应商/账号:keyHash`。请求头、响应体和错误消息按凭据脱敏，取消的请求不记录。
 - 失败记录按入站请求、出站请求、上游响应、网关响应分阶段展示。入站保留协议转换前的请求，出站记录实际尝试的上游地址、请求头与改写后的正文。流式响应按应用层数据记录，网关返回的内容在流结束时写回同一请求的所有失败记录。网络未建连、网关提前拒绝或历史记录缺失的阶段显示为未记录。
 - 失败记录最多保留最近 500 条且合计不超过 32 MiB；请求头与响应头各截断到 32 KiB，请求体与响应体各截断到 64 KiB；页面默认读取最近 100 条，最多读取 500 条。SQLite 页缓存限制为 4 MiB，其余数据库页通过操作系统 mmap 按需映射。
 - 每个候选使用目标供应商自己的超时、重试和地址 fallback。失败尝试可能已在上游产生副作用，切换可能导致重复执行或计费。

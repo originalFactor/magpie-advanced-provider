@@ -71,6 +71,8 @@ export const TagList = defineComponent({
     label: { type: String, required: true },
     items: { type: Array as PropType<string[]>, required: true },
     choices: Object as PropType<Record<string, string>>,
+    list: String,
+    reorderable: Boolean,
     placeholder: String,
     onChange: { type: Function as PropType<(items: string[]) => void>, required: true },
   },
@@ -86,6 +88,11 @@ export const TagList = defineComponent({
       draft.value = "";
       if (next.length !== props.items.length) props.onChange(next);
     }
+    function moveEarlier(index: number) {
+      const next = [...props.items];
+      [next[index - 1], next[index]] = [next[index], next[index - 1]];
+      props.onChange(next);
+    }
     return () => h("div", { class: "tag-list" },
       h("div", { class: "tag-items" },
         ...Object.entries(props.choices ?? {}).map(([id, title]) => {
@@ -95,13 +102,16 @@ export const TagList = defineComponent({
           }, selected ? h(Icon, { name: "check", size: 13 }) : null, title);
         }),
         ...props.items.map((item, index) => props.choices && Object.hasOwn(props.choices, item) ? null :
-          h("span", { class: "tag-item", key: index }, h("span", {}, item),
+          h("span", { class: "tag-item", key: item }, h("span", {}, item),
+            props.reorderable && index > 0 ? h(Button, { variant: "ghost", size: "icon-xs", title: "前移", "aria-label": "前移 " + props.label + " " + item,
+              onClick: () => moveEarlier(index),
+            }, h(Icon, { name: "up", size: 13 })) : null,
             h(Button, { variant: "ghost", size: "icon-xs", "aria-label": "移除 " + props.label + " " + item,
               onClick: () => props.onChange(props.items.filter((_, i) => i !== index)),
             }, h(Icon, { name: "close", size: 13 }))))),
       h("div", { class: "row" },
         h(Input, {
-          type: "text", value: draft.value, "aria-label": props.label, placeholder: props.placeholder ?? "输入后回车，或粘贴多项",
+          type: "text", value: draft.value, list: props.list, "aria-label": props.label, placeholder: props.placeholder ?? "输入后回车，或粘贴多项",
           autocomplete: "off", spellcheck: "false",
           onInput: (e: Event) => { draft.value = (e.target as HTMLInputElement).value; },
           onChange: (e: Event) => add((e.target as HTMLInputElement).value),

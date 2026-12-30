@@ -28,7 +28,7 @@ import { FailureTrace, failureTrace } from "./failure-trace.ts";
 import { RequestHistoryStore, type FailureHistoryRecord, type RequestHistoryBucket } from "./request-history.ts";
 import type { CheckinResult } from "./checkin/types.ts";
 import type { JsonObject, Protocol } from "./types.ts";
-import { TAKEOVER_PROVIDER_ID, TAKEOVER_SYNTHETIC_KEY_ID, parseTakeoverRouting, effectiveRouteOrder, publicModelId, takeoverStateDir } from "./takeover-config.ts";
+import { applyTakeoverMappings, parseTakeoverRouting, effectiveRouteOrder, publicModelId, takeoverStateDir } from "./takeover-config.ts";
 import { TakeoverRouter, jsonError, publicTakeoverModel, type TakeoverProviderView } from "./takeover-router.ts";
 
 const checkinCron = globalThis.AutocompactCheckinCron;
@@ -279,8 +279,8 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
   const expanded = new Map<string, ProviderAccount[]>();
   const configs = mergeProviders(options, expanded);
   const takeoverConfig = parseTakeoverRouting(options.takeoverRouting);
-  if (takeoverConfig.enabled && configs.some((config) => config.id === TAKEOVER_PROVIDER_ID)) {
-    throw new Error(`接管路由使用保留的供应商 ID ${TAKEOVER_PROVIDER_ID}，请修改该供应商的 ID`);
+  if (takeoverConfig.enabled && configs.some((config) => config.id === takeoverConfig.provider.id)) {
+    throw new Error(`公开供应商 ID ${takeoverConfig.provider.id} 与上游供应商重复，请修改其中一个 ID`);
   }
   const registry: TelegramAccounts | undefined = options.telegramAccounts;
   const checkinHandlers = new Map<string, ProviderCheckin>();
@@ -417,7 +417,7 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
     });
     takeoverRouter = new TakeoverRouter({ config: takeoverConfig, providers: views, stateDir: takeoverStateDir(), failureSink: requestHistory });
     const router = takeoverRouter;
-    providers.set(TAKEOVER_PROVIDER_ID, {
+    providers.set(router.descriptor.id, {
       descriptor: router.descriptor,
       registration: (signal) => router.registration(signal),
       models: (_keyId, signal) => router.models(signal),
@@ -843,18 +843,24 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
     if (automatic) {
       registrationShape = JSON.stringify({ takeover: true, perProvider: takeoverConfig.perProvider, provider: takeoverConfig.provider, order, metadata: Object.fromEntries(takeoverConfig.metadata), providers: providerShape });
     } else {
-      const publicCatalog: Record<string, ModelConfig> = {};
+      const routes = new Map<string, { provider: { id: string }; sourceAlias: string; model: ModelConfig; protocol: Protocol }[]>();
       for (const id of order) {
         const entry = entries.find((item) => item.id === id)!;
         for (const [sourceAlias, model] of Object.entries(entry.accounts[0].settings.models)) {
-          const alias = publicModelId(takeoverConfig, id, sourceAlias);
-          if (Object.hasOwn(publicCatalog, alias)) continue;
           const first = entry.accounts.find(({ account }) => model.keys === undefined || (Array.isArray(model.keys) ? model.keys : [model.keys]).includes(account.keyId));
           if (!first) continue;
-          const protocol = first.settings.protocol;
-          const override = takeoverConfig.metadata.get(alias);
-          publicCatalog[alias] = publicTakeoverModel(alias, override, model, override?.protocol ?? protocol);
+          const alias = publicModelId(takeoverConfig, id, sourceAlias);
+          const source = { provider: entry, sourceAlias, model, protocol: first.settings.protocol };
+          const group = routes.get(alias);
+          if (group) group.push(source);
+          else routes.set(alias, [source]);
         }
+      }
+      applyTakeoverMappings(takeoverConfig, routes);
+      const publicCatalog: Record<string, ModelConfig> = Object.create(null);
+      for (const [alias, [first]] of routes) {
+        const override = takeoverConfig.metadata.get(alias);
+        publicCatalog[alias] = publicTakeoverModel(alias, override, first.model, override?.protocol ?? first.protocol);
       }
       registrationShape = JSON.stringify({ takeover: true, provider: takeoverConfig.provider, catalog: publicCatalog });
     }
@@ -903,7 +909,7 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
     hasAccount: (id, keyId) => providers.get(id)?.hasAccount(keyId) ?? false,
     usage: (id, keyId, force) => run(id, p => p.usage(keyId, force)),
     checkin: (id, keyId, provider) => run(id, p => p.checkin(keyId, provider)),
-    overview: async () => (await Promise.all([...providers.entries()].filter(([id]) => id !== TAKEOVER_PROVIDER_ID).map(async ([providerId, runtime]) =>
+    overview: async () => (await Promise.all([...providers.entries()].filter(([id]) => id !== takeoverRouter?.descriptor.id).map(async ([providerId, runtime]) =>
       (await runtime.overview()).map((account) => ({ providerId, providerName: runtime.descriptor.name, ...account }))))).flat(),
     failures: async () => requestHistory ? requestHistory.readFailures() : [],
     forward: (id, keyId, request) => {
