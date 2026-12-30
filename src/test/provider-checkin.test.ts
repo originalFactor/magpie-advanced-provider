@@ -401,6 +401,70 @@ test("credential reaches custom code independently and is redacted including Bea
   assert.equal((await runtime.checkin("b", "key-1")).message, "b:2");
 });
 
+test("check-in balance queries reuse custom configuration and isolate the current account or pool", async t => {
+  const calls: string[] = [];
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init: UpstreamInit = {}) => {
+    const url = new URL(String(input));
+    assert.equal(url.href, "https://checkin.example/v1/wallet");
+    const headers = new Headers(init.headers);
+    assert.equal(headers.get("x-custom"), "kept");
+    assert.equal(headers.get("cookie"), null);
+    assert.equal(init.protocol, "http1.1");
+    assert.deepEqual(init.tls, { rejectUnauthorized: false });
+    assert.equal(init.redirect, "error");
+    const authorization = headers.get("authorization")!;
+    calls.push(authorization);
+    return Response.json({ balance: authorization === "Bearer wallet-one" ? 3 : 7 });
+  });
+  const runtime = prepareRuntime({ providers: { checkin: { ...base,
+    key: [{ id: "one", key: "model-one", balance_key: "wallet-one", cred: "checkin-one" },
+      { id: "pool", keys: ["model-two", "model-three"], balance_key: "wallet-pool", cred: "checkin-pool" }],
+    headers: { "x-custom": "kept" }, http1Only: true, rejectUnauthorized: false,
+    balance: code('return (await (await ctx.fetch("wallet")).json()).balance;'),
+    checkin: code('const before = await ctx.queryBalance(); const after = await ctx.queryBalance(); return { outcome: "done", message: before + ":" + after };'),
+  } } });
+  t.after(() => runtime.retire());
+  assert.deepEqual(calls, [], "balance is queried only when the script requests it");
+  assert.deepEqual(await runtime.checkin("checkin", "one"), { outcome: "done", message: "3:3" });
+  assert.deepEqual(await runtime.checkin("checkin", "pool"), { outcome: "done", message: "7:7" });
+  assert.deepEqual(calls, ["Bearer wallet-one", "Bearer wallet-one", "Bearer wallet-pool", "Bearer wallet-pool"]);
+});
+
+test("check-in balance queries reject unavailable or incomplete results and redact balance credentials", async () => {
+  const checkin = code('try { await ctx.queryBalance(); return { outcome: "done" }; } catch (error) { return { outcome: "failed", message: error.message }; }');
+  for (const balance of [false, code("return 1;")]) {
+    const result = await createProviderCheckin({ ...base, balance, checkin })();
+    assert.equal(result.outcome, "failed");
+    assert.match(result.message!, /未配置可用的余额查询/);
+  }
+  const config = { ...base, checkin, key: { keys: [
+    { key: "model-one", balance_key: "wallet-one" }, { key: "model-two", balance_key: "wallet-secret" },
+  ] }, balance: code('if (ctx.key === "wallet-secret") throw new Error(ctx.key); return 3;') };
+  const partial = await createProviderCheckin(config)();
+  assert.equal(partial.outcome, "failed");
+  assert.match(partial.message!, /部分成功/);
+  const failed = await createProviderCheckin({ ...config, key: { key: "model", balance_key: "wallet-secret" } })();
+  assert.equal(failed.outcome, "failed");
+  assert.doesNotMatch(failed.message!, /wallet-secret/);
+});
+
+test("check-in balance queries share the check-in deadline and cancel outstanding balance requests", async t => {
+  let requestSignal: AbortSignal;
+  t.mock.method(globalThis, "fetch", async (_input: RequestInfo | URL, init: RequestInit) => {
+    requestSignal = init.signal!;
+    return new Promise<Response>((_resolve, reject) => {
+      requestSignal.addEventListener("abort", () => reject(requestSignal.reason), { once: true });
+    });
+  });
+  const result = await createProviderCheckin({ ...base, key: { key: "model", balance_key: "wallet" },
+    balance: code('await ctx.fetch("wallet"); return 3;'),
+    checkin: code('await ctx.queryBalance(); return { outcome: "done" };', 100),
+  })();
+  assert.equal(result.outcome, "failed");
+  assert.match(result.message!, /超时/);
+  assert.equal(requestSignal!.aborted, true);
+});
+
 test("inline code awaits fetch with configured credentials, never host saved auth", async (t) => {
   let requests = 0;
   mockFetch(t, async (req, init) => {

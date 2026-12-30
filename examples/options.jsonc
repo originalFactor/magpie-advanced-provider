@@ -94,7 +94,7 @@
       // 普通余额令牌直接填写字符串；NewAPI / AnyRouter 需要用户 ID 时编码为 JSON 字符串：
       // "key": { "key": "replace-with-provider-key", "cred": "associated-credential",
       //   "balance_key": "{\"key\":\"replace-with-system-token\",\"user_id\":12345}" },
-      // JSON 内 user_id 可省略；填写时为正安全整数或数字字符串。NewAPI / AnyRouter 不回退模型 key。
+      // JSON 内 user_id 可省略；填写时为正安全整数或数字字符串。NewAPI / AnyRouter 只使用系统访问令牌。
       // 池级 balance_key 优先于池内绑定；留空或省略时逐 key 使用池内绑定的 balance_key 或 API key。
       // 供应商、默认模板和引用模板不配置独立 balance_key；多个余额令牌分别绑定对应账号或池内密钥。
       // 启用签到时用对象绑定凭据，例如 { "id": "primary", "key": "replace-with-key", "cred": "replace-with-web-token-or-cookie" }。
@@ -258,6 +258,13 @@
       // apikey.casa 每日签到使用对应 key 对象的 cred（网页 refresh token）；首次签到及明确 401 时获取/续期 access token，轮换令牌写入私有状态目录下的 checkin/：
       // "checkin": { "type": "preset", "preset": "apikey-casa", "timeoutMs": 15000 },
       // 查询同源 /api/v1/redeem/checkin，未签到且有奖励时领取。请求省略推理认证和 Cookie。轮换后的 refresh token 回写到对应 cred。
+      // 12ZX 签到、维持并续期公益站余额：cred 填官网 Cookie，key 填关联公益站账号的 API key，balance_key 填公益站系统访问令牌。
+      // "balance": { "type": "preset", "preset": "newapi" },
+      // 复用 NewAPI 余额预设，查询 /api/user/self 并以 quota / 500000 换算美元余额；签到通过 ctx.queryBalance() 使用此配置。
+      // targetBalance 为目标余额（$）；达到目标跳过兑换，低于目标按差额兑换可用算力，省略则兑换全部可用算力。
+      // 每次执行都续期尚未过期的公益余额 24 小时；首次使用前运行 pnpm exec patchright install chromium 安装 Turnstile 验证浏览器。
+      // "checkin": { "type": "preset", "preset": "12zx", "targetBalance": 20, "timeoutMs": 120000 },
+      // "checkinCron": "5 0,12 * * *",
       // Zenshi 每日签到和点数宝箱：对应 key 对象的 cred 填写网页 Cookie（zenshi_session=…），仅向 https://zenshi.cc.cd 发送会话 Cookie；签到前校验已连接平台账户和今日状态，提交后回读确认，再开启最多 20 次免费机会。不购买机会；每个签到/宝箱提交均有北京时间自然日防重标记，结果未知时不重发；API Key 登录不支持。
       // "checkin": { "type": "preset", "preset": "zenshi", "timeoutMs": 15000 },
       // OmniAI 使用对应 key 对象的 cred（refresh token），自动获取并续期 access token，令牌对写入私有状态目录下的 checkin/：
@@ -267,9 +274,10 @@
       // 固定访问 https://openminds.one 的 /api/v1/auth/refresh、/claim/api/status、/claim/api/daily；仅活动开启、今日未领且可补金额至少 $0.01 时提交一次。
       // 结果不明时只回读状态确认。轮换后的 refresh token 回写到对应 cred。
       // "checkin": { "type": "preset", "preset": "openminds", "timeoutMs": 15000 },
-      // 12ZX 每日签到并兑换公益站额度：首个 baseURL 须为 12zx.net；对应 key 对象的 cred 填 12zx.net 官网 Cookie（不是 sk- 模型令牌）。
+      // 12ZX 签到并兑换公益站额度：首个 baseURL 须为 12zx.net；对应 key 对象的 cred 填 12zx.net 官网 Cookie（不是 sk- 模型令牌）。
       // 先判断今日是否已签到，再提交一次 /api/users/me/checkin，随后调用 /api/user/exchange 兑换 public-ai；兑换带 requestId 并落盘，结果未知时不重复扣减。
-      // "checkin": { "type": "preset", "preset": "12zx", "timeoutMs": 15000 },
+      // 配置 balance_key 后还会续期公益余额，安装 Chromium 的步骤见 docs/checkin.md。
+      // "checkin": { "type": "preset", "preset": "12zx", "timeoutMs": 120000 },
       // Jarvis 每日签到：首个 baseURL 须为 https://jarvisai.to；对应 key 对象的 cred 填网页 refresh token（与 xingchi 等 Sub2API 预设相同）。
       // 先读 /perks/api/status，未签时提交 /perks/api/checkin；不可用时回退 /api/checkin/status 与 /api/checkin。access token 过期或 401 时用 /api/v1/auth/refresh 续期并保存轮换令牌对。
       // "checkin": { "type": "preset", "preset": "jarvis", "timeoutMs": 15000 },
@@ -288,7 +296,7 @@
       // "checkin": { "type": "code", "source": "if (!ctx.telegram) return { outcome: 'failed' }; const peer = '@example_checkin_bot'; const sent = await ctx.telegram.sendMessage(peer, '/checkin'); const reply = await ctx.telegram.waitForReply(peer, sent.id); return { outcome: reply.text === '今日签到成功' ? 'claimed' : 'failed' };", "timeoutMs": 15000 },
       // ctx 提供 id/baseURL/baseURLs/protocol/key/keys/credential/refreshToken/headers/provider/signal/fetch；签到请求通过 wafer-ts 自动处理 ACW、阿里云 WAF、Baxia 与 Cloudflare 挑战。
       // 阿里云 WAF 验证码由本地 happy-dom 求解，求解请求读取 HTTPS_PROXY/HTTP_PROXY/ALL_PROXY 与 NO_PROXY；Cloudflare 浏览器求解需在运行环境安装 patchright 和 Chromium。
-      // Turnstile 独立 token 求解不属于 wafer-ts 接口。
+      // 独立 Turnstile token 使用 wafer-ts 的 createPatchrightTurnstileSolver().solve() 获取，再按站点要求随请求提交。
       // 自定义 ctx.refreshToken 来自配置（省略为空字符串），刷新与持久化由自定义代码负责。
       // 经过 wafer-ts 时忽略 headers 和 checkin.headers；ctx.fetch 保留显式传入的请求头，需要 API key 时传 headers: ctx.headers。
       // 仅使用首个地址，不逐 key 签到；检测到 WAF 挑战后 wafer-ts 自动求解并重放原请求。

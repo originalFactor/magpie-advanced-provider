@@ -3,7 +3,7 @@
 ## 环境要求
 
 - Node.js 22.13+ 与 npm。
-- 从 npm 安装 `wafer-ts`（0.2.0）。`pnpm-workspace.yaml` 允许 `esbuild` 与 `@parcel/watcher` 的构建脚本。
+- 从 npm 安装 `wafer-ts`（0.3.0）。`pnpm-workspace.yaml` 允许 `esbuild` 与 `@parcel/watcher` 的构建脚本。
 - Magpie 使用 Bun 宿主直接加载 `src/autocompact.provider.ts`。
 - 配置页前端是用 Vue 3 + shadcn-vue（`new-york-v4` 配方的 render 函数移植）+ Tailwind CSS v4 + vue-echarts 编写的单页应用，源码在 `src/page/editor/`，纯逻辑在 `src/page/logic.ts`。仓库不提交 `page/editor/` 构建产物：发布包在 CI 中执行 `build:page` 生成预构建产物并内置，页面服务在源哈希一致时直接使用；从仓库/GitHub 或本地源码安装没有预构建时，在首次请求时运行时构建（Magpie 的 Bun 宿主用 `Bun.build`，Node 宿主回退到 `esbuild`），`logic.js`、`checkin-cron.js`、`service-bridge.js` 由 `src/page/*.ts` 去类型；运行时构建失败则回退已有预构建。构建依赖 `@lucide/vue`、`class-variance-authority`、`clsx`、`echarts`、`esbuild`、`reka-ui`、`tailwind-merge`、`vue`、`vue-echarts` 声明在 `dependencies` 中供源码安装使用，发布打包前由 `strip:page-build-deps` 剥离；`tailwindcss` 与 `@tailwindcss/cli` 在 `devDependencies` 中，供 `build:page` 将 `src/page/editor/styles.css` 编译为已提交的 `page/style.css`。
 - 配置页编辑器打包为经典脚本 IIFE（`<script src="editor/app.js" defer>`），不使用 `type="module"`：Magpie 在沙箱 iframe（不透明源）中加载配置页，而静态资源不返回 CORS 头，模块脚本会被拦截。
@@ -112,7 +112,7 @@ npm run service -- --stop           # 停止当前用户服务
 | `key` | 密钥、账号对象或密钥池；`apiKey` 为兼容别名 |
 | `balance` | 预设、自定义查询或 `false`，兼容旧字符串及布尔值 |
 | `balance_key` | 账号级余额查询凭据 |
-| `checkin` | 签到配置 |
+| `checkin` | 签到配置；12ZX 的 `targetBalance` 指定维持的公益站余额（$），按差额兑换，省略则兑换全部可用算力；配置公益站 `balance_key` 后每次执行自动续期余额 24 小时 |
 | `checkinCron` | 服务自动签到 Cron，默认 `5 0 * * *` |
 | `models` | 模型列表与别名；`models.keys` 指定可用账号 |
 | `compactionMode` | 消息超限策略。可选 `responses` 原生压缩（限 Responses 协议）、`model` 模型压缩、`pack` 本地打包、`off` 关闭。省略时按顺序尝试 |
@@ -185,7 +185,7 @@ npm run service -- --stop           # 停止当前用户服务
 | `none` | 不查询 |
 
 - 旧配置 `true` 等同 `"openai"`，`false` 等同 `"none"`。
-- NewAPI / AnyRouter 必须填写 `balance_key`，不回退到模型 API key。
+- NewAPI / AnyRouter 必须填写 `balance_key`，不回退到模型 API key。12ZX 复用 NewAPI 余额预设，`balance_key` 填 `api.12zx.net` 的系统访问令牌。
 - `balance_key` 中的 `user_id` 可省略；原先写在 `headers.New-Api-User` 的 ID 请移入 `user_id`。
 - 余额查询仅在关闭 `balanceUseWafer` 时沿用该供应商合并后的固定请求头；`New-Api-User` 由 `balance_key.user_id` 提供，不读取 `headers` 中的同名请求头。
 - 余额查询只使用首个 `baseURL`，超时 60 秒。
@@ -440,6 +440,8 @@ Telegram 登录使用 Teleproto StringSession。服务通过配置写入队列�
 - Sub2API 面板登录使用 SDK 的 `openSub2ApiSession` / `connectSub2ApiSession`。首次签到获取令牌，401 时刷新并重试一次。服务保存签到会话，并把轮换后的 refresh token 回写到对应账号的 `cred`。
 - 升级后首次执行对应预设时，SDK 读取与当前凭据匹配的旧 `panel-auth` 会话。存在轮换值时，先以新凭据保存同一令牌对，再回写配置。NewAPI 仅更新 JSON 凭据中的 `new_api_refresh`。
 - 预设和自定义签到可调用 `ctx.saveCredential(credential)` 保存完整的账号凭据。回写与页面保存共用写入队列，只更新配置修订号，继续使用现有运行时和注册修订号。
+- 预设和自定义签到可调用 `ctx.queryBalance(): Promise<number>`，实时复用当前签到账号的 `balance` 配置、`balance_key`、池内凭据去重和网络设置。调用受签到信号和余额查询的 60 秒总时限共同限制；关闭查询、缺少凭据或出现部分失败时抛出脱敏错误。12ZX 的目标余额兑换通过该接口查询余额。
+- 预设可通过 `ctx.balanceCredentials` 读取当前账号去重后的 `{ key, userId? }[]`，令牌自动加入结果脱敏列表。12ZX 使用余额凭据查询 `/api/user/self/public-quota/summary`，通过 Turnstile `quota_renew` 验证后向 `/api/user/self/public-quota/renew` 提交续期，再回读到期时间。独立 token 使用 `wafer-ts` 的 `createPatchrightTurnstileSolver().solve()` 获取，续期请求沿用返回的 User-Agent；首次使用前执行 `pnpm exec patchright install chromium`。建议每 12 小时运行签到，超时设置为 120000 毫秒，详见[12ZX 余额维持与自动续期](checkin.md#12zx-余额维持与自动续期)。
 - NewAPI 账号口令登录（`api/status` 探测、Turnstile 拦截、`api/user/login?turnstile=`）使用 SDK 的 `newApiLogin`，凭据经 `parseNewApiAccount` 解析。
 - TypeScript 入口使用可擦除的类型语法；`npm run typecheck` 同时检查主体和预设，不生成文件。
 

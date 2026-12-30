@@ -3,6 +3,7 @@ import { createClient, createWafState, withWaf, type WaferClient, type WafFetchH
 import { accountHeaders, protocolOf, providerBaseURLs, providerCredentials, type CheckinConfig, type ProviderConfig } from "./provider-config.ts";
 import { executePreset } from "./checkin/executor.ts";
 import { presets } from "./checkin/registry.ts";
+import { providerUsage } from "./provider-balance.ts";
 import type { CheckinPreset } from "./checkin/sdk.ts";
 import type { CheckinContext, CheckinResult } from "./checkin/types.ts";
 import { telegramFailure, withTelegram } from "./telegram/actions.ts";
@@ -94,7 +95,15 @@ export function createProviderCheckin(config: ProviderConfig & { id: string }, b
         };
         const context: CheckinContext = { id: config.id, baseURL: baseURLs[0].replace(/\/$/, ""), baseURLs, protocol,
           key: keys[0], keys, credential, refreshToken, headers, provider: provider === undefined ? undefined : structuredClone(provider),
-          signal: controller.signal, fetch: request };
+          signal: controller.signal, fetch: request,
+          async queryBalance() {
+            controller.signal.throwIfAborted();
+            const usage = await providerUsage(config, controller.signal);
+            controller.signal.throwIfAborted();
+            if (usage.error) throw new Error(usage.error);
+            if (!usage.windows.length) throw new Error("当前账号未配置可用的余额查询方式或余额凭据");
+            return usage.windows[0].balance;
+          } };
         if (saveCredential) context.saveCredential = async (value) => {
           controller.signal.throwIfAborted();
           if (typeof value !== "string" || !value.trim()) throw new Error("签到凭据必须是非空字符串");

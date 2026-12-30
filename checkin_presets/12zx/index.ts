@@ -1,7 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { WAF_BROWSER_UA } from "wafer-ts";
 import { definePreset, type CheckinResult, type JsonObject, type PresetContext } from "../../src/lib/checkin/sdk.ts";
+import { solveQuotaTurnstile, TurnstileError } from "./turnstile.ts";
 
 const ORIGIN = "https://www.12zx.net";
 const OFFER_ID = "public-ai";
@@ -45,7 +47,7 @@ function profileOf(data: unknown): JsonObject {
     ?? inner ?? data;
 }
 
-function offerChoice(offers: unknown, account: JsonObject) {
+async function offerChoice(offers: unknown, account: JsonObject, ctx: PresetContext) {
   const offer = (Array.isArray(offers) ? offers : []).find((item) => object(item) && item.id === OFFER_ID);
   if (!object(offer)) return { message: "兑换页未提供公益 AI 兑换项；未提交兑换" };
   if (offer.linked === false) return { message: "请先在 12ZX 兑换页关联公益站账号；未提交兑换" };
@@ -61,8 +63,22 @@ function offerChoice(offers: unknown, account: JsonObject) {
   if (!Number.isFinite(maxPoints) || maxPoints < 1) return { message: "没有可用算力可兑换" };
   const rate = num(offer.rate);
   if (rate === null || rate <= 0) return { message: "兑换报价无效；未提交兑换" };
+  let points = maxPoints;
+  if (ctx.targetBalance !== undefined) {
+    let balance: number;
+    try {
+      balance = await ctx.queryBalance();
+    } catch {
+      return { failed: true, message: "公益站余额查询失败；未提交兑换" };
+    }
+    if (balance >= ctx.targetBalance) return { message: `公益站余额 ${balance} $ 已达到维持余额 ${ctx.targetBalance} $；跳过兑换` };
+    // Exchange accepts whole points. Round up to cover the deficit, tolerating
+    // floating point noise at an exact whole-point boundary.
+    const needed = Math.min(maxPoints, (ctx.targetBalance - balance) / rate);
+    points = Math.max(1, Math.ceil(needed - Number.EPSILON * Math.abs(needed) * 4));
+  }
   return {
-    request: { expectedUserId: account.userId, id: OFFER_ID, points: maxPoints, units: maxPoints * rate, requestId: randomUUID() },
+    request: { expectedUserId: account.userId, id: OFFER_ID, points, units: points * rate, requestId: randomUUID() },
   };
 }
 
@@ -86,6 +102,76 @@ async function saveState(ctx: PresetContext, state: StoredState) {
   const root = join(ctx.stateDir, "checkin-state");
   const file = join(root, `${createHash("sha256").update(`${ctx.id}\n${ctx.credential}`).digest("hex").slice(0, 32)}.json`);
   await writeFile(file, JSON.stringify(state), { mode: 0o600 });
+}
+
+async function renewBalance(ctx: PresetContext) {
+  const messages: string[] = [];
+  let outcome: "failed" | "captcha" | undefined;
+  let until: number | undefined;
+  const credentials = ctx.balanceCredentials;
+  let site: Promise<JsonObject> | undefined;
+  const request = async (path: string, headers: Headers, body?: JsonObject) => {
+    ctx.signal.throwIfAborted();
+    const response = await ctx.fetch(new URL(path, "https://api.12zx.net"), {
+      method: body === undefined ? "GET" : "POST", redirect: "error", headers,
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    const payload: unknown = await response.json();
+    if (!response.ok || !object(payload) || payload.success !== true || !object(payload.data)) throw new Error("公益站请求失败");
+    return payload.data;
+  };
+  const summary = async (headers: Headers) => {
+    const data = await request("/api/user/self/public-quota/summary", headers);
+    const balance = num(data.balance), expiresAt = num(data.nearest_expiry_at);
+    if (balance === null || expiresAt === null || expiresAt < 0 || expiresAt * 1000 > 8640000000000000
+      || typeof data.quota_renew_locked !== "boolean") throw new Error("公益余额到期信息无效");
+    return { balance, expiresAt, locked: data.quota_renew_locked };
+  };
+  for (const [index, credential] of credentials.entries()) {
+    const prefix = credentials.length > 1 ? `余额账号 ${index + 1}：` : "";
+    const headers = new Headers({ accept: "application/json", authorization: credential.key,
+      referer: "https://api.12zx.net/dashboard", "user-agent": WAF_BROWSER_UA });
+    if (credential.userId !== undefined) headers.set("new-api-user", credential.userId);
+    try {
+      const before = await summary(headers);
+      if (before.balance <= 0 || before.expiresAt === 0) {
+        messages.push(`${prefix}没有可续期的公益余额`);
+        continue;
+      }
+      if (before.locked) {
+        outcome = "failed";
+        messages.push(`${prefix}公益余额续期已锁定`);
+        continue;
+      }
+      const siteHeaders = new Headers({ accept: "application/json", "user-agent": WAF_BROWSER_UA });
+      const status = await (site ??= request("/api/status", siteHeaders));
+      const siteKey = typeof status.turnstile_site_key === "string" ? status.turnstile_site_key.trim() : "";
+      if (!siteKey) throw new Error("公益站缺少 Turnstile 配置");
+      const { token, userAgent } = await solveQuotaTurnstile(ctx, siteKey);
+      const postHeaders = new Headers(headers);
+      postHeaders.set("content-type", "application/json");
+      postHeaders.set("origin", "https://api.12zx.net");
+      postHeaders.set("x-turnstile-token", token);
+      postHeaders.set("user-agent", userAgent);
+      const data = await request("/api/user/self/public-quota/renew", postHeaders, {});
+      const lots = num(data.renewed_lots);
+      if (lots === null || !Number.isSafeInteger(lots) || lots < 0) throw new Error("公益余额续期返回无效结果");
+      const after = await summary(headers);
+      if (lots > 0 && (after.balance <= 0 || after.expiresAt <= 0 || after.expiresAt < before.expiresAt)) throw new Error("公益余额续期结果未确认");
+      if (after.expiresAt > 0) until = Math.min(until ?? Infinity, after.expiresAt);
+      messages.push(`${prefix}${lots > 0 ? `公益余额已续期 24 小时（${lots} 笔）` : "没有可续期的公益余额"}`);
+    } catch (error) {
+      ctx.signal.throwIfAborted();
+      if (error instanceof TurnstileError) {
+        outcome ??= "captcha";
+        messages.push(`${prefix}${error.message}`);
+      } else {
+        outcome = "failed";
+        messages.push(`${prefix}公益余额续期失败或结果未确认，请检查 balance_key 和公益站状态后重试`);
+      }
+    }
+  }
+  return { messages, outcome, until: until === undefined || outcome ? undefined : new Date(until * 1000).toISOString() };
 }
 
 export default definePreset({
@@ -172,10 +258,11 @@ export default definePreset({
           await saveState(ctx, { ...state, pending: null });
         }
       }
-      let choice: { message?: string; request?: JsonObject } | undefined;
+      let choice: { message?: string; request?: JsonObject; failed?: boolean } | undefined;
       if (!sawExisting && !pending) {
         const account = object(exchangeGet.payload.account) ? exchangeGet.payload.account : after;
-        choice = offerChoice(exchangeGet.payload.offers, account);
+        choice = await offerChoice(exchangeGet.payload.offers, account, ctx);
+        exchangeFailed = choice.failed === true;
         request_ = choice.request;
       } else if (!sawExisting) request_ = pending!.request;
       if (request_) {
@@ -207,15 +294,18 @@ export default definePreset({
       } else if (choice?.message) exchangeMessage = choice.message;
     }
 
+    const renewal = await renewBalance(ctx);
     const parts: string[] = [];
     if (claimed) parts.push(`签到成功${awarded !== null ? `，获得 ${awarded} 算力` : ""}`);
     else if (note) parts.push(note);
     else parts.push("今天已经签到过");
     if (pointsAfter !== null) parts.push(`当前 ${pointsAfter} 算力`);
     if (exchangeMessage) parts.push(exchangeMessage);
+    parts.push(...renewal.messages);
     return {
-      outcome: claimed ? "claimed" : note || exchangeFailed ? "failed" : "done",
+      outcome: renewal.outcome ?? (claimed ? "claimed" : note || exchangeFailed ? "failed" : "done"),
       message: `12ZX：${parts.join("；")}。`.slice(0, 2000),
+      ...(renewal.until === undefined ? {} : { until: renewal.until }),
     } satisfies CheckinResult;
   },
 });

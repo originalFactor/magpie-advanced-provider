@@ -77,6 +77,42 @@ flowchart LR
 - AgentRouter 与 AnyRouter 使用账号口令登录；AnyRouter 固定 `anyrouter.top`。AgentRouter 的阿里云 WAF 挑战由 `wafer-ts` 的本地 `happy-dom` 求解器自动处理，无需浏览器。口令明文保存在配置中，请勿提交到版本库。
 - OpenMinds、12ZX 与 Jarvis 对首个 Base URL 有域名要求，例如 Jarvis 须为 `https://jarvisai.to`，12ZX 须为 `https://www.12zx.net` 或 `https://api.12zx.net`。
 
+### 12ZX 余额维持与自动续期
+
+选择 12ZX 预设后，在“维持余额（$）”填写目标金额，也可直接配置：
+
+```json
+{
+  "baseURL": "https://api.12zx.net/v1",
+  "key": {
+    "key": "sk-model-key",
+    "cred": "__Secure-next-auth.session-token=…",
+    "balance_key": "公益站系统访问令牌"
+  },
+  "balance": { "type": "preset", "preset": "newapi" },
+  "checkin": { "type": "preset", "preset": "12zx", "targetBalance": 20, "timeoutMs": 120000 },
+  "checkinCron": "5 0,12 * * *"
+}
+```
+
+每日按 `checkinCron` 签到后，通过 `ctx.queryBalance()` 调用当前账号的余额查询配置。12ZX 使用现有 NewAPI 余额预设，查询 `/api/user/self`，以 `quota / 500000` 得到美元余额。`balance_key` 填公益站系统访问令牌，用户 ID 可用 JSON 字符串配置，例如 `"{\"key\":\"系统访问令牌\",\"user_id\":42}"`。`cred` 填同一关联账号的主站 Cookie。
+
+余额达到或超过目标时跳过兑换，低于目标时按兑换页汇率计算差额所需的整数算力，向上取整且最多兑换当次可用算力；算力不足时留待后续每日任务继续补足。余额查询关闭、缺少凭据或任一查询失败时跳过兑换。也可使用返回同一公益站账号美元余额的其他余额预设或自定义脚本。
+
+`targetBalance` 接受非负有限数值，`0` 表示仅补足负余额；省略时兑换全部可用算力。已有结果待确认的兑换继续使用原请求确认。
+
+配置公益站 `balance_key` 后，每次执行还会自动续期，余额达到目标并跳过兑换时照常续期。续期依次调用 `GET https://api.12zx.net/api/user/self/public-quota/summary`、读取 `/api/status` 的 `turnstile_site_key`，以 `quota_renew` action 获取新 token，再向 `POST /api/user/self/public-quota/renew` 发送 `{}` 和 `X-Turnstile-Token`。提交成功后重新读取到期摘要，记录最近到期时间。密钥池沿用当前账号去重后的余额凭据，逐个处理。
+
+续期把当前尚未过期的公益余额延长到 24 小时，已过期余额无法恢复。没有可续期余额时跳过，`quota_renew_locked` 为 `true` 时报告锁定；验证失败和接口失败会显示在签到结果中。未配置余额凭据的账号继续执行签到和兑换。建议设置 `checkinCron: "5 0,12 * * *"` 每 12 小时执行一次，并将 `checkin.timeoutMs` 设为 `120000`，为续期和验证预留时间。
+
+Turnstile token 使用 `wafer-ts` 0.3.0 的 `createPatchrightTurnstileSolver()` 获取，传入公益站 URL、`siteKey`、`action: "quota_renew"` 和签到取消信号。求解器负责无头 Chromium 的启动、验证和关闭，续期请求沿用返回的 User-Agent。依赖已包含 `patchright`，运行服务的用户首次使用前安装浏览器：
+
+```sh
+pnpm exec patchright install chromium
+```
+
+预设 SDK 的 `ctx.balanceCredentials` 提供当前账号去重后的 `{ key, userId? }[]`，沿用账号或池的 `balance_key` 解析规则，读取时将令牌加入结果脱敏列表。该字段仅提供给预设。续期请求使用这些系统访问令牌，主站 Cookie 只用于主站签到和兑换；浏览器只加载 Turnstile widget。
+
 ### Keyruo 兑换
 
 ```json
@@ -173,10 +209,13 @@ Keyruo、iOSAI 和自定义签到可使用个人 Telegram 账号。所有账号�
 | `headers` | 首个密钥的认证信息和协议所需的请求头 |
 | `signal` | 超时或结束时取消的 `AbortSignal` |
 | `fetch` | 发起请求，默认不附带 API key |
+| `queryBalance()` | 按当前账号或密钥池的 `balance` 配置实时查询，返回完整余额数值；沿用 `balance_key`、去重汇总、`balanceUseWafer` 与网络设置，受签到超时限制 |
 | `provider` | 供应商描述副本 |
 | `refreshToken` | 可选的 `checkin.refreshToken` |
 
 `ctx.fetch` 的相对地址基于首个 API 根路径，`/` 开头基于站点根目录。
+
+预设与自定义签到都可调用 `await ctx.queryBalance()`。每次调用发起新的余额查询；查询关闭、缺少余额凭据、全部失败或池内部分失败时抛出错误，返回的错误会脱敏。可在签到前后分别查询；密钥池按池级 `balance_key` 或去重后的池内余额凭据查询并汇总，范围为当前签到账号。
 
 `await ctx.saveCredential(newRefreshToken)` 可以替换直接存放 refresh token 的 `cred`。对于 JSON 凭据，请传入更新后的完整 JSON 字符串。回写会更新配置修订号，继续使用当前服务运行时和宿主注册。继承的账号列表首次回写时会在当前供应商下生成账号配置覆盖。
 
@@ -211,8 +250,8 @@ return reply.text === "今日签到成功" ? { outcome: "claimed" } : { outcome:
 - 余额请求使用单次请求 Cookie 会话，密钥池共享 60 秒总时限，最多同时查询 4 个 key。
 - 普通失败不自动重试；检测到 WAF 挑战后自动求解并重放原请求。
 - 阿里云 WAF 滑块验证码由纯 JavaScript 求解器在本地 `happy-dom` 仿真环境中处理，无需浏览器；完成后缓存同源 WAF Cookie。求解请求使用内置的 Windows 桌面 Chrome UA 随机列表，读取服务启动环境中的 `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`，并按 `NO_PROXY` 跳过直连地址。
-- Cloudflare 浏览器求解需要在插件运行目录安装可选依赖 `patchright`，再执行 `npx patchright install chromium` 安装浏览器。签到总超时应覆盖浏览器启动和请求耗时。
-- 自定义签到代码通过 `ctx.fetch` 发起请求；独立 Turnstile token 求解不属于此接口。
+- Cloudflare 浏览器求解使用随插件安装的 `patchright`，首次使用前执行 `pnpm exec patchright install chromium` 安装浏览器。签到总超时应覆盖浏览器启动和请求耗时。
+- 自定义签到代码通过 `ctx.fetch` 发起请求；独立 Turnstile token 使用 `wafer-ts` 的 `createPatchrightTurnstileSolver().solve()` 获取，再按站点要求随请求提交。
 
 ## 相关
 

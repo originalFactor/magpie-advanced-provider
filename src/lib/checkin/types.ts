@@ -33,6 +33,7 @@ export interface CheckinContext {
   provider: unknown;
   signal: AbortSignal;
   fetch: FetchImpl;
+  queryBalance(): Promise<number>;
   telegram?: TelegramActions;
 }
 

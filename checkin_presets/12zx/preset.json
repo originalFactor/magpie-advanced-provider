@@ -1,7 +1,7 @@
 {
   "id": "12zx",
   "name": "12ZX",
-  "description": "网页 Cookie 签到并兑换",
+  "description": "网页 Cookie 签到、兑换与余额续期",
   "order": 80,
   "baseURLs": [
     "https://www.12zx.net",
@@ -15,6 +15,6 @@
     "hint": "填写 12zx.net 官网登录 Cookie，不是模型令牌。"
   },
   "ui": {
-    "hint": "用官网会话 Cookie 每日签到并兑换公益站额度。"
+    "hint": "用官网会话 Cookie 签到并兑换公益站额度，可设置维持余额；配置公益站 balance_key 后每次执行自动续期尚未过期的余额 24 小时。Turnstile 验证使用 Chromium，建议超时 120000 毫秒，每 12 小时执行一次。"
   }
 }

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { createProviderCheckin } from "../lib/provider-checkin.ts";
+import { validateCheckin, type ProviderConfig } from "../lib/provider-config.ts";
 import type { UpstreamInit } from "../lib/upstream-fallback.ts";
 
 const today = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
@@ -21,10 +22,11 @@ const exchangeData = (patch: Record<string, unknown> = {}) => ({ account: { user
 type RecordedRequest = { request: Request; init: UpstreamInit; path: string; method: string; body: string };
 type Responder = (request: Request, init: UpstreamInit, path: string, method: string, body: string) => Promise<Response> | Response;
 
-async function setup(t: TestContext, respond: Responder, config: Partial<typeof base> = {}) {
+async function setup(t: TestContext, respond: Responder, config: Partial<ProviderConfig> = {}) {
   const stateDir = await mkdtemp(join(tmpdir(), "magpie-12zx-checkin-"));
   const original = globalThis.fetch, requests: RecordedRequest[] = [];
-  globalThis.fetch = async (request: Request, init: UpstreamInit) => {
+  globalThis.fetch = async (input: RequestInfo | URL, init: UpstreamInit = {}) => {
+    const request = input instanceof Request ? input : new Request(input, init);
     const body = await request.clone().text();
     const entry = { request, init, path: new URL(request.url).pathname, method: request.method, body };
     requests.push(entry);
@@ -126,7 +128,7 @@ test("12ZX reuses pending request and reconciles an already applied order withou
     if (path === "/api/auth/user") return json({ user: user({ last_checkin_date: today }) });
     if (path === "/api/user/exchange" && method === "GET") return json(exchangeData({ orders: [{ ...pendingRequest, status: "applied" }] }));
     assert.fail(`unexpected request ${method} ${path}`);
-  });
+  }, { checkin: { type: "preset", preset: "12zx", targetBalance: 0 } });
   const root = join(stateDir, "checkin-state");
   await mkdir(root, { recursive: true });
   const file = join(root, `${createHash("sha256").update(`${base.id}\n${cookie}`).digest("hex").slice(0, 32)}.json`);
@@ -179,4 +181,66 @@ test("12ZX rejects missing or API-key credentials without making requests", asyn
   assert.deepEqual(await createProviderCheckin({ ...base, stateDir })(),
     { outcome: "failed", message: "12ZX 登录已失效或 Cookie 无效，请重新登录 12zx.net 后更新对应 API key 的 cred" });
   assert.equal(calls, 1);
+});
+
+test("12ZX maintains the target balance using only enough whole points within the available limit", async (t) => {
+  for (const [balance, targetBalance, rate, points] of [
+    [25, 20, 0.1, 0],
+    [20, 20, 0.1, 0],
+    [12, 20, 0.1, 80],
+    [12.05, 20, 0.1, 80],
+    [0, 20, 0.1, 150],
+    [0.7, 1, 0.1, 3],
+    [-1, 0, 0.1, 10],
+  ]) {
+    await t.test(`balance ${balance}, target ${targetBalance}, points ${points}`, async (t) => {
+      const { requests, run } = await setup(t, (request, _init, path, method, body) => {
+        if (request.url.startsWith("https://api.12zx.net/")) {
+          assert.equal(method, "GET");
+          assert.equal(request.headers.get("cookie"), null);
+          assert.equal(request.headers.get("x-api-key"), null);
+          assert.equal(request.headers.get("authorization"), "balance-system-token");
+          if (path === "/api/user/self") return json({ success: true, data: { quota: balance * 500000 } });
+          if (path === "/api/user/self/public-quota/summary") return json({ success: true, data: { balance: 0, nearest_expiry_at: 0, quota_renew_locked: false } });
+          assert.fail(`unexpected billing path ${path}`);
+        }
+        assertCookie(request);
+        if (path === "/api/auth/user") return json({ user: user({ last_checkin_date: today }) });
+        if (path === "/api/user/exchange" && method === "GET") return json(exchangeData({ offers: [offer({ rate })] }));
+        if (path === "/api/user/exchange" && method === "POST") {
+          const sent = JSON.parse(body);
+          assert.equal(sent.points, points);
+          assert.equal(sent.units, points * rate);
+          return json({ data: { ...sent, status: "applied" } });
+        }
+        return json({ data: user({ last_checkin_date: today }) });
+      }, { balance: "newapi", key: { key: base.key, balance_key: "balance-system-token" }, headers: {},
+        checkin: { type: "preset", preset: "12zx", targetBalance } });
+      const result = await run();
+      assert.equal(result.outcome, "done", result.message);
+      assert.equal(requests.filter(entry => entry.path === "/api/user/exchange" && entry.method === "POST").length, points ? 1 : 0);
+      assert.match(result.message ?? "", points ? /已兑换/ : /跳过兑换/);
+    });
+  }
+});
+
+test("12ZX skips exchange when the target balance cannot be queried", async (t) => {
+  const { requests, run } = await setup(t, (request, _init, path, method) => {
+    if (request.url.startsWith("https://api.12zx.net/")) return json({ error: "invalid key" }, 401);
+    if (path === "/api/auth/user") return json({ user: user({ last_checkin_date: today }) });
+    if (path === "/api/user/exchange" && method === "GET") return json(exchangeData());
+    return json({ data: user({ last_checkin_date: today }) });
+  }, { balance: "newapi", key: { key: base.key, balance_key: "balance-system-token" }, headers: {},
+    checkin: { type: "preset", preset: "12zx", targetBalance: 20 } });
+  const result = await run();
+  assert.equal(result.outcome, "failed");
+  assert.match(result.message ?? "", /余额查询失败/);
+  assert.equal(requests.filter(entry => entry.method === "POST").length, 0);
+});
+
+test("12ZX rejects invalid target balance configuration", () => {
+  for (const targetBalance of [-1, Infinity, NaN, "20", null]) {
+    assert.throws(() => validateCheckin({ type: "preset", preset: "12zx", targetBalance }), /targetBalance/);
+  }
+  validateCheckin({ type: "preset", preset: "12zx", targetBalance: 0 });
 });

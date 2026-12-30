@@ -21,7 +21,7 @@ async function setup(t: TestContext) {
     const ctx: CheckinContext = {
       id: config.id, baseURL, baseURLs: [baseURL], protocol: "responses", key: "key", keys: ["key"],
       headers: new Headers({ authorization: "Bearer key", cookie: "private" }), credential: " seed ", refreshToken: "ignored",
-      provider: undefined, signal: new AbortController().signal,
+      provider: undefined, signal: new AbortController().signal, queryBalance: async () => 0,
       telegram: {
         async sendMessage(peer, command) {
           history.push([peer, command]);

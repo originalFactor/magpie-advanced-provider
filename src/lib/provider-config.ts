@@ -12,7 +12,7 @@ export type CustomScript = { type: "module" | "upload" | "code"; source: string 
 export type BalanceConfig = boolean | string | { type: "preset"; preset: string } | CustomScript;
 
 export type CheckinConfig = { timeoutMs?: number; refreshToken?: string; headers?: Record<string, string> } & (
-  | { type: "preset"; preset: string }
+  | { type: "preset"; preset: string; targetBalance?: number }
   | CustomScript
 );
 
@@ -412,6 +412,7 @@ export function validateCheckin(checkin?: false | JsonObject, credential?: unkno
   }
   if (checkin.type === "preset") {
     if (!presets.has(checkin.preset)) throw new Error("checkin.preset 无效");
+    if (checkin.targetBalance !== undefined && (typeof checkin.targetBalance !== "number" || !Number.isFinite(checkin.targetBalance) || checkin.targetBalance < 0)) throw new Error("checkin.targetBalance 必须是非负有限数值");
     if (credential !== undefined && typeof credential !== "string") throw new Error(`${checkin.preset} 预设的 API key cred 必须是字符串`);
   } else if (typeof checkin.source !== "string" || !checkin.source.trim()) throw new Error("checkin.source 必须是非空字符串");
   if (checkin.type === "module" && /^[a-z][a-z0-9+.-]*:/i.test(checkin.source.trim()) && !/^[a-z]:[\\/]/i.test(checkin.source.trim())) throw new Error("checkin.source 必须是本地模块路径，不能是 URL");

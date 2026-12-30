@@ -1086,6 +1086,19 @@ test("签到选择器列出全部服务端预设，切换时更新说明和账�
   }
 });
 
+test("12ZX 维持余额支持输入、校验和清空", async () => {
+  const page = await loadPage(wrap({ ...base, baseURL: "https://api.12zx.net/v1", checkin: { type: "preset", preset: "12zx" } }));
+  page.byLabel("维持余额（$）").fire("input", "-1");
+  await page.roots.save.fire("click");
+  assert.equal(page.saved(), undefined);
+  page.byLabel("维持余额（$）").fire("input", "20.5");
+  await page.roots.save.fire("click");
+  assert.equal(page.saved().providers.main.checkin.targetBalance, 20.5);
+  page.byLabel("维持余额（$）").fire("input", "");
+  await page.roots.save.fire("click");
+  assert.equal(Object.hasOwn(page.saved().providers.main.checkin, "targetBalance"), false);
+});
+
 test("未知签到预设不套用默认说明或静默改写，选择有效预设后才能保存", async () => {
   const page = await loadPage(wrap({ ...base, checkin: { type: "preset", preset: "__proto__" } }));
   const selected = page.byLabel("签到预设").children.find((option) => option.selected);

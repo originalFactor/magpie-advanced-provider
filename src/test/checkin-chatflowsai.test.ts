@@ -32,7 +32,7 @@ async function withMock(t: TestContext, config: Partial<typeof base>, respond: R
   t.after(() => { globalThis.fetch = original; });
   const context: CheckinContext = { id: base.id, baseURL: base.baseURL, baseURLs: [base.baseURL], protocol: "responses",
     key: base.key, keys: [base.key], credential: config.cred ?? base.cred, refreshToken: config.cred ?? base.cred,
-    headers: new Headers(), provider: undefined, signal: new AbortController().signal,
+    headers: new Headers(), provider: undefined, signal: new AbortController().signal, queryBalance: async () => 0,
     async fetch(input, init) { return globalThis.fetch(input, init); },
     telegram: {
       async sendMessage(peer, text) {
@@ -52,7 +52,7 @@ async function withMock(t: TestContext, config: Partial<typeof base>, respond: R
     async save(tokens) { Object.assign(session, tokens); } };
   const run = async () => {
     try { return await preset.run({ ...context, http1Only: false,
-      stateDir, redact() {}, withSession: handler => handler(context, session) }); }
+      stateDir, balanceCredentials: [], redact() {}, withSession: handler => handler(context, session) }); }
     catch { return { outcome: "failed" as const, message: "签到请求失败" }; }
   };
   return { requests, run, setBotReply(text: string) { botReply = text; } };

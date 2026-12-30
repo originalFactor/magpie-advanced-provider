@@ -209,6 +209,9 @@ importers:
       happy-dom:
         specifier: 21.0.4
         version: 21.0.4
+      patchright:
+        specifier: 1.66.1
+        version: 1.66.1
       qrcode:
         specifier: 1.5.4
         version: 1.5.4
@@ -228,8 +231,8 @@ importers:
         specifier: ^8.4.0
         version: 8.4.0(echarts@6.1.0)(vue@3.5.48(typescript@5.9.3))
       wafer-ts:
-        specifier: 0.2.0
-        version: 0.2.0(happy-dom@21.0.4)
+        specifier: 0.3.0
+        version: 0.3.0(happy-dom@21.0.4)(patchright@1.66.1)
     devDependencies:
       '@tailwindcss/cli':
         specifier: ^4.3.5
@@ -1145,6 +1148,16 @@ packages:
     resolution: {integrity: sha512-R4nPAVTAU0B9D35/Gk3uJf/7XYbQcyohSKdvAxIRSNghFl4e71hVoGnBNQz9cWaXxO2I10KTC+3jMdvvoKw6dQ==}
     engines: {node: '>=6'}
 
+  patchright-core@1.66.1:
+    resolution: {integrity: sha512-MctASId7AK5RxekrI0dWCl2GaAKYXbeAPPn4q/3vNU77BjRb5v+7jIXRXDit8mRHOPmTPuFmYqJDlQXSiFN0pg==}
+    engines: {node: '>=20'}
+    hasBin: true
+
+  patchright@1.66.1:
+    resolution: {integrity: sha512-co3Tl+5Axai0FT+Gx3MUqj6Tz3TSpoFkaUNTIjyeCA+Uia7YZQj0QoVZ8dSD54wZOjr71j48KFogOJ8QpA18iA==}
+    engines: {node: '>=20'}
+    hasBin: true
+
   path-exists@4.0.0:
     resolution: {integrity: sha512-ak9Qy5Q7jYb2Wwcey5Fpvg2KoAc/ZIhLSLOSBmRmygPsGwkVVt0fZa0qrtMz+m6tJTAHfZQ8FnmB4MG4LWy7/w==}
     engines: {node: '>=8'}
@@ -1299,8 +1312,8 @@ packages:
       typescript:
         optional: true
 
-  wafer-ts@0.2.0:
-    resolution: {integrity: sha512-0tKunnQ1RTKW8H30NGxZeZoH/hi5xXY2JB9frdgva6mrs3nROT7lQSn+W3dXq7JnklGpyDy6SPM+uDjKQZDjaQ==}
+  wafer-ts@0.3.0:
+    resolution: {integrity: sha512-Zt8p7niRL0bf4S23k5IuwhUFxmD10McylgAmHUa58FAzlAcO6Rr09oi7sC6GtUTZJFA/1OI4IkkvRWwVlqjfcA==}
     engines: {node: '>=18'}
     peerDependencies:
       happy-dom: '>=15'
@@ -2049,6 +2062,12 @@ snapshots:
 
   p-try@2.2.0: {}
 
+  patchright-core@1.66.1: {}
+
+  patchright@1.66.1:
+    dependencies:
+      patchright-core: 1.66.1
+
   path-exists@4.0.0: {}
 
   picocolors@1.1.1: {}
@@ -2186,9 +2205,10 @@ snapshots:
     optionalDependencies:
       typescript: 5.9.3
 
-  wafer-ts@0.2.0(happy-dom@21.0.4):
+  wafer-ts@0.3.0(happy-dom@21.0.4)(patchright@1.66.1):
     optionalDependencies:
       happy-dom: 21.0.4
+      patchright: 1.66.1
 
   whatwg-mimetype@3.0.0: {}
 

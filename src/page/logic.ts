@@ -255,6 +255,7 @@ declare var AutocompactLogic: PageLogic;
       else if (Object.keys(checkin.headers).some((name) => /^(authorization|x-api-key|api-key|cookie|proxy-authorization)$/i.test(name))) add("checkin.headers", "不要包含认证信息或 Cookie，认证请使用 key");
     }
     if (checkin.type === "preset") {
+      if (checkin.targetBalance !== undefined && (typeof checkin.targetBalance !== "number" || !Number.isFinite(checkin.targetBalance) || checkin.targetBalance < 0)) add("checkin.targetBalance", "必须是非负有限数值");
       if ((!partial || checkin.preset !== undefined) && !PRESETS.has(checkin.preset)) {
         const ids = Array.from(PRESETS.keys());
         const last = ids.pop();

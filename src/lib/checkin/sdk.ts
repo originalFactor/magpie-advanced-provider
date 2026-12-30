@@ -6,6 +6,8 @@ export type { CheckinContext, CheckinResult, CheckinSession } from "./types.ts";
 
 export interface PresetContext extends CheckinContext {
   readonly stateDir: string;
+  readonly targetBalance?: number;
+  readonly balanceCredentials: readonly { key: string; userId?: string }[];
   readonly http1Only?: boolean;
   redact(value: string): void;
   withSession(run: PanelCheckin, refreshCredential?: RefreshCredential): Promise<CheckinResult>;

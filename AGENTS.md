@@ -56,7 +56,7 @@ pnpm run update:catalog                       # refresh page/catalog.js
 pnpm run strip:page-build-deps                # release packaging only; edits package.json
 ```
 
-For manual host testing, install the working tree with `magpie plugin add "$PWD"` (PowerShell) and reload the plugin after source changes; a manually started service must be stopped and restarted. The live probe in `src/scripts/probe-compaction.ts` requires an explicit `--live` flag and can make paid upstream API calls; it is not a routine test. CI (`.github/workflows/build-deploy.yml`) runs pnpm install, typecheck, test, `build:page`, `strip:page-build-deps`, and `npm pack`. `package.json` pins `wafer-ts` to 0.2.0 from npm.
+For manual host testing, install the working tree with `magpie plugin add "$PWD"` (PowerShell) and reload the plugin after source changes; a manually started service must be stopped and restarted. The live probe in `src/scripts/probe-compaction.ts` requires an explicit `--live` flag and can make paid upstream API calls; it is not a routine test. CI (`.github/workflows/build-deploy.yml`) runs pnpm install, typecheck, test, `build:page`, `strip:page-build-deps`, and `npm pack`. `package.json` pins `wafer-ts` to 0.3.0 from npm.
 
 ## Code Conventions & Common Patterns
 
