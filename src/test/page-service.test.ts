@@ -378,6 +378,36 @@ test("provider model preview requires page authorization and returns only public
   assert.doesNotMatch(JSON.stringify(preview), /private-key|secret-value|x-private/);
 });
 
+test("模型预览显示脱敏后的上游错误和账号池失败原因", async t => {
+  const { base, config, headers } = await fixture(t);
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  globalThis.fetch = async (url, init) => {
+    if (String(url) === "https://pi.dev/api/models") return Response.json({});
+    if (String(url) === "https://preview.example/models") return Response.json({
+      error: { message: "密钥无效 private-key secret-value", internal: "hidden" },
+    }, { status: 401 });
+    if (String(url) === "https://pool.example/models") return new Response("配额不足", { status: 403 });
+    return original(url, init);
+  };
+  const initial = await (await config("get")).json();
+  const saved = await (await config("set", { revision: initial.revision, options: { providers: {
+    demo: { baseURL: "https://preview.example/", key: "private-key", headers: { "x-private": "secret-value" } },
+    pool: { baseURL: "https://pool.example/", key: { keys: ["first-key", "second-key"] } },
+  } } })).json();
+  const preview = async (providerId: string) => {
+    const response = await fetch(base + "api/provider/models", {
+      method: "POST", headers, body: JSON.stringify({ revision: saved.revision, providerId }),
+    });
+    assert.equal(response.status, 502);
+    return (await response.json()).error;
+  };
+  const message = await preview("demo");
+  assert.match(message, /HTTP 401.*密钥无效/);
+  assert.doesNotMatch(message, /private-key|secret-value|hidden/);
+  assert.match(await preview("pool"), /HTTP 403.*配额不足/);
+});
+
 test("pool member overview refresh and checkin use independent saved credentials", async t => {
   const { base, config, headers } = await fixture(t);
   const seen: string[] = [];

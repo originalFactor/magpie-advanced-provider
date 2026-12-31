@@ -18,7 +18,7 @@ import { classicScript, editorScript, type ClassicPageScript } from "./page-buil
 import { ensurePrivateDirectory } from "./private-files.ts";
 import { PrivateWriteError, SessionLocks, writePrivateFile } from "./session-store.ts";
 import { BODY_LIMIT, headersFrom } from "./session-http.ts";
-import { configurations, resolveVirtualPoolAccount, type ProviderOptions } from "./provider-runtime.ts";
+import { configurations, DiscoveryError, resolveVirtualPoolAccount, type ProviderOptions } from "./provider-runtime.ts";
 import { LoginError, TelegramLogins } from "./telegram/login.ts";
 import { hasCheckinCredential, providerAccounts } from "./provider-config.ts";
 
@@ -167,8 +167,8 @@ async function modelPreviewRequest(req: IncomingMessage, res: ServerResponse, st
   try {
     const models = await current.runtime.previewModels(providerId, AbortSignal.timeout(15_000), force === true, force === true);
     return json(res, 200, { models });
-  } catch {
-    return fail(res, 502, "模型获取失败，请检查上游服务或供应商配置");
+  } catch (error) {
+    return fail(res, 502, error instanceof DiscoveryError ? error.previewMessage : "模型获取失败，请检查上游服务或供应商配置");
   }
 }
 

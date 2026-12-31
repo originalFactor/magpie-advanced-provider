@@ -1,6 +1,7 @@
 import { inferenceProtocol, selectProtocol } from "./protocols.ts";
 import { parseInferenceRequest, encodeInferenceRequest, TranslationError } from "./protocol-translate.ts";
 import { readText } from "./session-http.ts";
+import { bodyError } from "./balance/sdk.ts";
 import { providerIR, ProjectedRequest } from "./codex-ir.ts";
 import { applyHeaderOverrides } from "./session-identity.ts";
 import { outboundHeaders, parseGateway } from "./gateway-fields.ts";
@@ -231,7 +232,14 @@ export function resolveVirtualPoolAccount(config: ProviderConfig, id: string, vi
   return account && poolMembers(account)[parsed.slot];
 }
 
-export class DiscoveryError extends Error {}
+export class DiscoveryError extends Error {
+  readonly previewMessage: string;
+
+  constructor(message: string, detail?: string) {
+    super(message);
+    this.previewMessage = detail ? message + "：" + detail : message;
+  }
+}
 
 export interface ProviderRuntime {
   /** Service-internal comparison only; may contain implicit account identities. */
@@ -1005,33 +1013,51 @@ function collectModels(models: Map<string, ModelConfig>, body: JsonObject) {
   }
 }
 
-// A bounded startup request; failures leave registration intact and can be
-// retried by Magpie's model refresh. Never include upstream bodies or keys in errors.
 async function fetchModels(config: ProviderAccount["config"], upstream: UpstreamFallback, signal?: AbortSignal) {
   const timeout = AbortSignal.timeout(12_000);
   const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
   const headers = new Headers(config.headers ?? {});
-  const isPool = Array.isArray(config.key) && config.key.length > 1;
+  const bases = providerBaseURLs(config);
+  const options = {
+    redirect: "error" as const, signal: deadline,
+    ...(config.http1Only === true ? { protocol: "http1.1" as const } : {}),
+    ...(config.rejectUnauthorized === false ? { tls: { rejectUnauthorized: false } } : {}),
+  };
   const models = new Map<string, ModelConfig>();
-
-  if (isPool) {
-    const keys = providerCredentials(config, config.id);
-    const bases = providerBaseURLs(config);
-    const protocol = protocolOf(config);
-    const options = {
-      redirect: "error" as const, signal: deadline,
-      ...(config.http1Only === true ? { protocol: "http1.1" as const } : {}),
-      ...(config.rejectUnauthorized === false ? { tls: { rejectUnauthorized: false } } : {}),
-    };
-    // Only the primary lookup mutates the shared fallback order.
-    let primary: string | undefined;
+  let primary: string | undefined;
+  const primaryLookup = async () => {
+    let response: Response;
     try {
-      const response = await upstream.fetch(new URL("models", bases[0]), { ...options, headers },
+      response = await upstream.fetch(new URL("models", bases[0]), { ...options, headers },
         undefined, undefined, key => { primary = key; });
-      if (response.ok) collectModels(models, await response.json());
-      else void response.body?.cancel().catch(() => {});
-    } catch { /* The other keys may still be available. */ }
-
+    } catch (error) {
+      return new DiscoveryError(`${config.id}: 获取 /models 失败（${failureCode(error)}），请检查上游连接或手动配置 models`);
+    }
+    let body: JsonObject | undefined;
+    let detail: string | undefined;
+    if (response.ok) {
+      try { body = await response.json(); }
+      catch { return new DiscoveryError(`${config.id}: /models 未返回有效 JSON，请手动配置 models`); }
+      if (body) collectModels(models, body);
+      if (models.size) return;
+      detail = bodyError(body);
+    } else {
+      const text = (await readText(response.body, 16 * 1024).catch(() => "")).trim();
+      try { detail = bodyError(JSON.parse(text)); }
+      catch { if (!/^[<{\[]/.test(text)) detail = text; }
+    }
+    const message = response.ok ? `${config.id}: /models 未返回可用模型，请手动配置 models` : `${config.id}: 获取 /models 失败（HTTP ${response.status}）`;
+    if (detail) {
+      detail = upstream.redact(detail).replace(/Bearer\s+[^\s"']+/gi, "Bearer [REDACTED]");
+      for (const value of headers.values()) if (value) detail = detail.replaceAll(value, "[REDACTED]");
+      detail = detail.trim().slice(0, 512);
+    }
+    return new DiscoveryError(message, detail);
+  };
+  const failure = await primaryLookup();
+  if (Array.isArray(config.key) && config.key.length > 1) {
+    const keys = providerCredentials(config, config.id);
+    const protocol = protocolOf(config);
     const limit = createLimiter(8);
     const results = await Promise.all(keys.filter(key => !models.size || key !== primary).map(key => limit(async () => {
       for (const base of bases) {
@@ -1045,34 +1071,7 @@ async function fetchModels(config: ProviderAccount["config"], upstream: Upstream
     })));
     // Merge in configuration order, independent of network completion order.
     for (const body of results) if (body) collectModels(models, body);
-
-    if (models.size === 0) throw new DiscoveryError(`${config.id}: 账号池所有 keys 获取 /models 均失败，请检查上游连接或手动配置 models`);
-    return modelMap(Object.fromEntries(models));
   }
-
-  // 单 key 或使用 upstream fallback
-  let response;
-  try {
-    response = await upstream.fetch(new URL("models", providerBaseURLs(config)[0]), {
-      headers, redirect: "error", signal: deadline,
-      ...(config.http1Only === true ? { protocol: "http1.1" } : {}),
-      ...(config.rejectUnauthorized === false ? { tls: { rejectUnauthorized: false } } : {}),
-    });
-  } catch (error) {
-    const reason = failureCode(error);
-    throw new DiscoveryError(`${config.id}: 获取 /models 失败（${reason}），请检查上游连接或手动配置 models`);
-  }
-  if (!response.ok) {
-    void response.body?.cancel().catch(() => {});
-    throw new DiscoveryError(`${config.id}: 获取 /models 失败（HTTP ${response.status}）`);
-  }
-  let body: JsonObject;
-  try {
-    body = await response.json();
-  } catch {
-    throw new DiscoveryError(`${config.id}: /models 未返回有效 JSON，请手动配置 models`);
-  }
-  collectModels(models, body);
-  if (models.size === 0) throw new DiscoveryError(`${config.id}: /models 未返回可用模型，请手动配置 models`);
+  if (!models.size && failure) throw failure;
   return modelMap(Object.fromEntries(models));
 }
