@@ -1,4 +1,5 @@
 import { createWafBrowserUserAgent, createWafState, wafCookieHeader, withWaf, type WafFetchHandler, type WafFetchInit } from "wafer-ts";
+import type { TransportFetch } from "./session-request.ts";
 
 const ORIGIN = "https://anyrouter.top";
 const HOME_URL = `${ORIGIN}/`;
@@ -30,11 +31,11 @@ async function readErrorBody(response: Response): Promise<string> {
   return chunks.length ? Buffer.concat(chunks).toString("utf8") : "";
 }
 
-export async function anyRouterHeaders(options: AnyRouterOptions, includeResponse = false): Promise<Headers | Failure> {
+export async function anyRouterHeaders(options: AnyRouterOptions, includeResponse = false, send: TransportFetch = fetch): Promise<Headers | Failure> {
   options.signal?.throwIfAborted();
   const state = createWafState();
   const userAgent = createWafBrowserUserAgent();
-  const fetchImpl: WafFetchHandler = (input, init?: WafFetchInit) => fetch(input, {
+  const fetchImpl: WafFetchHandler = async (input, init?: WafFetchInit) => send(input, {
     ...init,
     ...(options.protocol === undefined ? {} : { protocol: options.protocol }),
     ...(options.tls === undefined ? {} : { tls: options.tls }),

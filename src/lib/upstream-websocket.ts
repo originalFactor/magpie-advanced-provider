@@ -12,6 +12,8 @@
 // - A disconnect after the first event is an ordinary transport error.
 import { createHash, randomBytes } from "node:crypto";
 import { isIP, connect as netConnect, type Socket } from "node:net";
+import type { Duplex } from "node:stream";
+import type { TLSSocket as CodexSocket } from "codexrequest-node/tls";
 import { connect as tlsConnect } from "node:tls";
 import type { UpstreamInit } from "./upstream-fallback.ts";
 import { failureTrace } from "./failure-trace.ts";
@@ -59,9 +61,10 @@ export interface Connection {
   close(code?: number): void;
 }
 
-export interface SocketOptions { signal?: AbortSignal; rejectUnauthorized?: boolean; timeoutMs: number }
+export interface SocketOptions { signal?: AbortSignal; rejectUnauthorized?: boolean; useCodexTls?: boolean; timeoutMs: number }
 
 export interface UpstreamWebSocketDependencies {
+  useCodexTls?: boolean;
   capabilities?: ProviderCapabilities;
   openSocket?: (url: string, headers: Headers, options: SocketOptions) => Promise<Connection>;
   handshakeTimeoutMs?: number;
@@ -98,7 +101,7 @@ export function proxyFor(target: URL, env: Record<string, string | undefined>): 
 }
 
 // Reads one HTTP/1.1 response head from `socket`; returns the remaining bytes.
-function readHead(socket: Socket, signal: AbortSignal): Promise<{ status: number; headers: Map<string, string>; rest: Buffer }> {
+function readHead(socket: Duplex, signal: AbortSignal): Promise<{ status: number; headers: Map<string, string>; rest: Buffer }> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     const delimiter = [13, 10, 13, 10];
@@ -138,7 +141,7 @@ function readHead(socket: Socket, signal: AbortSignal): Promise<{ status: number
   });
 }
 
-function connected(socket: Socket, event: "connect" | "secureConnect", signal: AbortSignal) {
+function connected(socket: Duplex, event: "connect" | "secureConnect", signal: AbortSignal) {
   return new Promise<void>((resolve, reject) => {
     const done = () => { socket.off(event, onConnect); socket.off("error", onError); signal.removeEventListener("abort", onAbort); };
     const onConnect = () => { done(); resolve(); };
@@ -162,11 +165,14 @@ export async function openRawSocket(url: string, headers: Headers, options: Sock
   const proxy = proxyFor(target, env);
   const timeout = AbortSignal.timeout(options.timeoutMs);
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
-  const sockets: Socket[] = [];
-  const track = <T extends Socket>(socket: T) => { sockets.push(socket); return socket; };
+  const sockets: Duplex[] = [];
+  const track = <T extends Duplex>(socket: T) => { sockets.push(socket); return socket; };
   try {
-    let socket: Socket;
-    const tlsOptions = { servername: isIP(host) ? undefined : host, rejectUnauthorized: options.rejectUnauthorized !== false, ALPNProtocols: ["http/1.1"] };
+    const connectTls = options.useCodexTls ? (await import("codexrequest-node/tls")).connect : tlsConnect;
+    signal.throwIfAborted();
+    let socket: Socket | CodexSocket;
+    const tlsOptions = { servername: isIP(host) ? undefined : host, rejectUnauthorized: options.rejectUnauthorized !== false,
+      ALPNProtocols: options.useCodexTls ? [] : ["http/1.1"] };
     if (proxy) {
       const proxySecure = proxy.protocol === "https:";
       const proxyPort = Number(proxy.port || (proxySecure ? 443 : 80));
@@ -184,11 +190,11 @@ export async function openRawSocket(url: string, headers: Headers, options: Sock
       tunnel.resume();
       socket = tunnel;
       if (secure) {
-        socket = track(tlsConnect({ socket: tunnel, ...tlsOptions }));
+        socket = track(connectTls({ socket: tunnel, ...tlsOptions }));
         await connected(socket, "secureConnect", signal);
       }
     } else if (secure) {
-      socket = track(tlsConnect({ host, port, ...tlsOptions }));
+      socket = track(connectTls({ host, port, ...tlsOptions }));
       await connected(socket, "secureConnect", signal);
     } else {
       socket = track(netConnect({ host, port }));
@@ -227,7 +233,7 @@ export async function openRawSocket(url: string, headers: Headers, options: Sock
   }
 }
 
-function wrapSocket(socket: Socket, initial: Buffer): Connection {
+function wrapSocket(socket: Socket | CodexSocket, initial: Buffer): Connection {
   const decoder = createFrameDecoder();
   let open = true;
   let paused = false;
@@ -585,7 +591,8 @@ export function createUpstreamWebSocket(deps: UpstreamWebSocketDependencies = {}
         let connection = reused;
         if (!connection) {
           try {
-            connection = await openSocket(target.href, headers, { signal, rejectUnauthorized: init.tls?.rejectUnauthorized, timeoutMs });
+            connection = await openSocket(target.href, headers, { signal, rejectUnauthorized: init.tls?.rejectUnauthorized,
+              useCodexTls: deps.useCodexTls, timeoutMs });
           } catch (error) {
             if (error instanceof WebSocketUnavailableError && !signal?.aborted) {
               if (capability && unsupportedCapability("websocket", error)) await deps.capabilities!.markUnsupported(capability);

@@ -163,7 +163,7 @@ declare var AutocompactLogic: PageLogic;
   }
 
   const checkinCron = globalThis.AutocompactCheckinCron;
-  const BOOLEANS = ["balanceUseWafer", "useCodexHeaders", "stripSubagent", "http1Only", "rejectUnauthorized", "diagnostics", "compactionNotice", "sessionRotationNotice", "enablePack", "enableSearch", "enableWebSocket", "enableImageReadTool"];
+  const BOOLEANS = ["balanceUseWafer", "useCodexHeaders", "useCodexTls", "stripSubagent", "http1Only", "rejectUnauthorized", "diagnostics", "compactionNotice", "sessionRotationNotice", "enablePack", "enableSearch", "enableWebSocket", "enableImageReadTool"];
   const balances = new Map((globalThis.BalancePresets ?? []).map(preset => [preset.id, preset]));
   const defaultBalance = [...balances.values()].find(preset => preset.default)?.id ?? "none";
   const BALANCE_IDS = [...balances.keys()];

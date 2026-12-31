@@ -28,6 +28,7 @@ export interface Policy {
   enableSearch?: boolean;
   enableImageReadTool?: boolean;
   useCodexHeaders?: boolean;
+  useCodexTls?: boolean;
   stripSubagent?: boolean;
   http1Only?: boolean;
   rejectUnauthorized?: boolean;

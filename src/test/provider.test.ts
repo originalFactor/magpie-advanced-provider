@@ -215,6 +215,7 @@ test("configuration validates thresholds, URLs and protocol before registration"
     ...["", "  ", "custom", null, 1, {}, []].map((compactionNotice) => ({ compactionNotice })),
     ...["", "  ", null, 0, 1, {}, []].map((contextWindowPrompt) => ({ contextWindowPrompt })),
     ...[null, 0, 1, "true", "false", {}, []].map((http1Only) => ({ http1Only })),
+    ...[null, 0, 1, "true", "false", {}, []].map((useCodexTls) => ({ useCodexTls })),
     ...[null, 0, 1, "true", "false", {}, []].map((rejectUnauthorized) => ({ rejectUnauthorized })),
     ...[null, 0, 1, "true", "false", {}, []].map((enableWebSocket) => ({ enableWebSocket })),
     ...[null, 0, 1, "true", "false", {}, []].map((enableSearch) => ({ enableSearch })),

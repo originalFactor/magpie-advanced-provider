@@ -45,7 +45,8 @@
     "update:catalog": "node --experimental-strip-types src/scripts/update-catalog.ts"
   },
   "engines": {
-    "node": ">=22.13"
+    "node": ">=22.15",
+    "bun": ">=1.4.5"
   },
   "keywords": [
     "magpie",
@@ -86,6 +87,7 @@
     "@noble/hashes": "^2.5.1",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
+    "codexrequest-node": "0.1.1",
     "echarts": "^6.1.0",
     "esbuild": "^0.28.2",
     "happy-dom": "21.0.4",

@@ -229,12 +229,13 @@ test("WebSocket 301/302 重定向后连接并发送请求", async (t) => {
   }
 });
 
-test("WebSocket 握手失败后回退 HTTP", async (t) => {
-  const upstream = await mockUpstream(t, { reject: (key) => key === "bad" ? 503 : undefined });
+for (const useCodexTls of [false, true]) test(`WebSocket 握手失败后回退 HTTP（Codex TLS：${useCodexTls}）`, async (t) => {
+  const upstream = await mockUpstream(t, { tls: useCodexTls, reject: (key) => key === "bad" ? 503 : undefined });
   const stateDir = await mkdtemp(join(tmpdir(), "ws-http-fallback-"));
   t.after(() => rm(stateDir, { recursive: true, force: true }));
   const runtime = prepareRuntime({ providers: { a: {
-    baseURL: `http://127.0.0.1:${upstream.port}/v1`, key: { id: "pool", keys: ["bad"] },
+    baseURL: `${useCodexTls ? "https" : "http"}://127.0.0.1:${upstream.port}/v1`, key: { id: "pool", keys: ["bad"] },
+    useCodexTls, rejectUnauthorized: false,
     models: ["m"], enableWebSocket: true, protocol: "responses", stateDir,
   } } });
   t.after(() => runtime.retire());
@@ -701,15 +702,15 @@ test("握手超时抛出 WebSocketUnavailableError", async (t) => {
   (error: unknown) => error instanceof WebSocketUnavailableError && /timed out/.test(error.message));
 });
 
-test("自签证书上游在 rejectUnauthorized:false 时走 wss", async (t) => {
+for (const useCodexTls of [false, true]) test(`自签证书上游在 rejectUnauthorized:false 时走 wss（Codex TLS：${useCodexTls}）`, async (t) => {
   const upstream = await mockUpstream(t, { tls: true });
-  const post = await wsRuntime(t, upstream.port, { baseURL: `https://127.0.0.1:${upstream.port}/v1`, rejectUnauthorized: false });
+  const post = await wsRuntime(t, upstream.port, { baseURL: `https://127.0.0.1:${upstream.port}/v1`, rejectUnauthorized: false, useCodexTls });
   assert.match(await (await post({ stream: true })).text(), /"id":"resp-1"/);
   assert.equal(upstream.handshakes.length, 1);
   assert.deepEqual(upstream.httpRequests, []);
 });
 
-test("HTTPS_PROXY 经 CONNECT 隧道建立 wss，NO_PROXY 命中时直连", async (t) => {
+for (const useCodexTls of [false, true]) test(`HTTPS_PROXY 经 CONNECT 隧道建立 wss，NO_PROXY 命中时直连（Codex TLS：${useCodexTls}）`, async (t) => {
   const upstream = await mockUpstream(t, { tls: true });
   const tunnels: string[] = [];
   const proxy = createServer();
@@ -730,7 +731,7 @@ test("HTTPS_PROXY 经 CONNECT 隧道建立 wss，NO_PROXY 命中时直连", asyn
   const proxyURL = `http://127.0.0.1:${(proxy.address() as { port: number }).port}`;
   const target = `https://127.0.0.1:${upstream.port}/v1/responses`;
   const send = async (env: Record<string, string>) => {
-    const webSocket = createUpstreamWebSocket({ env });
+    const webSocket = createUpstreamWebSocket({ env, useCodexTls });
     t.after(() => webSocket.close());
     const response = await webSocket.fetch(target, { method: "POST", headers: { authorization: "Bearer good" },
       body: JSON.stringify({ model: "m", stream: true }), tls: { rejectUnauthorized: false } });

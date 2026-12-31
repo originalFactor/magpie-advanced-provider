@@ -2,9 +2,9 @@
 
 ## 环境要求
 
-- Node.js 22.13+ 与 npm。
-- 从 npm 安装 `wafer-ts`（0.3.0）。`pnpm-workspace.yaml` 允许 `esbuild` 与 `@parcel/watcher` 的构建脚本。
-- Magpie 使用 Bun 宿主直接加载 `src/autocompact.provider.ts`。
+- Node.js 22.15+ 与 pnpm。
+- 从 npm 安装 `wafer-ts`（0.3.0）和 `codexrequest-node`（0.1.1）。`pnpm-workspace.yaml` 允许 `esbuild`、`@parcel/watcher` 与 `codexrequest-node` 的构建脚本。后者优先使用包内原生二进制，缺少当前平台二进制时需要 Rust/Cargo 与 C/C++ 工具链构建。
+- Magpie 使用 Bun 1.4.5+ 宿主直接加载 `src/autocompact.provider.ts`。
 - 配置页前端是用 Vue 3 + shadcn-vue（`new-york-v4` 配方的 render 函数移植）+ Tailwind CSS v4 + vue-echarts 编写的单页应用，源码在 `src/page/editor/`，纯逻辑在 `src/page/logic.ts`。仓库不提交 `page/editor/` 构建产物：发布包在 CI 中执行 `build:page` 生成预构建产物并内置，页面服务在源哈希一致时直接使用；从仓库/GitHub 或本地源码安装没有预构建时，在首次请求时运行时构建（Magpie 的 Bun 宿主用 `Bun.build`，Node 宿主回退到 `esbuild`），`logic.js`、`checkin-cron.js`、`service-bridge.js` 由 `src/page/*.ts` 去类型；运行时构建失败则回退已有预构建。构建依赖 `@lucide/vue`、`class-variance-authority`、`clsx`、`echarts`、`esbuild`、`reka-ui`、`tailwind-merge`、`vue`、`vue-echarts` 声明在 `dependencies` 中供源码安装使用，发布打包前由 `strip:page-build-deps` 剥离；`tailwindcss` 与 `@tailwindcss/cli` 在 `devDependencies` 中，供 `build:page` 将 `src/page/editor/styles.css` 编译为已提交的 `page/style.css`。
 - 配置页编辑器打包为经典脚本 IIFE（`<script src="editor/app.js" defer>`），不使用 `type="module"`：Magpie 在沙箱 iframe（不透明源）中加载配置页，而静态资源不返回 CORS 头，模块脚本会被拦截。
 - 静态启动页、离线模型目录与配置页资源位于 `page/`。
@@ -137,6 +137,7 @@ npm run service -- --stop           # 停止当前用户服务
 | `useCodexHeaders` | 使用 Codex 风格的请求，默认 `false`。对 Responses、Chat Completions 和 Anthropic Messages 的推理请求生效，摘要使用目标供应商的配置 |
 | `stripSubagent` | 剥离子代理特征，默认 `false`。独立于 `useCodexHeaders`，按供应商、凭据和子线程隔离上游会话 |
 | `http1Only` | 强制上游使用 HTTP/1.1，默认 `false` |
+| `useCodexTls` | 使用 `codexrequest-node` 的 Codex rustls/AWS-LC TLS 配置，默认 `false`。覆盖供应商 HTTP 请求、余额与签到 `ctx.fetch` 及 WSS 握手；摘要使用目标供应商的配置 |
 | `rejectUnauthorized` | HTTPS 证书校验，默认 `true` |
 | `timeoutMs` | 请求级静默超时，默认 `120000` 毫秒；`0` 关闭 |
 | `retry` | 上游瞬时失败重试 |

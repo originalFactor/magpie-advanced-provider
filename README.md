@@ -28,6 +28,7 @@
 | 🔌 | 多协议 | 兼容 OpenAI Responses、Chat Completions、Anthropic Messages |
 | 🗜️ | 自动压缩 | 消息数超限时自动压缩上下文，长对话不中断 |
 | 🧩 | 多供应商 | 模板复用、备用地址、密钥池、接管路由 |
+| 🔐 | Codex TLS | 按供应商启用 Codex rustls TLS 指纹，支持 HTTPS 与 WebSocket |
 | 💰 | 余额查询 | 在 Magpie 侧栏按账号显示余额 |
 | 📅 | 供应商签到 | 内置预设定时签到，也支持自定义代码与 WAF 验证 |
 | 🖥️ | 图形化配置 | 可视化配置页，也可直接导入/导出 JSON |
@@ -50,6 +51,7 @@ flowchart LR
 - [快速上手](#-快速上手)
 - [功能说明](#-功能说明)
   - [多地址与密钥池](#-多地址与密钥池)
+  - [Codex TLS 指纹](#-codex-tls-指纹)
   - [接管路由](#-接管路由)
   - [余额查询](#-余额查询)
   - [自动压缩](#-自动压缩)
@@ -114,6 +116,22 @@ WebSocket 和 Responses 原生压缩（`compaction_trigger`、`/responses/compac
   "models": ["your-model-id"]
 }
 ```
+
+### 🔐 Codex TLS 指纹
+
+在供应商的「连接 → 传输与安全」中开启「使用 Codex TLS 指纹」，或设置 `useCodexTls: true`。默认关闭，支持默认模板、命名模板与供应商覆盖。
+
+```json
+{
+  "baseURL": "https://example.com/v1",
+  "key": "your-api-key",
+  "useCodexTls": true
+}
+```
+
+开启后通过 `codexrequest-node` 使用 Codex 的 rustls/AWS-LC TLS 配置，覆盖推理、压缩、模型发现、图片、原生搜索、余额及签到的 `ctx.fetch`，WSS 握手也使用相应 TLS 配置。摘要遵循目标供应商的开关。HTTP 自动协商 HTTP/2 或 HTTP/1.1，`http1Only: true` 强制 HTTP/1.1，`rejectUnauthorized` 继续控制证书校验。`useCodexHeaders` 独立控制请求头和客户端身份。
+
+HTTP 请求由该库直接连接上游；WSS 保留现有的 `HTTPS_PROXY`、`HTTP_PROXY`、`NO_PROXY` 规则。运行环境为 Node.js 22.15+ 或 Bun 1.4.5+。依赖包内置平台原生模块；缺少匹配二进制时，安装脚本使用 Rust/Cargo 和 C/C++ 工具链从源码构建。
 
 ### 🛣️ 接管路由
 

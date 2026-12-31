@@ -5,7 +5,7 @@ import { definePreset, UpstreamBalanceError } from "../../src/lib/balance/sdk.ts
 export default definePreset({
   async run(ctx) {
     const cache = "no-store";
-    const headers = ctx.useWafer ? await anyRouterHeaders({ ...ctx.options, cache }, true) : ctx.headers;
+    const headers = ctx.useWafer ? await anyRouterHeaders({ ...ctx.options, cache }, true, ctx.fetchImpl) : ctx.headers;
     if ("outcome" in headers) throw new UpstreamBalanceError(headers.message, headers.responseContent);
     return newapiBalance(ctx, headers, cache);
   },

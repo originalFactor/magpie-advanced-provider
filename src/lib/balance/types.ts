@@ -1,3 +1,5 @@
+import type { TransportFetch } from "../session-request.ts";
+
 export interface BalanceMetadata {
   id: string;
   name: string;
@@ -20,6 +22,7 @@ export interface BalanceContext {
 }
 
 export interface PresetContext extends BalanceContext {
+  fetchImpl?: TransportFetch;
   useWafer: boolean;
   options: RequestInit & { protocol?: string; tls?: { rejectUnauthorized: boolean } };
 }

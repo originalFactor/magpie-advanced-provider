@@ -77,6 +77,8 @@
       // 数组中的地址和密钥必须可互换，能访问相同模型、服务端会话及加密上下文。
       "stripSubagent": false, // 剥离子代理特征。清理请求头、正文元数据和消息中的子代理标记，每个子线程使用独立会话。
       "useCodexHeaders": false, // 使用 Codex 风格的请求。同步生成推理请求头和 Responses 客户端身份、轮次元数据及缓存键。
+      "useCodexTls": false, // 使用 codexrequest-node 的 Codex rustls/AWS-LC TLS 配置，独立于请求头开关；覆盖 HTTP、WSS、余额和签到 ctx.fetch。
+      // HTTP 直接连接上游，WSS 沿用环境代理；摘要遵循目标供应商配置；需要 Node.js 22.15+ 或 Bun 1.4.5+。
       "http1Only": false, // true 强制本供应商的上游请求使用 HTTP/1.1；false / 省略沿用运行时默认。
       "rejectUnauthorized": true, // false 跳过 HTTPS 证书校验；默认 true 验证证书；仅用于自签名证书的开发环境。
       // 账号协议可多选，优先匹配入站协议，未匹配时按 responses > anthropic > chat 选择。

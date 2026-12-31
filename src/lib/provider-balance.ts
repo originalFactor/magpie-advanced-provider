@@ -4,6 +4,7 @@ import { loadScript } from "./custom-script.ts";
 import { accountHeaders, balanceStyle, providerBaseURLs, providerBalanceCredentials, providerCredentials, type ProviderConfig } from "./provider-config.ts";
 import { balancePresets } from "./balance/registry.ts";
 import type { BalanceContext } from "./balance/types.ts";
+import { createCodexFetch } from "./codex-fetch.ts";
 
 export interface ProviderUsage {
   windows: { name: string; balance: number; aside: true }[];
@@ -48,6 +49,15 @@ async function queryBalance(query: Promise<unknown>, signal: AbortSignal, custom
 // Deliberately independent from the inference fallback queue. Query every
 // normalized key, without rotating inference credentials or backup base URLs.
 export async function providerUsage(config: ProviderConfig & { id: string }, stop?: AbortSignal): Promise<ProviderUsage> {
+  const client = createCodexFetch(config);
+  try {
+    return await queryUsage(config, client.fetch, stop);
+  } finally {
+    await client.close();
+  }
+}
+
+async function queryUsage(config: ProviderConfig & { id: string }, send: ReturnType<typeof createCodexFetch>["fetch"], stop?: AbortSignal): Promise<ProviderUsage> {
   const style = balanceStyle(config);
   if (style === "none") return { windows: [] };
   const keys = providerBalanceCredentials(config, config.id);
@@ -84,10 +94,10 @@ export async function providerUsage(config: ProviderConfig & { id: string }, sto
             const defaults = url.origin === base.origin ? headers : undefined;
             const requestSignal = init.signal ? AbortSignal.any([signal, init.signal]) : signal;
             return balanceFetch(url, { ...init, ...options, signal: requestSignal, redirect: "error" },
-              new Headers(init.headers ?? defaults), wafState);
+              new Headers(init.headers ?? defaults), wafState, send);
           },
         };
-        const query = preset ? preset.load().then(handler => handler.run({ ...context, useWafer: !!wafState, options }))
+        const query = preset ? preset.load().then(handler => handler.run({ ...context, useWafer: !!wafState, options, fetchImpl: send }))
           : runCustom(config, context);
         const balance = await queryBalance(query, signal, !preset);
         results[index] = { id: results[index].id, balance };

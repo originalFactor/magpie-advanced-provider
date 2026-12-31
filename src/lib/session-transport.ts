@@ -29,6 +29,7 @@ import { FAILURE_BODY_LIMIT } from "./request-history.ts";
 import { BODY_LIMIT, headersFrom, jsonReply, readText, readBytes, readJSON, readBodyPrefix, requireUpstreamSuccess, upstreamError, errorBody, inputItems, emptyMessage, nonEmptyMessages, withContextWindowPrompt, clientReply, outputStream, copyBody, relaySSE, relayMessageSSE, replyFailed } from "./session-http.ts";
 import { progressPrefix, prefixes, writeStreamError, withKeepalive } from "./session-stream-prefix.ts";
 import { rewriteImageReadTool } from "./image-read-tool.ts";
+import { createCodexFetch } from "./codex-fetch.ts";
 
 const TERMINAL_STATUS = new Set(["completed", "incomplete", "failed", "cancelled"]);
 const CONVERSATION_ITEM_LIMIT = 10_000;
@@ -168,6 +169,7 @@ export async function createSessionTransport(options: PolicyOptions,
     .map(([id, config]) => [id, createUpstreamFallback(config, id)]));
   const store = new SessionStore(stateDir), locks = new SessionLocks(stateDir);
   const configured = new Map<string, Route>();
+  const httpClients = new Map<StatefulPolicy | SummaryTarget, ReturnType<typeof createCodexFetch>>();
   for (const [id, policy] of policies(options)) {
     if (policy.stateful?.enabled !== true) continue;
     if (!capabilityStores.has(id)) capabilityStores.set(id, new ProviderCapabilities(stateDir, id));
@@ -553,14 +555,20 @@ export async function createSessionTransport(options: PolicyOptions,
         fetchInit = { ...fetchInit, tls: { ...fetchInit?.tls, rejectUnauthorized: false } };
       }
       const failureProvider = upstreamPolicy === policy ? provider : upstreamPolicy.id ?? provider;
-      const attempt = async (target: string | URL, outgoing: RequestInit, send: TransportFetch = fetchImpl) => {
-        if (styled && send !== fetchImpl) {
+      let httpClient = httpClients.get(upstreamPolicy);
+      if (!httpClient) {
+        httpClient = createCodexFetch(upstreamPolicy, fetchImpl);
+        httpClients.set(upstreamPolicy, httpClient);
+      }
+      const httpFetch = httpClient.fetch;
+      const attempt = async (target: string | URL, outgoing: RequestInit, send: TransportFetch = httpFetch) => {
+        if (styled && send !== httpFetch) {
           const attemptHeaders = new Headers(outgoing.headers);
           attemptHeaders.set("openai-beta", "responses_websockets=2026-02-06");
           attemptHeaders.set("x-responsesapi-include-timing-metrics", "true");
           outgoing = { ...outgoing, headers: attemptHeaders };
         }
-        if (styled && globalThis.Bun && send === fetchImpl) {
+        if (styled && globalThis.Bun && send === httpFetch && !upstreamPolicy.useCodexTls) {
           // The host strips Accept-Encoding and Bun adds Connection: keep-alive by default.
           const requestHeaders = new Headers(outgoing.headers);
           requestHeaders.set("accept-encoding", "zstd,gzip");
@@ -1346,6 +1354,10 @@ export async function createSessionTransport(options: PolicyOptions,
       active.add(task);
       return response;
     },
-    async close() { await Promise.allSettled([...active]); await store.close(); },
+    async close() {
+      await Promise.allSettled([...active]);
+      await Promise.all([...httpClients.values()].map(client => client.close()));
+      await store.close();
+    },
   };
 }

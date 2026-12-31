@@ -17,6 +17,7 @@ import type { ModelConfig, ModelMap, ProviderAccount, ProviderConfig } from "./p
 import { createUpstreamFallback, type UpstreamFallback } from "./upstream-fallback.ts";
 import { createUpstreamWebSocket, type UpstreamWebSocket } from "./upstream-websocket.ts";
 import { createSessionTransport, type SessionTransport } from "./session-transport.ts";
+import { createCodexFetch } from "./codex-fetch.ts";
 import { createCatalogCache, enrichModels, loadModelCatalog } from "./model-metadata.ts";
 import { providerUsage, type ProviderUsage } from "./provider-balance.ts";
 import { createProviderCheckin, type ProviderCheckin, type SaveCheckinCredential } from "./provider-checkin.ts";
@@ -290,7 +291,7 @@ function publicModels(models: ModelMap): ModelMap {
 function cacheIdentity(kind: "balance" | "models", account: ProviderAccount) {
   const { config, keyId } = account;
   const scope: unknown[] = [config.id, keyId, providerBaseURLs(config), config.protocol, config.key, config.headers,
-    config.http1Only, config.rejectUnauthorized];
+    config.useCodexTls, config.http1Only, config.rejectUnauthorized];
   if (kind === "balance") scope.push(config.balance, config.balanceUseWafer, providerBalanceCredentials(config, config.id));
   return kind + "-v1-" + createHash("sha256").update(JSON.stringify(scope)).digest("hex");
 }
@@ -431,7 +432,7 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
   const webSockets = new Map<string, UpstreamWebSocket>();
   for (const entry of prepared) {
     if (entry?.config.enableWebSocket === true && entry.supported.has("responses"))
-      webSockets.set(entry.id, createUpstreamWebSocket({ capabilities: capabilityStores.get(entry.id) }));
+      webSockets.set(entry.id, createUpstreamWebSocket({ capabilities: capabilityStores.get(entry.id), useCodexTls: entry.config.useCodexTls }));
   }
   const providers = new Map<string, RuntimeProvider>();
   const stop = new AbortController();
@@ -1014,6 +1015,15 @@ function collectModels(models: Map<string, ModelConfig>, body: JsonObject) {
 }
 
 async function fetchModels(config: ProviderAccount["config"], upstream: UpstreamFallback, signal?: AbortSignal) {
+  const client = createCodexFetch(config);
+  try {
+    return await discoverModels(config, upstream, client.fetch, signal);
+  } finally {
+    await client.close();
+  }
+}
+
+async function discoverModels(config: ProviderAccount["config"], upstream: UpstreamFallback, send: ReturnType<typeof createCodexFetch>["fetch"], signal?: AbortSignal) {
   const timeout = AbortSignal.timeout(12_000);
   const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
   const headers = new Headers(config.headers ?? {});
@@ -1029,7 +1039,7 @@ async function fetchModels(config: ProviderAccount["config"], upstream: Upstream
     let response: Response;
     try {
       response = await upstream.fetch(new URL("models", bases[0]), { ...options, headers },
-        undefined, undefined, key => { primary = key; });
+        async (url, init) => send(url, init), undefined, key => { primary = key; });
     } catch (error) {
       return new DiscoveryError(`${config.id}: 获取 /models 失败（${failureCode(error)}），请检查上游连接或手动配置 models`);
     }
@@ -1063,7 +1073,7 @@ async function fetchModels(config: ProviderAccount["config"], upstream: Upstream
       for (const base of bases) {
         if (deadline.aborted) break;
         try {
-          const response = await fetch(new URL("models", base), { ...options, headers: accountHeaders(headers, key, protocol) });
+          const response = await send(new URL("models", base), { ...options, headers: accountHeaders(headers, key, protocol) });
           if (response.ok) return await response.json();
           void response.body?.cancel().catch(() => {});
         } catch { /* Try the next address for this key. */ }

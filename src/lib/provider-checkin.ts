@@ -9,6 +9,7 @@ import type { CheckinContext, CheckinResult } from "./checkin/types.ts";
 import { telegramFailure, withTelegram } from "./telegram/actions.ts";
 import type { TelegramBinding } from "./telegram/client.ts";
 import type { JsonObject } from "./types.ts";
+import { createCodexFetch } from "./codex-fetch.ts";
 
 type ScriptCheckin = (ctx: CheckinContext) => unknown;
 type Handler = CheckinPreset | ScriptCheckin;
@@ -47,6 +48,7 @@ export function createProviderCheckin(config: ProviderConfig & { id: string }, b
   };
   const run = async (provider: unknown) => {
     const controller = new AbortController();
+    const client = createCodexFetch(config);
     let timer: NodeJS.Timeout | undefined;
     let wafer: WaferClient | undefined;
     try {
@@ -65,7 +67,7 @@ export function createProviderCheckin(config: ProviderConfig & { id: string }, b
         const http = wafer = createClient({
           transport: (input, init) => {
             const target = input instanceof Request ? input.url : String(input);
-            const fetchImpl: WafFetchHandler = (url, options) => fetch(new Request(url, options), { ...options,
+            const fetchImpl: WafFetchHandler = async (url, options) => client.fetch(new Request(url, options), { ...options,
                 ...(config.http1Only === true ? { protocol: "http1.1" } : {}),
                 ...(config.rejectUnauthorized === false ? { tls: { rejectUnauthorized: false } } : {}),
               } as RequestInit);
@@ -128,6 +130,7 @@ export function createProviderCheckin(config: ProviderConfig & { id: string }, b
       clearTimeout(timer);
       controller.abort();
       await wafer?.close();
+      await client.close();
     }
   };
   return (_getAuth?: unknown, provider?: unknown) => {

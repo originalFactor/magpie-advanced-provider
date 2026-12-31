@@ -1572,7 +1572,7 @@ async function testFallback() {
   // cross-provider retries. Exhaust every URL for a key before moving that key.
   await stopGateway();
   const fallbackConfig = { balance: false, baseURL: fallbackURLs, key: { keys: ["local-fallback-key-1", "local-fallback-key-2"] },
-    models: { test: { name: "Local fallback model" } }, http1Only: true };
+    models: { test: { name: "Local fallback model" } }, http1Only: true, useCodexTls: true };
   const initialPairs = ["a:local-fallback-key-1", "b:local-fallback-key-1", "a:local-fallback-key-2", "b:local-fallback-key-2"];
   const assertFallbackAttempts = (start: number, pairs: string[], method = "POST", path = "/v1/responses") => {
     assert.deepEqual(fallbackAttempts.slice(start), pairs.map((pair) => ({ pair, method, path })));

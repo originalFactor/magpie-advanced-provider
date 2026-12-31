@@ -39,7 +39,7 @@ Check-ins run in the service: `src/lib/checkin/` holds the scheduler, executor, 
 
 ## Development Commands
 
-Node.js 22.13+ is required for development and tests. The repository uses pnpm (`pnpm-lock.yaml`; there is no `package-lock.json`). Node runs the TypeScript sources with `--experimental-strip-types`, and Bun loads them natively, so nothing is emitted.
+Node.js 22.15+ is required for development and tests. The repository uses pnpm (`pnpm-lock.yaml`; there is no `package-lock.json`). Node runs the TypeScript sources with `--experimental-strip-types`, and Bun loads them natively, so nothing is emitted.
 
 ```sh
 pnpm install --frozen-lockfile
@@ -88,7 +88,7 @@ Prefer injected `fetchImpl` or controlled `globalThis.fetch` in tests; assert re
 
 ## Runtime/Tooling Preferences
 
-The package is ES-module-only (`"type": "module"`). Use Node.js 22.13+ for local tests and scripts; Magpie loads the plugin in its Bun runtime, and `pnpm run service` requires Bun. Run `pnpm install --frozen-lockfile` after cloning or when the lockfile changes. Configuration UI catalog data is an offline snapshot; update it with `pnpm run update:catalog`, not by manually editing generated catalog contents. Bump the service protocol version in `service-contract.ts` when the plugin–service contract changes.
+The package is ES-module-only (`"type": "module"`). Use Node.js 22.15+ for local tests and scripts; Magpie loads the plugin in its Bun 1.4.5+ runtime, and `pnpm run service` requires Bun. Run `pnpm install --frozen-lockfile` after cloning or when the lockfile changes. Configuration UI catalog data is an offline snapshot; update it with `pnpm run update:catalog`, not by manually editing generated catalog contents. Bump the service protocol version in `service-contract.ts` when the plugin–service contract changes.
 
 ## Testing & QA
 

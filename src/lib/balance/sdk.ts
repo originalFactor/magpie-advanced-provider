@@ -3,6 +3,7 @@ import { HTTPError } from "../session-request.ts";
 import { readText } from "../session-http.ts";
 import type { JsonObject } from "../types.ts";
 import type { BalancePreset, PresetContext } from "./types.ts";
+import type { TransportFetch } from "../session-request.ts";
 
 export type { BalancePreset, PresetContext } from "./types.ts";
 
@@ -62,9 +63,9 @@ export function amount(value: unknown, allowNegative = false) {
   if (Number.isFinite(number) && (allowNegative || number >= 0)) return number;
 }
 
-export async function balanceFetch(url: URL, options: UpstreamRequestInit, headers: Headers, state?: WafState) {
-  if (!state) return fetch(url, { ...options, headers });
-  const fetchImpl: WafFetchHandler = (input, init) => fetch(input, { ...init,
+export async function balanceFetch(url: URL, options: UpstreamRequestInit, headers: Headers, state?: WafState, send: TransportFetch = fetch) {
+  if (!state) return send(url, { ...options, headers });
+  const fetchImpl: WafFetchHandler = async (input, init) => send(input, { ...init,
     ...(options.protocol === undefined ? {} : { protocol: options.protocol }),
     ...(options.tls === undefined ? {} : { tls: options.tls }),
   } as RequestInit);

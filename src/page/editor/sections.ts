@@ -112,6 +112,7 @@ export function buildSections(provider: boolean, protocols: PageProtocol[], conf
         bool(["enableWebSocket"], "WebSocket 传输", "仅支持 Responses 上游推理。", { def: false, disabled: notResponses }),
         { type: "int", path: ["timeoutMs"], label: "静默超时（ms）", min: 0, def: 120000, hint: "两个事件之间的最长等待，0 为不限。" },
         bool(["http1Only"], "强制 HTTP/1.1", "仅对本供应商生效。", { def: false }),
+        bool(["useCodexTls"], "使用 Codex TLS 指纹", "HTTP 直连上游，WSS 沿用环境代理；与 Codex 请求头开关分别设置。", { def: false }),
         bool(["rejectUnauthorized"], "校验 HTTPS 证书", "关闭后跳过证书校验，仅用于自签名环境。", { def: true }),
       ]),
       group("失败重试", [

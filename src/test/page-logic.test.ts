@@ -784,15 +784,17 @@ test("供应商首屏展示接入信息，模型能力与请求处理分别保�
   assert.equal(page.saved().providers.main.stripSubagent, true);
 });
 
-test("连接页可设置通用重试次数，保留继承和账号池覆盖", async () => {
+test("连接页可设置 Codex TLS 和通用重试次数，保留继承和账号池覆盖", async () => {
   const page = await loadPage(wrap({ ...base, retry: { pool: { sameKeyRetries: 0 } } },
     { defaultTemplate: { retry: { maxRetries: 1 } } }));
   page.nav("main").fire("click");
   page.byLabel("同一密钥重试次数").fire("input", "21");
   assert.match(page.field("同一密钥重试次数").textContent, /20/);
   page.byLabel("同一密钥重试次数").fire("input", "3");
+  page.field("使用 Codex TLS 指纹").children.find(el => el.tag === "select").fire("change", "true");
   await page.roots.save.fire("click");
   assert.deepEqual(page.saved().providers.main.retry, { sameKeyRetries: 3, pool: { sameKeyRetries: 0 } });
+  assert.equal(page.saved().providers.main.useCodexTls, true);
 });
 
 test("模型 ID 标签批量添加时去重并保持已有顺序", async () => {
