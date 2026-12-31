@@ -347,11 +347,10 @@ export function providerCredential(config: JsonObject, id: string) {
   return providerCredentials(config, id)[0];
 }
 
-export function providerBalanceCredentials(config: JsonObject, id: string) {
+export function providerBalanceCredentials(config: JsonObject, id: string, { explicitOnly = false } = {}) {
   rejectProviderBalanceKey(config, id);
   const accounts: ProviderConfig[] = config.credentialBindings === undefined ? providerAccounts(config, id).map(({ config: account }) => account) : [config];
-  const style = balanceStyle(config);
-  const fallbackToApiKey = balancePresets.get(style)?.metadata.fallbackToApiKey;
+  const fallbackToApiKey = !explicitOnly && balancePresets.get(balanceStyle(config))?.metadata.fallbackToApiKey;
   return uniqueBalanceCredentials(accounts.flatMap((account) => {
     if (account.accountBalanceKey !== undefined) return [balanceCredential(account.accountBalanceKey, `${account.id ?? id}.key.balance_key`)];
     return account.credentialBindings!.flatMap(({ key, balance_key }, index) => {

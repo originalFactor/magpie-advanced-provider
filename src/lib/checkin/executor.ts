@@ -8,7 +8,7 @@ export function executePreset(preset: CheckinPreset, config: ProviderConfig, con
     ...context,
     targetBalance: config.checkin && config.checkin.type === "preset" ? config.checkin.targetBalance : undefined,
     get balanceCredentials() {
-      return providerBalanceCredentials(config, context.id).map(({ key, user_id }) => {
+      return providerBalanceCredentials(config, context.id, { explicitOnly: true }).map(({ key, user_id }) => {
         secrets.push(key);
         return { key, userId: user_id };
       });

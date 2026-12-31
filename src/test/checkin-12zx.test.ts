@@ -183,6 +183,21 @@ test("12ZX rejects missing or API-key credentials without making requests", asyn
   assert.equal(calls, 1);
 });
 
+test("12ZX only checks renewal for explicit balance credentials in a mixed key pool", async (t) => {
+  const { requests, run } = await setup(t, (_request, _init, path) => {
+    if (path === "/api/auth/user") return json({ user: user({ last_checkin_date: today }) });
+    if (path === "/api/user/exchange") return json(exchangeData({ offers: [offer({ maxPoints: 0 })] }));
+    if (path === "/api/user/self/public-quota/summary") {
+      return json({ success: true, data: { balance: 0, nearest_expiry_at: 0, quota_renew_locked: false } });
+    }
+    assert.fail(`unexpected request ${path}`);
+  }, { key: { keys: [base.key, { key: "sk-second", balance_key: "balance-system-token" }] } });
+  const result = await run();
+  assert.equal(result.outcome, "done", result.message);
+  const billing = requests.filter(({ request }) => new URL(request.url).origin === "https://api.12zx.net");
+  assert.deepEqual(billing.map(({ request }) => request.headers.get("authorization")), ["balance-system-token"]);
+});
+
 test("12ZX maintains the target balance using only enough whole points within the available limit", async (t) => {
   for (const [balance, targetBalance, rate, points] of [
     [25, 20, 0.1, 0],
