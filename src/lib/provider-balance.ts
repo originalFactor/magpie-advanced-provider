@@ -5,6 +5,7 @@ import { accountHeaders, balanceStyle, providerBaseURLs, providerBalanceCredenti
 import { balancePresets } from "./balance/registry.ts";
 import type { BalanceContext } from "./balance/types.ts";
 import { createCodexFetch } from "./codex-fetch.ts";
+import { proxySecrets } from "./provider-proxy.ts";
 
 export interface ProviderUsage {
   windows: { name: string; balance: number; aside: true }[];
@@ -74,7 +75,7 @@ async function queryUsage(config: ProviderConfig & { id: string }, send: ReturnT
   const results: NonNullable<ProviderUsage["results"]> = keys.map((_, index) => ({ id: `key-${index + 1}` }));
   const inferenceCredentials = providerCredentials(config, config.id);
   const secrets = [...new Set([...keys.flatMap(({ key, user_id }) => [key, user_id].filter((value): value is string => Boolean(value))),
-    ...inferenceCredentials, ...Object.values(config.headers ?? {})])].filter(Boolean).sort((a, b) => b.length - a.length);
+    ...inferenceCredentials, ...Object.values(config.headers ?? {}), ...proxySecrets(config.proxy)])].filter(Boolean).sort((a, b) => b.length - a.length);
   const variants = [...new Set(secrets.flatMap(secret => [secret, JSON.stringify(secret).slice(1, -1)]))].sort((a, b) => b.length - a.length);
   const pattern = new RegExp(variants.map(secret => secret.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g");
   const redact = (value: string) => value.replace(pattern, "[redacted]");

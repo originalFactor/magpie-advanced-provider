@@ -797,6 +797,38 @@ test("连接页可设置 Codex TLS 和通用重试次数，保留继承和账号
   assert.equal(page.saved().providers.main.useCodexTls, true);
 });
 
+test("供应商代理可继承模板、填写认证地址并切换直连", async () => {
+  const page = await loadPage(wrap({ ...base, proxy: { mode: "custom" } }, {
+    defaultTemplate: { proxy: { mode: "custom", url: "http://template:7890" } },
+  }));
+  page.nav("main").fire("click");
+  assert.match(page.field("使用代理").textContent, /直连.*系统代理.*Magpie 代理.*自定义 HTTP 代理/);
+  page.byLabel("HTTP 代理地址").fire("input", "http://user:password@127.0.0.1:7891");
+  await page.roots.save.fire("click");
+  assert.deepEqual(page.saved().providers.main.proxy, { mode: "custom", url: "http://user:password@127.0.0.1:7891" });
+  page.field("使用代理").children.find(el => el.tag === "select").fire("change", "direct");
+  assert.equal(page.field("HTTP 代理地址"), undefined);
+  await page.roots.save.fire("click");
+  assert.equal(page.saved().providers.main.proxy.mode, "direct");
+  for (const mode of ["system", "magpie"]) {
+    page.field("使用代理").children.find(el => el.tag === "select").fire("change", mode);
+    await page.roots.save.fire("click");
+    assert.equal(page.saved().providers.main.proxy.mode, mode);
+  }
+});
+
+test("代理配置的页面与服务校验一致", async () => {
+  for (const proxy of [null, false, [], "direct", { mode: "bad" }, { mode: "custom" },
+    { mode: "custom", url: "socks5://localhost:7890" }, { mode: "custom", url: "http://host/path" }]) {
+    const options = wrap({ ...base, proxy });
+    assert.ok(L.validateAll(options).some(error => error.field.startsWith("proxy")));
+    assert.equal(await serverAccepts(options), false);
+  }
+  const options = wrap({ ...base, proxy: { mode: "custom" } }, { defaultTemplate: { proxy: { url: "http://localhost:7890" } } });
+  assert.deepEqual(L.validateAll(options), []);
+  assert.equal(await serverAccepts(options), true);
+});
+
 test("模型 ID 标签批量添加时去重并保持已有顺序", async () => {
   const page = await loadPage(wrap({ ...base, models: ["a", "b"] }));
   page.nav("main").fire("click");

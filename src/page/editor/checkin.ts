@@ -192,7 +192,7 @@ export const CheckinField = defineComponent({
       if (custom) {
         parts.push(h("details", { class: "ctx-details" }, h("summary", {}, "ctx 与返回结果约定"), h("div", { class: "stack" },
           h("p", { class: "hint" }, "ctx 包含 id、baseURL、baseURLs、protocol、key、keys、credential、refreshToken、headers（Headers）、provider（宿主描述）、signal 和 fetch。ctx.credential 是当前 API key 对象的 cred，ctx.refreshToken 来自可选 checkin.refreshToken；未配置时为空字符串，不会自动用作请求认证，自定义签到不会自动刷新。"),
-          h("p", { class: "hint" }, "ctx.fetch 将相对路径解析到首个 API 根地址，沿用超时、http1Only 和 TLS 设置，redirect 为 error。它不会自动添加认证；如需认证，请显式传入 headers: ctx.headers。ctx.queryBalance() 按当前账号的余额查询配置读取完整余额，沿用 balance_key、自定义脚本和余额网络设置；查询关闭、缺少凭据或任一凭据失败时抛出错误。"),
+          h("p", { class: "hint" }, "ctx.fetch 将相对路径解析到首个 API 根地址，沿用供应商代理、超时、http1Only 和 TLS 设置，redirect 为 error。认证通过 headers: ctx.headers 显式传入。ctx.queryBalance() 按当前账号的余额查询配置读取完整余额，沿用 balance_key、自定义脚本和余额网络设置；查询关闭、缺少凭据或任一凭据失败时抛出错误。"),
           h("p", { class: "hint" }, "只有 cred 去除首尾空白后精确匹配全局 ID 才有 ctx.telegram，ctx.credential 仍为原文。sendMessage(peer, text) 发送纯文本；getMessages(peer, limit) 从新到旧读取 1–100 条消息，默认 10 条。"),
           h("p", { class: "hint" }, "waitForReply(peer, afterId) 等待该对话中 ID 更大的第一条非本人消息；clickButton(peer, messageId, text) 仅点击文字完全匹配且唯一的回调按钮，返回应答文字。"),
           h("p", { class: "hint" }, "返回 { outcome: \"done\" } 等结果。Magpie outcome：claimed、done、ineligible、inactive、captcha、failed。错误默认返回安全提示，不回显凭据。"))));

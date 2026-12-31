@@ -4,6 +4,7 @@ import { readText } from "../session-http.ts";
 import type { JsonObject } from "../types.ts";
 import type { BalancePreset, PresetContext } from "./types.ts";
 import type { TransportFetch } from "../session-request.ts";
+import { providerWafOptions } from "../provider-waf.ts";
 
 export type { BalancePreset, PresetContext } from "./types.ts";
 
@@ -77,7 +78,7 @@ export async function balanceFetch(url: URL, options: UpstreamRequestInit, heade
     redirect: options.redirect,
     cache: options.cache,
     headers,
-  }, { fetchImpl, state });
+  }, providerWafOptions(Object.assign(fetchImpl, { resolveProxy: send.resolveProxy }), state));
 }
 
 export function siteBase(baseURL: string) {

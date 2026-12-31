@@ -18,6 +18,7 @@ import { createUpstreamFallback, type UpstreamFallback } from "./upstream-fallba
 import { createUpstreamWebSocket, type UpstreamWebSocket } from "./upstream-websocket.ts";
 import { createSessionTransport, type SessionTransport } from "./session-transport.ts";
 import { createCodexFetch } from "./codex-fetch.ts";
+import { proxySecrets } from "./provider-proxy.ts";
 import { createCatalogCache, enrichModels, loadModelCatalog } from "./model-metadata.ts";
 import { providerUsage, type ProviderUsage } from "./provider-balance.ts";
 import { createProviderCheckin, type ProviderCheckin, type SaveCheckinCredential } from "./provider-checkin.ts";
@@ -291,7 +292,7 @@ function publicModels(models: ModelMap): ModelMap {
 function cacheIdentity(kind: "balance" | "models", account: ProviderAccount) {
   const { config, keyId } = account;
   const scope: unknown[] = [config.id, keyId, providerBaseURLs(config), config.protocol, config.key, config.headers,
-    config.useCodexTls, config.http1Only, config.rejectUnauthorized];
+    config.useCodexTls, config.http1Only, config.rejectUnauthorized, config.proxy];
   if (kind === "balance") scope.push(config.balance, config.balanceUseWafer, providerBalanceCredentials(config, config.id));
   return kind + "-v1-" + createHash("sha256").update(JSON.stringify(scope)).digest("hex");
 }
@@ -424,6 +425,7 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
   const failureSecrets = new Set<string>();
   if (requestHistory) for (const entry of prepared) if (entry) for (const { account } of entry.accounts) {
     for (const key of providerCredentials(account.config, entry.id)) failureSecrets.add(key);
+    for (const secret of proxySecrets(account.config.proxy)) failureSecrets.add(secret);
   }
   const upstreams = new Map<string, UpstreamFallback>();
   for (const entry of prepared) if (entry) upstreams.set(entry.id, entry.accounts[0].primary.upstream);
@@ -432,7 +434,7 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
   const webSockets = new Map<string, UpstreamWebSocket>();
   for (const entry of prepared) {
     if (entry?.config.enableWebSocket === true && entry.supported.has("responses"))
-      webSockets.set(entry.id, createUpstreamWebSocket({ capabilities: capabilityStores.get(entry.id), useCodexTls: entry.config.useCodexTls }));
+      webSockets.set(entry.id, createUpstreamWebSocket({ capabilities: capabilityStores.get(entry.id), useCodexTls: entry.config.useCodexTls, proxy: entry.config.proxy }));
   }
   const providers = new Map<string, RuntimeProvider>();
   const stop = new AbortController();

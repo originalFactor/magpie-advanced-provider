@@ -227,6 +227,9 @@ importers:
       teleproto:
         specifier: 1.237.0
         version: 1.237.0
+      undici:
+        specifier: 7.30.5
+        version: 7.30.5
       vue:
         specifier: ^3.5.48
         version: 3.5.48(typescript@5.9.3)

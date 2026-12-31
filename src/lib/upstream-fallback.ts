@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { accountHeaders, protocolOf, providerBaseURLs, providerCredentials, retrySettings, type ProviderConfig } from "./provider-config.ts";
+import { proxySecrets } from "./provider-proxy.ts";
 
 export class CapabilityUnavailableError extends Error {
   readonly code = "capability_unsupported";
@@ -86,11 +87,12 @@ export function createUpstreamFallback(config: ProviderConfig, id: string): Upst
   const source = config.key ?? config.apiKey;
   const pool = Array.isArray(source) || (!!source && typeof source === "object" && Object.hasOwn(source, "keys"));
   const retry = retrySettings(config, pool);
+  const secrets = [...keys, ...proxySecrets(config.proxy)].sort((a, b) => b.length - a.length);
   return {
     scope,
     affinityEnabled: keys.length > 1,
     identityScope: multiple ? scope : undefined,
-    redact(text: string) { return keys.reduce((result, key) => result.split(key).join("[REDACTED]"), text); },
+    redact(text: string) { return secrets.reduce((result, key) => result.split(key).join("[REDACTED]"), text); },
     async fetch(url: string | URL, init: UpstreamInit, fetchImpl: UpstreamFetch = fetch, affinity?: Affinity, attribution?: UpstreamAttribution) {
       const source = new URL(url);
       if (source.origin !== base.origin || !source.pathname.startsWith(base.pathname)) throw new Error("Request must target the configured upstream");

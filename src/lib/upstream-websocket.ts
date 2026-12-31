@@ -11,10 +11,12 @@
 //   upstream-fallback applies its usual in-place retry and key rotation.
 // - A disconnect after the first event is an ordinary transport error.
 import { createHash, randomBytes } from "node:crypto";
-import { isIP, connect as netConnect, type Socket } from "node:net";
-import type { Duplex } from "node:stream";
+import type { Socket } from "node:net";
 import type { TLSSocket as CodexSocket } from "codexrequest-node/tls";
-import { connect as tlsConnect } from "node:tls";
+import type { Duplex } from "node:stream";
+import { connectUpstream, readHead } from "./upstream-connection.ts";
+import { createProxyResolver, type ProxyConfig, type ProxyResolver } from "./provider-proxy.ts";
+export { proxyFor } from "./provider-proxy.ts";
 import type { UpstreamInit } from "./upstream-fallback.ts";
 import { failureTrace } from "./failure-trace.ts";
 import { unsupportedCapability, type ProviderCapabilities } from "./provider-capabilities.ts";
@@ -69,6 +71,8 @@ export interface UpstreamWebSocketDependencies {
   openSocket?: (url: string, headers: Headers, options: SocketOptions) => Promise<Connection>;
   handshakeTimeoutMs?: number;
   env?: Record<string, string | undefined>;
+  proxy?: ProxyConfig;
+  resolveProxy?: ProxyResolver;
 }
 
 export interface UpstreamWebSocket {
@@ -76,130 +80,20 @@ export interface UpstreamWebSocket {
   close(): Promise<void>;
 }
 
-function envValue(env: Record<string, string | undefined>, name: string) {
-  return env[name] ?? env[name.toLowerCase()];
-}
-
-// Matches Bun's fetch: HTTPS_PROXY for TLS targets, HTTP_PROXY otherwise, with
-// NO_PROXY host suffixes ("*" disables proxying).
-export function proxyFor(target: URL, env: Record<string, string | undefined>): URL | undefined {
-  const secure = target.protocol === "https:" || target.protocol === "wss:";
-  const raw = secure ? envValue(env, "HTTPS_PROXY") ?? envValue(env, "HTTP_PROXY") : envValue(env, "HTTP_PROXY");
-  if (!raw) return undefined;
-  const port = target.port || (secure ? "443" : "80");
-  const host = target.hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  for (const entry of (envValue(env, "NO_PROXY") ?? "").split(/[\s,]+/).filter(Boolean)) {
-    if (entry === "*") return undefined;
-    const [name, entryPort] = entry.toLowerCase().replace(/^\*?\./, ".").split(/:(?=\d+$)/);
-    if (entryPort && entryPort !== port) continue;
-    const bare = name.replace(/^\./, "");
-    if (host === bare || host.endsWith("." + bare)) return undefined;
-  }
-  const proxy = new URL(raw.includes("://") ? raw : "http://" + raw);
-  if (proxy.protocol !== "http:" && proxy.protocol !== "https:") throw new WebSocketUnavailableError(`WebSocket 不支持 ${proxy.protocol} 代理`);
-  return proxy;
-}
-
-// Reads one HTTP/1.1 response head from `socket`; returns the remaining bytes.
-function readHead(socket: Duplex, signal: AbortSignal): Promise<{ status: number; headers: Map<string, string>; rest: Buffer }> {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    const delimiter = [13, 10, 13, 10];
-    let matched = 0, total = 0, end = -1;
-    const done = () => { socket.off("data", onData); socket.off("error", onError); socket.off("close", onClose); signal.removeEventListener("abort", onAbort); };
-    const onData = (chunk: Buffer) => {
-      const start = total;
-      total += chunk.length;
-      if (total > 64 * 1024) { done(); reject(new Error("handshake response head too large")); return; }
-      for (let i = 0; i < chunk.length && end < 0; i++) {
-        const byte = chunk[i];
-        if (byte === delimiter[matched]) {
-          matched++;
-          if (matched === delimiter.length) end = start + i - (delimiter.length - 1);
-        } else matched = byte === delimiter[0] ? 1 : 0;
-      }
-      chunks.push(chunk);
-      if (end < 0) return;
-      done();
-      socket.pause();
-      const buffer = Buffer.concat(chunks, total);
-      const [statusLine, ...lines] = buffer.subarray(0, end).toString("latin1").split("\r\n");
-      const headers = new Map<string, string>();
-      for (const line of lines) {
-        const colon = line.indexOf(":");
-        if (colon > 0) headers.set(line.slice(0, colon).trim().toLowerCase(), line.slice(colon + 1).trim());
-      }
-      resolve({ status: Number(/^HTTP\/1\.[01] (\d{3})/.exec(statusLine)?.[1] ?? 0), headers, rest: buffer.subarray(end + delimiter.length) });
-    };
-    const onError = (error: Error) => { done(); reject(error); };
-    const onClose = () => { done(); reject(new Error("connection closed during handshake")); };
-    const onAbort = () => { done(); reject(signal.reason); };
-    socket.on("data", onData);
-    socket.once("error", onError);
-    socket.once("close", onClose);
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
-}
-
-function connected(socket: Duplex, event: "connect" | "secureConnect", signal: AbortSignal) {
-  return new Promise<void>((resolve, reject) => {
-    const done = () => { socket.off(event, onConnect); socket.off("error", onError); signal.removeEventListener("abort", onAbort); };
-    const onConnect = () => { done(); resolve(); };
-    const onError = (error: Error) => { done(); reject(error); };
-    const onAbort = () => { done(); reject(signal.reason); };
-    socket.once(event, onConnect);
-    socket.once("error", onError);
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
-}
-
 // RFC 6455 client over node:net/node:tls with an optional HTTP CONNECT proxy.
 // The handshake carries the account credential; follows up to 10 301/302/307/308
 // redirects and drops credentials when the origin changes.
 export async function openRawSocket(url: string, headers: Headers, options: SocketOptions,
-  env: Record<string, string | undefined> = process.env, redirects = 0): Promise<Connection> {
+  env: Record<string, string | undefined> = process.env, redirects = 0,
+  resolveProxy: ProxyResolver = createProxyResolver(undefined, { env })): Promise<Connection> {
   const target = new URL(url);
-  const secure = target.protocol === "https:" || target.protocol === "wss:";
-  const port = Number(target.port || (secure ? 443 : 80));
-  const host = target.hostname.replace(/^\[|\]$/g, "");
-  const proxy = proxyFor(target, env);
   const timeout = AbortSignal.timeout(options.timeoutMs);
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
   const sockets: Duplex[] = [];
   const track = <T extends Duplex>(socket: T) => { sockets.push(socket); return socket; };
   try {
-    const connectTls = options.useCodexTls ? (await import("codexrequest-node/tls")).connect : tlsConnect;
-    signal.throwIfAborted();
-    let socket: Socket | CodexSocket;
-    const tlsOptions = { servername: isIP(host) ? undefined : host, rejectUnauthorized: options.rejectUnauthorized !== false,
-      ALPNProtocols: options.useCodexTls ? [] : ["http/1.1"] };
-    if (proxy) {
-      const proxySecure = proxy.protocol === "https:";
-      const proxyPort = Number(proxy.port || (proxySecure ? 443 : 80));
-      const proxyHost = proxy.hostname.replace(/^\[|\]$/g, "");
-      const tunnel = track(proxySecure
-        ? tlsConnect({ host: proxyHost, port: proxyPort, servername: isIP(proxyHost) ? undefined : proxyHost })
-        : netConnect({ host: proxyHost, port: proxyPort }));
-      await connected(tunnel, proxySecure ? "secureConnect" : "connect", signal);
-      const authority = `${target.hostname}:${port}`;
-      const auth = proxy.username || proxy.password
-        ? `Proxy-Authorization: Basic ${Buffer.from(`${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`).toString("base64")}\r\n` : "";
-      tunnel.write(`CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n${auth}\r\n`);
-      const reply = await readHead(tunnel, signal);
-      if (reply.status !== 200) throw new Error(`proxy CONNECT returned ${reply.status}`);
-      tunnel.resume();
-      socket = tunnel;
-      if (secure) {
-        socket = track(connectTls({ socket: tunnel, ...tlsOptions }));
-        await connected(socket, "secureConnect", signal);
-      }
-    } else if (secure) {
-      socket = track(connectTls({ host, port, ...tlsOptions }));
-      await connected(socket, "secureConnect", signal);
-    } else {
-      socket = track(netConnect({ host, port }));
-      await connected(socket, "connect", signal);
-    }
+    const socket = track(await connectUpstream(target, { ...options, signal, resolveProxy,
+      alpn: options.useCodexTls ? [] : ["http/1.1"] }));
     const key = randomBytes(16).toString("base64");
     let head = `GET ${target.pathname}${target.search} HTTP/1.1\r\nHost: ${target.host}\r\n`;
     for (const [name, value] of headers) {
@@ -218,7 +112,7 @@ export async function openRawSocket(url: string, headers: Headers, options: Sock
       if (redirected.host !== target.host || redirected.protocol !== target.protocol) {
         for (const name of ["authorization", "api-key", "x-api-key"]) nextHeaders.delete(name);
       }
-      return await openRawSocket(redirected.toString(), nextHeaders, options, env, redirects + 1);
+      return await openRawSocket(redirected.toString(), nextHeaders, options, env, redirects + 1, resolveProxy);
     }
     if (reply.status !== 101 || reply.headers.get("sec-websocket-accept") !== acceptKey(key)) {
       throw new WebSocketUnavailableError(`unexpected handshake response ${reply.status}`, { status: reply.status });
@@ -458,7 +352,8 @@ function exchange(connection: Connection, frame: string, stream: boolean, signal
 
 export function createUpstreamWebSocket(deps: UpstreamWebSocketDependencies = {}): UpstreamWebSocket {
   const env = deps.env ?? process.env;
-  const openSocket = deps.openSocket ?? ((url, headers, options) => openRawSocket(url, headers, options, env));
+  const resolveProxy = deps.resolveProxy ?? createProxyResolver(deps.proxy, { env });
+  const openSocket = deps.openSocket ?? ((url, headers, options) => openRawSocket(url, headers, options, env, 0, resolveProxy));
   const timeoutMs = deps.handshakeTimeoutMs ?? HANDSHAKE_TIMEOUT_MS;
   const idle = new Map<string, { connection: Connection; timer: ReturnType<typeof setTimeout>; since: number }[]>();
   const live = new Set<Connection>();
@@ -564,7 +459,8 @@ export function createUpstreamWebSocket(deps: UpstreamWebSocketDependencies = {}
       const capability = deps.capabilities?.scope("websocket", target, headers);
       if (capability && await deps.capabilities!.isUnsupported(capability))
         throw new WebSocketUnavailableError("上游已标记为不支持 WebSocket", { silent: true });
-      const lane = JSON.stringify([target.href, ...LANE_HEADERS.map((name) => headers.get(name))]);
+      const proxy = await resolveProxy(target);
+      const lane = JSON.stringify([target.href, proxy?.href, ...LANE_HEADERS.map((name) => headers.get(name))]);
       const laneKey = createHash("sha256").update(lane).digest("hex");
       const until = cooldown.get(laneKey);
       if (until !== undefined) {

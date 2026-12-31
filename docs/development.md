@@ -137,6 +137,7 @@ npm run service -- --stop           # 停止当前用户服务
 | `useCodexHeaders` | 使用 Codex 风格的请求，默认 `false`。对 Responses、Chat Completions 和 Anthropic Messages 的推理请求生效，摘要使用目标供应商的配置 |
 | `stripSubagent` | 剥离子代理特征，默认 `false`。独立于 `useCodexHeaders`，按供应商、凭据和子线程隔离上游会话 |
 | `http1Only` | 强制上游使用 HTTP/1.1，默认 `false` |
+| `proxy` | 供应商代理对象，`mode` 为 `direct`、`system`（默认）、`magpie` 或 `custom`；`custom` 需填写 HTTP(S) 地址 `url`，支持 URL 用户名密码。默认模板与命名模板可继承，覆盖该供应商的 HTTP、WebSocket、Codex TLS、推理、压缩、图片、搜索、模型列表、余额和签到 |
 | `useCodexTls` | 使用 `codexrequest-node` 的 Codex rustls/AWS-LC TLS 配置，默认 `false`。覆盖供应商 HTTP 请求、余额与签到 `ctx.fetch` 及 WSS 握手；摘要使用目标供应商的配置 |
 | `rejectUnauthorized` | HTTPS 证书校验，默认 `true` |
 | `timeoutMs` | 请求级静默超时，默认 `120000` 毫秒；`0` 关闭 |
@@ -159,9 +160,9 @@ npm run service -- --stop           # 停止当前用户服务
   - 重试与回退：在任何响应事件之前到达的 `error` 事件按其 `status`（缺省时按 `error.code`/`type`）映射为 HTTP 状态，与 HTTP 错误一样参与 `retry` 的原地重试和 key 池切换；握手失败（超时 30 秒、非 101、代理或 TLS 错误）时同一次尝试改走 HTTP，并记录 `WEBSOCKET_UNAVAILABLE` 失败。握手返回 200、404、405、426 或 501 时持久化“不支持”标记；其他故障使该连接组在随后 60 秒内直接走 HTTP。复用的连接在首个事件前断开时自动换新连接重发一次。新连接在首事件前断开时回退 HTTP，并记录“不支持”。
   - 供应商“基本”页的“暂不支持的能力”仅列出实际请求触发的失败标记。WebSocket、`compaction_trigger` 和 `/responses/compact` 共用 60 秒 TTL，按实际 URL 和认证身份隔离，原生压缩还按实际模型 ID 隔离。原生压缩明确被拒绝或完成后缺少有效加密压缩内容时记录失败。标记保存在供应商状态目录的 `capabilities/<供应商 ID>/` 中，重启保留剩余有效期。命中后直接走 HTTP 或下一种压缩方式，跳过时不续期。到期或手动移除后由下一次实际请求重试。成功结果不记录，旧版支持标记自动忽略。刷新和到期均不发起上游请求。
   - 原生压缩在收到有效的加密压缩结果后记录“支持”。HTTP 404、405、501，以及 HTTP 400/422 或流内明确拒绝压缩能力的错误记录“不支持”；上游声明压缩完成却返回空的加密压缩结果时也记录“不支持”。鉴权失败、限流、超时、取消和临时服务故障保留原有回退与重试行为。
-  - 握手遵循 `rejectUnauthorized`，并像 HTTP 请求一样读取 `HTTPS_PROXY`/`HTTP_PROXY`/`NO_PROXY`（仅支持 HTTP CONNECT 代理）。`stream: false` 请求读到终止事件后返回其中的 response JSON。
+  - 握手遵循 `rejectUnauthorized` 和供应商的 `proxy` 设置，以 HTTP CONNECT 穿过代理。`stream: false` 请求读到终止事件后返回其中的 response JSON。
   - 宿主侧下游 WebSocket 经 `auth.loader.webSocket` 暴露，服务端在 `/internal/providers/<id>/accounts/<keyId>/v1/responses` 接受升级。
-- 模型列表和推理请求始终跳过 wafer-ts。余额查询默认关闭 wafer-ts，可在默认模板、引用模板或供应商中设置 `balanceUseWafer: true` 开启。开启后的余额查询和默认的签到请求通过 `wafer-ts` 的 `withWaf` 自动处理 ACW、阿里云 WAF、Baxia 与 Cloudflare 挑战。阿里云 WAF 验证码由纯 JavaScript 求解器在本地 `happy-dom` 仿真环境中处理，无需浏览器；完成后缓存同源 WAF Cookie 并重放原请求。求解请求使用内置的 Windows 桌面 Chrome UA 随机列表，读取服务启动环境中的 `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`，并按 `NO_PROXY` 跳过直连地址。Cloudflare 求解需要可选依赖 `patchright` 与 Chromium。
+- 模型列表和推理请求始终跳过 wafer-ts。余额查询默认关闭 wafer-ts，可在默认模板、引用模板或供应商中设置 `balanceUseWafer: true` 开启。开启后的余额查询和默认的签到请求通过 `wafer-ts` 的 `withWaf` 自动处理 ACW、阿里云 WAF、Baxia 与 Cloudflare 挑战。阿里云 WAF 验证码由纯 JavaScript 求解器在本地 `happy-dom` 仿真环境中处理，无需浏览器；完成后缓存同源 WAF Cookie 并重放原请求。求解请求使用内置的 Windows 桌面 Chrome UA 随机列表，沿用供应商的代理选择。Cloudflare 求解需要可选依赖 `patchright` 与 Chromium。
 - `retry` 字段：`sameKeyRetries`、`maxRetries`、`pool.sameKeyRetries`、`pool.switchKeyRetries`、`initialDelayMs`（默认 `500`）、`maxDelayMs`（默认 `30000`）。
 - 直接请求按默认模板、引用模板声明顺序和供应商逐层应用 `headers`，同名请求头忽略大小写，后者覆盖前者。经过 wafer-ts 时忽略固定请求头和 `checkin.headers`，保留协议要求的请求头、认证、会话 Cookie 和脚本或预设显式传入的请求头。
 - `enableWebSocket` 开启后，该上游所有 `POST …/responses` 请求（推理、原生压缩 `compaction_trigger`、指向该供应商的摘要）都通过 Responses WebSocket 发送，每个请求对应一个 `response.create` 文本帧；`/responses/compact`、conversations、响应查询和模型发现继续走 HTTP。

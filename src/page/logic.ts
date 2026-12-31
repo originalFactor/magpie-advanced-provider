@@ -421,6 +421,22 @@ declare var AutocompactLogic: PageLogic;
     };
     if (cfg.enabled !== undefined && typeof cfg.enabled !== "boolean") add("enabled", "必须是布尔值");
     for (const field of BOOLEANS) if (cfg[field] !== undefined && typeof cfg[field] !== "boolean") add(field, "必须是布尔值");
+    if (cfg.proxy !== undefined) {
+      if (!isObj(cfg.proxy)) add("proxy", "必须是代理配置对象");
+      else {
+        if (cfg.proxy.mode !== undefined && !["direct", "system", "magpie", "custom"].includes(cfg.proxy.mode))
+          add("proxy.mode", "必须是 direct、system、magpie 或 custom");
+        if (cfg.proxy.url !== undefined && typeof cfg.proxy.url !== "string") add("proxy.url", "必须是字符串");
+        if (cfg.proxy.url !== undefined || (cfg.proxy.mode === "custom" && !partialCheckin)) {
+          try {
+            const url = new URL(cfg.proxy.url);
+            if (!["http:", "https:"].includes(url.protocol) || !url.hostname || url.port === "0"
+              || url.pathname !== "/" || url.search || url.hash) throw new Error();
+            decodeURIComponent(url.username); decodeURIComponent(url.password);
+          } catch { add("proxy.url", "请填写完整的 HTTP(S) 代理地址，可包含用户名和密码"); }
+        }
+      }
+    }
     if (cfg.checkinCron !== undefined && !checkinCron.parse(cfg.checkinCron)) add("checkinCron", checkinCron.invalidMessage);
     if (cfg.balance !== undefined && !balanceChoice(cfg.balance)) add("balance", BALANCE_ERROR + "，或预设、自定义查询对象");
     if (balanceChoice(cfg.balance) === "custom") {
@@ -786,6 +802,8 @@ declare var AutocompactLogic: PageLogic;
     for (const [id, config] of entries) {
       if (!isObj(config) || config.enabled === false || !merged[id]) continue;
       const scope = `provider:${id}` as const, cfg = merged[id];
+      if (cfg.proxy?.mode === "custom" && cfg.proxy.url === undefined && !hasLayerError(scope, "proxy"))
+        add(scope, "proxy.url", "请填写完整的 HTTP(S) 代理地址，可包含用户名和密码");
       // 必填项及依赖 type 的路径规则必须在递归合并后检查。
       for (const e of checkinProblems(cfg.checkin)) if (!errors.some((error) => error.scope === scope && error.field === e.field)) add(scope, e.field, e.message);
       const preset = cfg.checkin?.type === "preset" ? PRESETS.get(cfg.checkin.preset) : undefined;

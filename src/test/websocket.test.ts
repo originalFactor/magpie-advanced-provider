@@ -14,6 +14,7 @@ import { serviceDirectory } from "../lib/service-contract.ts";
 import { acceptKey, createFrameDecoder, encodeFrame, type DecodedFrame } from "../lib/websocket-frames.ts";
 import { prepareRuntime } from "../lib/provider-runtime.ts";
 import { createUpstreamWebSocket, WebSocketUnavailableError, type Connection } from "../lib/upstream-websocket.ts";
+import { mockHttpProxy } from "./proxy-fixture.ts";
 
 // A minimal RFC 6455 client against a raw `http.createServer` mock upstream
 // that accepts upgrades with a configurable handshake policy.
@@ -229,13 +230,15 @@ test("WebSocket 301/302 重定向后连接并发送请求", async (t) => {
   }
 });
 
-for (const useCodexTls of [false, true]) test(`WebSocket 握手失败后回退 HTTP（Codex TLS：${useCodexTls}）`, async (t) => {
+for (const useCodexTls of [false, true]) test(`WebSocket 握手失败后经同一自定义代理回退 HTTP（Codex TLS：${useCodexTls}）`, async (t) => {
+  const proxy = await mockHttpProxy(t);
   const upstream = await mockUpstream(t, { tls: useCodexTls, reject: (key) => key === "bad" ? 503 : undefined });
   const stateDir = await mkdtemp(join(tmpdir(), "ws-http-fallback-"));
   t.after(() => rm(stateDir, { recursive: true, force: true }));
   const runtime = prepareRuntime({ providers: { a: {
     baseURL: `${useCodexTls ? "https" : "http"}://127.0.0.1:${upstream.port}/v1`, key: { id: "pool", keys: ["bad"] },
     useCodexTls, rejectUnauthorized: false,
+    proxy: { mode: "custom", url: proxy.url },
     models: ["m"], enableWebSocket: true, protocol: "responses", stateDir,
   } } });
   t.after(() => runtime.retire());
@@ -247,6 +250,7 @@ for (const useCodexTls of [false, true]) test(`WebSocket 握手失败后回退 H
   const text = await response.text();
   assert.match(text, /"type":"response\.completed"/);
   assert.deepEqual(upstream.handshakes.map((item) => item.authorization), ["Bearer bad"]);
+  assert.equal(proxy.tunnels.length, 2);
   assert.deepEqual(await runtime.capabilities("a"), [], "临时握手故障保留探测能力");
 });
 
@@ -741,6 +745,22 @@ for (const useCodexTls of [false, true]) test(`HTTPS_PROXY 经 CONNECT 隧道建
   assert.deepEqual(tunnels, [`127.0.0.1:${upstream.port}`]);
   assert.match(await send({ HTTPS_PROXY: proxyURL, NO_PROXY: "127.0.0.1" }), /response\.completed/);
   assert.equal(tunnels.length, 1);
+  assert.equal(upstream.handshakes.length, 2);
+});
+
+for (const useCodexTls of [false, true]) test(`供应商自定义代理覆盖环境绕过规则并隔离直连 WSS（Codex TLS：${useCodexTls}）`, async t => {
+  const proxy = await mockHttpProxy(t);
+  const upstream = await mockUpstream(t, { tls: true });
+  const send = async (mode: "custom" | "direct") => {
+    const post = await wsRuntime(t, upstream.port, { baseURL: `https://127.0.0.1:${upstream.port}/v1`,
+      proxy: { mode, url: proxy.url.replace("http://", "http://user:password@") }, rejectUnauthorized: false, useCodexTls });
+    return (await post({ stream: true })).text();
+  };
+  assert.match(await send("custom"), /response.completed/);
+  assert.equal(proxy.tunnels.length, 1);
+  assert.equal(proxy.tunnels[0].auth, "Basic " + Buffer.from("user:password").toString("base64"));
+  assert.match(await send("direct"), /response.completed/);
+  assert.equal(proxy.tunnels.length, 1);
   assert.equal(upstream.handshakes.length, 2);
 });
 

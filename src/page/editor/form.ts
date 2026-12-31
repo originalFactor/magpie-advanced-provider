@@ -3,7 +3,7 @@ import { defineComponent, h as vueH, onMounted, onUnmounted, ref, type PropType,
 import { h } from "./vnode.ts";
 import { buildSections, type SectionField } from "./sections.ts";
 import { state, touch, refreshMain, layerOf, errorsFor, scopeOf, isObj, renameEntry, duplicateProvider, removeEntry, type FormSelection } from "./runtime.ts";
-import { FieldFrame, TagList, ListEditor, KvList, CronEditor, resetField } from "./fields.ts";
+import { FieldFrame, SecretInput, TagList, ListEditor, KvList, CronEditor, resetField } from "./fields.ts";
 import { CredentialBinding, BalanceBinding, KeyConfigField, CheckinAction } from "./accounts.ts";
 import { ModelsField } from "./models.ts";
 import { BalanceField } from "./balance.ts";
@@ -72,6 +72,7 @@ function BasicControl(ctx: FormCtx, def: SectionField): VNode | null {
     ? inheritLabel(effectiveInherited) : (inheritedScope ? "继承：" : "默认：") + String(effectiveInherited));
   const commit = (v: unknown) => { ctx.set(def.path, v); if (def.rerender) refreshMain(); touch(); };
   switch (def.type) {
+    case "secret": return h(SecretInput, { label: def.label, modelValue: value, placeholder, onInput: (raw: string) => commit(raw || undefined) });
     case "text": return h(Input, { type: "text", "aria-label": def.label, value: value ?? "", placeholder, spellcheck: "false", onInput: (e: Event) => { const raw = (e.target as HTMLInputElement).value; commit(raw === "" ? undefined : raw); } });
     case "textarea": return h(Textarea, { "aria-label": def.label, rows: def.rows ?? 4, placeholder, spellcheck: "false", value: value ?? "", onInput: (e: Event) => { const raw = (e.target as HTMLTextAreaElement).value; commit(raw === "" ? undefined : raw); } });
     case "int": case "ratio": return h(Input, { type: "number", "aria-label": def.label, value: value ?? "", placeholder, min: def.min, max: def.max, step: def.type === "ratio" ? "0.05" : "1",
@@ -248,6 +249,7 @@ export default defineComponent({
       const sections = buildSections(provider, protocols, {
         ...config, summary: { ...ctx.inherited.summary, ...layer.summary },
         responses: { ...ctx.inherited.responses, ...layer.responses },
+        proxy: { ...ctx.inherited.proxy, ...layer.proxy },
       });
       const ids = sections.map((_, i) => `sec-${i}`);
       const sectionErrors = sections.map((section) => scopeErrors.filter((e) =>

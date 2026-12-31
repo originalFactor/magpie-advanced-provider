@@ -108,11 +108,19 @@ export function buildSections(provider: boolean, protocols: PageProtocol[], conf
       ]),
     ]),
     section("连接", "link", [
+      group("代理", [
+        { type: "select", path: ["proxy", "mode"], label: "使用代理", def: "system", rerender: true,
+          options: ["direct", "system", "magpie", "custom"],
+          labels: { direct: "直连", system: "系统代理", magpie: "Magpie 代理", custom: "自定义 HTTP 代理" },
+          hint: "应用于本供应商的推理、压缩、模型列表、余额与签到，包含 WebSocket。" },
+        ...(config.proxy?.mode === "custom" ? [{ type: "secret", path: ["proxy", "url"], label: "HTTP 代理地址", wide: true,
+          placeholder: "http://127.0.0.1:7890", hint: "支持 HTTP(S) 代理，可填写 http://用户名:密码@主机:端口。" }] : []),
+      ]),
       group("传输与安全", [
         bool(["enableWebSocket"], "WebSocket 传输", "仅支持 Responses 上游推理。", { def: false, disabled: notResponses }),
         { type: "int", path: ["timeoutMs"], label: "静默超时（ms）", min: 0, def: 120000, hint: "两个事件之间的最长等待，0 为不限。" },
         bool(["http1Only"], "强制 HTTP/1.1", "仅对本供应商生效。", { def: false }),
-        bool(["useCodexTls"], "使用 Codex TLS 指纹", "HTTP 直连上游，WSS 沿用环境代理；与 Codex 请求头开关分别设置。", { def: false }),
+        bool(["useCodexTls"], "使用 Codex TLS 指纹", "HTTP 与 WSS 均遵循本供应商的代理设置；与 Codex 请求头开关分别设置。", { def: false }),
         bool(["rejectUnauthorized"], "校验 HTTPS 证书", "关闭后跳过证书校验，仅用于自签名环境。", { def: true }),
       ]),
       group("失败重试", [

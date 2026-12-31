@@ -1,6 +1,7 @@
 import type { FetchImpl } from "./types.ts";
+import type { ProxyResolver } from "./provider-proxy.ts";
 
-export type TransportFetch = (...args: Parameters<FetchImpl>) => Response | Promise<Response>;
+export type TransportFetch = ((...args: Parameters<FetchImpl>) => Response | Promise<Response>) & { resolveProxy?: ProxyResolver };
 export type Progress = () => void | Promise<void>;
 export interface IdleTimeout {
   signal: AbortSignal;

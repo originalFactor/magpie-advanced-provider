@@ -1,5 +1,6 @@
 import { packContent } from "./summary-input.ts";
 import type { JsonObject, Protocol } from "./types.ts";
+import type { ProxyConfig } from "./provider-proxy.ts";
 
 export type CompactionFormat = "line" | "dialogue" | "newSession";
 export type RequestLimit = number | [number, number];
@@ -7,6 +8,7 @@ export type RequestLimit = number | [number, number];
 export type CompactionMode = "responses" | "model" | "pack";
 
 export interface Policy {
+  proxy?: ProxyConfig;
   [setting: string]: unknown;
   id?: string;
   enabled?: boolean;

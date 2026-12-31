@@ -1,6 +1,8 @@
 import type * as Teleproto from "teleproto";
+import { createProxyResolver, type ProxyConfig } from "../provider-proxy.ts";
 
 export interface TelegramBinding {
+  proxy?: ProxyConfig;
   id: string;
   apiId: number;
   apiHash: string;
@@ -11,9 +13,9 @@ export class TelegramProxyError extends Error {
   constructor() { super("请检查服务的代理设置"); }
 }
 
-function proxyTransport({ HttpProxyTransport, SocksTransport }: typeof Teleproto) {
+function proxyTransport({ HttpProxyTransport, SocksTransport }: typeof Teleproto, selected?: string | null) {
   const env = process.env;
-  const address = env.ALL_PROXY || env.all_proxy || env.HTTPS_PROXY || env.https_proxy || env.HTTP_PROXY || env.http_proxy;
+  const address = selected === undefined ? env.ALL_PROXY || env.all_proxy || env.HTTPS_PROXY || env.https_proxy || env.HTTP_PROXY || env.http_proxy : selected;
   if (!address) return;
 
   let url: URL, username: string | undefined, password: string | undefined;
@@ -44,8 +46,11 @@ export async function createClient(binding: TelegramBinding, saved: string): Pro
   const [sdk, { StringSession }, { Logger, LogLevel }] = await Promise.all([
     import("teleproto"), import("teleproto/sessions"), import("teleproto/extensions/Logger"),
   ]);
+  let selected: string | null | undefined;
+  try { selected = binding.proxy ? (await createProxyResolver(binding.proxy)(new URL("https://api.telegram.org")))?.href ?? null : undefined; }
+  catch { throw new TelegramProxyError(); }
   return new sdk.TelegramClient(new StringSession(saved), binding.apiId, binding.apiHash, {
-    transport: proxyTransport(sdk),
+    transport: proxyTransport(sdk, selected),
     baseLogger: new Logger(LogLevel.NONE), autoReconnect: false, connectionRetries: 1,
     requestRetries: 1, floodSleepThreshold: 0, timeout: 5,
   });

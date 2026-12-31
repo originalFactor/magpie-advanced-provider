@@ -78,7 +78,12 @@
       "stripSubagent": false, // 剥离子代理特征。清理请求头、正文元数据和消息中的子代理标记，每个子线程使用独立会话。
       "useCodexHeaders": false, // 使用 Codex 风格的请求。同步生成推理请求头和 Responses 客户端身份、轮次元数据及缓存键。
       "useCodexTls": false, // 使用 codexrequest-node 的 Codex rustls/AWS-LC TLS 配置，独立于请求头开关；覆盖 HTTP、WSS、余额和签到 ctx.fetch。
-      // HTTP 直接连接上游，WSS 沿用环境代理；摘要遵循目标供应商配置；需要 Node.js 22.15+ 或 Bun 1.4.5+。
+      // HTTP 与 WSS 均遵循 proxy；摘要遵循目标供应商配置；需要 Node.js 22.15+ 或 Bun 1.4.5+。
+      "proxy": { "mode": "system" }, // direct 直连；system 系统代理（默认）；magpie Magpie 代理；custom 自定义 HTTP(S) 代理。
+      // 自定义示例："proxy": { "mode": "custom", "url": "http://user:password@127.0.0.1:7890" }
+      // 系统模式优先使用 HTTPS_PROXY/HTTP_PROXY/ALL_PROXY，遵循 NO_PROXY；无代理环境变量时读取 Windows/macOS 手动系统代理。
+      // Magpie 模式读取 $XDG_CONFIG_HOME/magpie/settings.json 的 proxy；空值使用系统代理。自定义模式始终使用指定代理。
+      // 覆盖本供应商推理、压缩、模型列表、余额、签到和 WebSocket；可从默认模板或引用模板继承。
       "http1Only": false, // true 强制本供应商的上游请求使用 HTTP/1.1；false / 省略沿用运行时默认。
       "rejectUnauthorized": true, // false 跳过 HTTPS 证书校验；默认 true 验证证书；仅用于自签名证书的开发环境。
       // 账号协议可多选，优先匹配入站协议，未匹配时按 responses > anthropic > chat 选择。
@@ -199,7 +204,7 @@
 
       // 仅 Responses，默认 false。true 时 POST /responses（推理、原生压缩、摘要）走 Responses WebSocket，
       // 同一会话复用连接；首事件 error 按 HTTP 状态参与 retry 与 key 切换，握手失败改走 HTTP。
-      // 握手遵循 rejectUnauthorized 与 HTTPS_PROXY/HTTP_PROXY/NO_PROXY。
+      // 握手遵循 rejectUnauthorized 与供应商 proxy 设置。
       // WebSocket 与 Responses 原生压缩仅在实际请求发现不支持时记录 60 秒，期间直接回退。
       // 在供应商“基本 → 暂不支持的能力”可提前移除标记。到期或移除后由下一次实际请求重试。
       "enableWebSocket": false,
@@ -296,7 +301,7 @@
       // 同账号排队、连接和等回复共用签到总超时。替换示例对话和成功文本，不回传正文。
       // "checkin": { "type": "code", "source": "if (!ctx.telegram) return { outcome: 'failed' }; const peer = '@example_checkin_bot'; const sent = await ctx.telegram.sendMessage(peer, '/checkin'); const reply = await ctx.telegram.waitForReply(peer, sent.id); return { outcome: reply.text === '今日签到成功' ? 'claimed' : 'failed' };", "timeoutMs": 15000 },
       // ctx 提供 id/baseURL/baseURLs/protocol/key/keys/credential/refreshToken/headers/provider/signal/fetch；签到请求通过 wafer-ts 自动处理 ACW、阿里云 WAF、Baxia 与 Cloudflare 挑战。
-      // 阿里云 WAF 验证码由本地 happy-dom 求解，求解请求读取 HTTPS_PROXY/HTTP_PROXY/ALL_PROXY 与 NO_PROXY；Cloudflare 浏览器求解需在运行环境安装 patchright 和 Chromium。
+      // 阿里云 WAF 验证码由本地 happy-dom 求解，求解请求沿用供应商代理；Cloudflare 浏览器求解需在运行环境安装 patchright 和 Chromium。
       // 独立 Turnstile token 使用 wafer-ts 的 createPatchrightTurnstileSolver().solve() 获取，再按站点要求随请求提交。
       // 自定义 ctx.refreshToken 来自配置（省略为空字符串），刷新与持久化由自定义代码负责。
       // 经过 wafer-ts 时忽略 headers 和 checkin.headers；ctx.fetch 保留显式传入的请求头，需要 API key 时传 headers: ctx.headers。

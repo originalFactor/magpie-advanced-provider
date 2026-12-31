@@ -1,5 +1,6 @@
 import { createWafBrowserUserAgent, createWafState, wafCookieHeader, withWaf, type WafFetchHandler, type WafFetchInit } from "wafer-ts";
 import type { TransportFetch } from "./session-request.ts";
+import { providerWafOptions } from "./provider-waf.ts";
 
 const ORIGIN = "https://anyrouter.top";
 const HOME_URL = `${ORIGIN}/`;
@@ -48,7 +49,7 @@ export async function anyRouterHeaders(options: AnyRouterOptions, includeRespons
         accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "accept-language": "en-US,en;q=0.9",
       },
-    }, { fetchImpl, state });
+    }, providerWafOptions(Object.assign(fetchImpl, { resolveProxy: send.resolveProxy }), state));
   } catch (error) {
     if (options.signal?.aborted) throw error;
     return fail("读取站点首页失败");

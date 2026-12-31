@@ -5,6 +5,7 @@ import { presets } from "./checkin/registry.ts";
 import type { Policy, RequestLimit, StatefulPolicy } from "./core.ts";
 import { PROTOCOLS, protocolPriority } from "./protocols.ts";
 import type { JsonObject, Protocol } from "./types.ts";
+import { validateProxy, type ProxyConfig } from "./provider-proxy.ts";
 
 export { PROTOCOLS };
 
@@ -72,6 +73,7 @@ export type ModelMap = Record<string, ModelConfig & { name: string; tool_call: b
 
 // Providers, templates and global defaults can each supply only part of the configuration.
 export interface ProviderConfig extends JsonObject {
+  proxy?: ProxyConfig;
   gateway?: Partial<Record<"headers" | "body", { mode?: "whitelist" | "blacklist" | "permissive"; fields?: string[] }>>;
   id?: string;
   enabled?: boolean;
@@ -125,6 +127,7 @@ export interface ProviderConfig extends JsonObject {
 }
 
 export interface SummaryTarget {
+  proxy?: ProxyConfig;
   id: string;
   url: string;
   protocol: Protocol;
@@ -381,7 +384,7 @@ export function resolveSummaryProvider(summary: JsonObject | undefined, currentI
   if (typeof model !== "string" || !model.trim()) throw new Error(`summary.provider ${id} 未配置模型列表，请显式填写 summary.model`);
   return { id, url: new URL(PROTOCOLS[settings.protocol].path, providerBaseURLs(config)[0]).href,
     protocol: settings.protocol, model, key, useCodexHeaders: config.useCodexHeaders, stripSubagent: config.stripSubagent,
-    useCodexTls: config.useCodexTls, http1Only: config.http1Only, rejectUnauthorized: config.rejectUnauthorized,
+    useCodexTls: config.useCodexTls, http1Only: config.http1Only, rejectUnauthorized: config.rejectUnauthorized, proxy: config.proxy,
     headers: { ...(selectedModel?.headers ?? {}), ...(config.headers ?? {}) }, timeoutMs: config.timeoutMs };
 }
 
@@ -443,6 +446,7 @@ export function balanceStyle(config: JsonObject): string {
 
 export function providerSettings(raw: JsonObject, id: string, supported?: ReadonlySet<Protocol>) {
   const config: ProviderConfig = raw;
+  validateProxy(config.proxy);
   validateSummary(config.summary);
   validateCheckin(config.checkin, config.cred);
   validateRetry(config.retry);

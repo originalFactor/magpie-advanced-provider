@@ -10,6 +10,8 @@ import { telegramFailure, withTelegram } from "./telegram/actions.ts";
 import type { TelegramBinding } from "./telegram/client.ts";
 import type { JsonObject } from "./types.ts";
 import { createCodexFetch } from "./codex-fetch.ts";
+import { proxySecrets } from "./provider-proxy.ts";
+import { providerWafOptions } from "./provider-waf.ts";
 
 type ScriptCheckin = (ctx: CheckinContext) => unknown;
 type Handler = CheckinPreset | ScriptCheckin;
@@ -56,7 +58,7 @@ export function createProviderCheckin(config: ProviderConfig & { id: string }, b
       const headers = accountHeaders({}, keys[0], protocol);
       const refreshToken = checkin.refreshToken ?? "";
       const secrets = [...keys, ...Object.values(config.headers ?? {}), ...Object.values(checkin.headers ?? {}),
-        credential, credential.trim(), credential.trim().replace(/^Bearer\s+/i, ""), refreshToken, refreshToken.trim()];
+        credential, credential.trim(), credential.trim().replace(/^Bearer\s+/i, ""), refreshToken, refreshToken.trim(), ...proxySecrets(config.proxy)];
       const deadline = new Promise<never>((_, reject) => {
         timer = setTimeout(() => { controller.abort(); reject(new Error("Checkin timed out")); }, checkin.timeoutMs ?? 30000);
       });
@@ -71,7 +73,7 @@ export function createProviderCheckin(config: ProviderConfig & { id: string }, b
                 ...(config.http1Only === true ? { protocol: "http1.1" } : {}),
                 ...(config.rejectUnauthorized === false ? { tls: { rejectUnauthorized: false } } : {}),
               } as RequestInit);
-            return withWaf(target, init, { fetchImpl, state: wafState });
+            return withWaf(target, init, providerWafOptions(Object.assign(fetchImpl, { resolveProxy: client.fetch.resolveProxy }), wafState));
           },
           timeout: checkin.timeoutMs ?? 30000,
           solveChallenges: false,
@@ -119,7 +121,7 @@ export function createProviderCheckin(config: ProviderConfig & { id: string }, b
           if (telegram) context.telegram = telegram;
           return typeof action === "function" ? action(context) : executePreset(action, config, context, secrets);
         };
-        const result = binding ? await withTelegram(binding, controller.signal, secrets, invoke) : await invoke();
+        const result = binding ? await withTelegram({ ...binding, proxy: config.proxy ?? { mode: "system" } }, controller.signal, secrets, invoke) : await invoke();
         return checkinResult(result, secrets);
       };
       return await Promise.race([deadline, execute()]);

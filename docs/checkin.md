@@ -163,7 +163,7 @@ Keyruo、iOSAI 和自定义签到可使用个人 Telegram 账号。所有账号�
 - 登录成功后，服务将 Teleproto StringSession 和 Telegram 用户 ID 明文写入 `options.json` 的 `telegramAccounts.sessions.<账号 ID>`，字段为 `session` 和 `userId`。二维码和两步验证密码不会写入配置。
 - 服务启动或保存配置时，按 API ID、API Hash 和账号 ID 自动迁移 `$XDG_STATE_HOME/magpie-autocompact/_telegram/` 下的旧记录。配置中的会话优先，写入成功后清理对应旧文件。
 - 导出文件包含登录凭据，请设置加密密码。迁移时在新机器导入并保存即可复用有效会话。改名、删除账号或更换应用会移除对应会话。撤销远程授权请使用 Telegram 设备管理。
-- 扫码与签到使用服务启动环境中的 `HTTPS_PROXY` / `HTTP_PROXY`，支持 HTTP、HTTPS 和 SOCKS5。修改代理后重启服务及插件。
+- 扫码登录使用服务启动环境中的代理，支持 HTTP、HTTPS 和 SOCKS5；修改环境变量后重启服务及插件。Telegram 签到使用所属供应商的 `proxy` 设置，支持直连、系统代理、Magpie 代理及自定义 HTTP(S) 代理。
 - 远程明文 HTTP 会暴露配置、二维码与两步验证密码，请仅在可信网络使用并优先启用 HTTPS。
 
 ## 自定义代码
@@ -244,12 +244,12 @@ return reply.text === "今日签到成功" ? { outcome: "claimed" } : { outcome:
 
 ### 签到与余额请求
 
-签到脚本和预设的 `ctx.fetch` 默认使用 [wafer-ts](https://github.com/originalFactor/wafer-ts)。HTTP 传输沿用宿主 `fetch`，保留 `http1Only`、`rejectUnauthorized`、禁止重定向与请求超时设置；余额查询仅在 `balanceUseWafer: true` 时使用 wafer-ts。推理和模型列表请求始终跳过 wafer-ts。启用 wafer-ts 的请求会自动识别并处理 ACW、阿里云 WAF、Baxia 与 Cloudflare 挑战。
+签到脚本和预设的 `ctx.fetch` 默认使用 [wafer-ts](https://github.com/originalFactor/wafer-ts)。HTTP 传输沿用所属供应商的代理、Codex TLS、`http1Only`、`rejectUnauthorized`、禁止重定向与请求超时设置；余额查询仅在 `balanceUseWafer: true` 时使用 wafer-ts。推理和模型列表请求始终跳过 wafer-ts。启用 wafer-ts 的请求会自动识别并处理 ACW、阿里云 WAF、Baxia 与 Cloudflare 挑战。
 
 - 每次签到使用独立 Cookie 会话，同次执行的请求可以复用站点 Cookie；账号之间和不同执行之间相互隔离。
 - 余额请求使用单次请求 Cookie 会话，密钥池共享 60 秒总时限，最多同时查询 4 个 key。
 - 普通失败不自动重试；检测到 WAF 挑战后自动求解并重放原请求。
-- 阿里云 WAF 滑块验证码由纯 JavaScript 求解器在本地 `happy-dom` 仿真环境中处理，无需浏览器；完成后缓存同源 WAF Cookie。求解请求使用内置的 Windows 桌面 Chrome UA 随机列表，读取服务启动环境中的 `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`，并按 `NO_PROXY` 跳过直连地址。
+- 阿里云 WAF 滑块验证码由纯 JavaScript 求解器在本地 `happy-dom` 仿真环境中处理，无需浏览器；完成后缓存同源 WAF Cookie。求解请求使用内置的 Windows 桌面 Chrome UA 随机列表，沿用所属供应商的代理选择。
 - Cloudflare 浏览器求解使用随插件安装的 `patchright`，首次使用前执行 `pnpm exec patchright install chromium` 安装浏览器。签到总超时应覆盖浏览器启动和请求耗时。
 - 自定义签到代码通过 `ctx.fetch` 发起请求；独立 Turnstile token 使用 `wafer-ts` 的 `createPatchrightTurnstileSolver().solve()` 获取，再按站点要求随请求提交。
 
