@@ -33,7 +33,7 @@ function GlobalSettings() {
       h("div", { class: "card-body" },
         FieldFrame({
           label: "Pi 模型目录（小时）", own: hours !== undefined, reset: () => resetField(set, path),
-          hint: "目录缓存与刷新间隔，默认 24 小时，0 关闭。",
+          hint: "目录缓存有效期默认 24 小时。查询时先返回过期快照，再后台刷新。0 关闭缓存。",
           error: errorsFor("settings")[0]?.message,
         }, [h(Input, { type: "number", min: 0, max: 8760, step: 1, placeholder: "默认：24", value: hours ?? "",
           onInput: (event: Event) => {

@@ -16,7 +16,7 @@ import type { ModelConfig, ModelMap, ProviderAccount, ProviderConfig } from "./p
 import { createUpstreamFallback, type UpstreamFallback } from "./upstream-fallback.ts";
 import { createUpstreamWebSocket, type UpstreamWebSocket } from "./upstream-websocket.ts";
 import { createSessionTransport, type SessionTransport } from "./session-transport.ts";
-import { enrichModels, loadModelCatalog } from "./model-metadata.ts";
+import { createCatalogCache, enrichModels, loadModelCatalog } from "./model-metadata.ts";
 import { providerUsage, type ProviderUsage } from "./provider-balance.ts";
 import { createProviderCheckin, type ProviderCheckin, type SaveCheckinCredential } from "./provider-checkin.ts";
 import { cleanHeaders, modelHeader, type ProviderDescriptor } from "./service-contract.ts";
@@ -279,6 +279,39 @@ function publicModels(models: ModelMap): ModelMap {
     headers && Object.keys(headers).length ? { ...model, headers: { [modelHeader]: encodeURIComponent(alias) } } : model]));
 }
 
+function cacheIdentity(kind: "balance" | "models", account: ProviderAccount) {
+  const { config, keyId } = account;
+  const scope: unknown[] = [config.id, keyId, providerBaseURLs(config), config.protocol, config.key, config.headers,
+    config.http1Only, config.rejectUnauthorized];
+  if (kind === "balance") scope.push(config.balance, config.balanceUseWafer, providerBalanceCredentials(config, config.id));
+  return kind + "-v1-" + createHash("sha256").update(JSON.stringify(scope)).digest("hex");
+}
+
+function decodeModels(value: unknown): ModelMap {
+  // Discovery only supplies IDs and output modalities. Never restore headers or routing overrides.
+  const models = new Map<string, ModelConfig>();
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("invalid models");
+  for (const [id, model] of Object.entries(value)) {
+    if (!model || model.name !== id || model.tool_call !== true) throw new Error("invalid model");
+    const output = model.modalities?.output;
+    if (output !== undefined && (!Array.isArray(output) || !output.every((kind: unknown) => typeof kind === "string"))) {
+      throw new Error("invalid modalities");
+    }
+    models.set(id, output ? { modalities: { output } } : {});
+  }
+  return modelMap(Object.fromEntries(models));
+}
+
+function decodeUsage(value: unknown): ProviderUsage {
+  const usage = value as ProviderUsage;
+  if (!Array.isArray(usage?.windows) || usage.windows.length !== 1 || !Number.isFinite(usage.windows[0]?.balance)
+    || !Array.isArray(usage.results) || !usage.results.length || usage.results.some(item => !Number.isFinite(item?.balance))) {
+    throw new Error("invalid balance");
+  }
+  return { windows: [{ name: "余额", balance: usage.windows[0].balance, aside: true }],
+    results: usage.results.map(({ balance }, index) => ({ id: "key-" + (index + 1), balance })) };
+}
+
 export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
   requestHistoryFile?: string;
   saveCheckinCredential?: (account: ProviderAccount, ...args: Parameters<SaveCheckinCredential>) => Promise<void>;
@@ -395,9 +428,13 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
   const providers = new Map<string, RuntimeProvider>();
   const stop = new AbortController();
   let sharedCatalog: ReturnType<typeof loadModelCatalog.entry> | undefined;
-  const caches = new Set<{ subscribe(listener: () => void): () => void }>();
-  const balanceCaches = new Set<RefreshCache<ProviderUsage>>();
+  const caches: { settle(): Promise<void> }[] = [];
   const unsubscribe: (() => void)[] = [];
+  function track<T>(entry: RefreshCache<T>, models: boolean) {
+    caches.push(entry);
+    if (models && takeoverConfig.enabled) unsubscribe.push(entry.subscribe(() => takeoverRouter?.invalidateCatalog()));
+    return entry;
+  }
   let activated = false;
   const usageLimit = createLimiter(OVERVIEW_USAGE_CONCURRENCY);
   const modelLimit = createLimiter(8);
@@ -462,14 +499,17 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
     // each account's provider.models hook narrows it to its own key/pool.
     const declaredModels: ModelMap = discoverModels ? {} : registerModels(first.settings.models, first.settings.protocol);
     const hasPrivateModelHeaders = Object.values(declaredModels).some(model => model.headers && Object.keys(model.headers).length > 0);
-    const catalog = enrichMetadata ? (sharedCatalog ??= loadModelCatalog.entry((options.catalogCacheHours ?? 24) * 3600000)) : undefined;
-    if (catalog) caches.add(catalog);
+    if (enrichMetadata && !sharedCatalog) {
+      const ttl = (options.catalogCacheHours ?? 24) * 3600000;
+      sharedCatalog = track(requestHistory ? createCatalogCache(ttl, requestHistory, stop.signal) : loadModelCatalog.entry(ttl), true);
+    }
+    const catalog = enrichMetadata ? sharedCatalog : undefined;
     const lists = new Map<string, RefreshCache<ModelMap>>();
     if (discoverModels) for (const held of accounts) {
       const list = new RefreshCache((config.modelCacheHours ?? 24) * 3600000, signal =>
-        fetchModels(held.account.config, held.primary.upstream, signal ? AbortSignal.any([stop.signal, signal]) : stop.signal));
-      lists.set(held.account.keyId, list);
-      caches.add(list);
+        fetchModels(held.account.config, held.primary.upstream, signal ? AbortSignal.any([stop.signal, signal]) : stop.signal),
+      { store: requestHistory, identity: cacheIdentity("models", held.account), decode: decodeModels, stop: stop.signal });
+      lists.set(held.account.keyId, track(list, true));
     }
     const availableModels = (models: ModelMap, account: ProviderAccount) => {
       let filtered: ModelMap | undefined;
@@ -521,10 +561,9 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
         usageLimit(() => {
           stop.signal.throwIfAborted();
           return providerUsage(item.config, stop.signal);
-        }), result => !result.error);
-      balances.set(item.keyId, balance);
-      // Pool totals are used only by the host. Start polling them on demand.
-      if (!Array.isArray(item.config.key)) balanceCaches.add(balance);
+        }), { valid: result => !result.error, store: requestHistory, identity: cacheIdentity("balance", item),
+          decode: decodeUsage, stop: stop.signal });
+      balances.set(item.keyId, track(balance, false));
     }
     const overviewById = new Map(overviewAccounts.map(account => [account.keyId, account]));
     const historyId = (account: ProviderAccount) => {
@@ -727,16 +766,12 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
       },
       async models(keyId: string, signal: AbortSignal) {
         const held = byKeyId.get(keyId)!;
-        return publicModels(availableModels(await registeredModels(held, signal, true), held.account));
+        return publicModels(availableModels(await registeredModels(held, signal), held.account));
       },
       hasAccount: keyId => overviewById.has(keyId) || byKeyId.has(keyId),
       async usage(keyId: string, force = false) {
         const balance = balances.get(keyId);
         if (!balance) return { windows: [] };
-        if (!balanceCaches.has(balance)) {
-          balanceCaches.add(balance);
-          if (activated) unsubscribe.push(balance.subscribe(() => {}));
-        }
         return balance.read(force);
       },
       async checkin(keyId: string, provider?: unknown): Promise<CheckinResult> {
@@ -768,7 +803,7 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
             keyId: item.keyId, accountName: item.config.name ?? item.keyId,
             history: await readHistory(historyId(item)),
             checkin: { enabled: !!item.config.checkin, eligible: !!item.config.checkin && hasCheckinCredential(item.config), ...(result === undefined ? {} : { result }) },
-            usage: balances.get(item.keyId)?.peek() ?? { windows: [] },
+            usage: await balances.get(item.keyId)?.snapshot() ?? { windows: [] },
             balanceEnabled: balances.has(item.keyId),
           };
         }));
@@ -778,8 +813,8 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
         try {
           return availableModels(await registeredModels(held, signal, force, refreshCatalog), held.account);
         } catch (error) {
-          // A failed forced discovery must not remove a working takeover route.
-          if (!force || signal?.aborted || !lists.get(keyId)?.peek()) throw error;
+          // A failed discovery must not remove a working takeover route.
+          if (signal?.aborted || !await lists.get(keyId)?.snapshot()) throw error;
           return availableModels(await registeredModels(held, signal), held.account);
         }
       },
@@ -892,15 +927,13 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
     activate() {
       if (retirement || activated) return;
       activated = true;
-      for (const balance of balanceCaches) unsubscribe.push(balance.subscribe(() => {}));
-      for (const cache of caches) unsubscribe.push(cache.subscribe(() => takeoverRouter?.invalidateCatalog()));
       if (!jobs.length) return;
       scheduler = new CheckinScheduler(jobs);
       scheduler.start();
     },
     retire() {
       scheduler?.stop();
-      for (const cancel of unsubscribe.splice(0)) cancel();
+      for (const cancel of unsubscribe) cancel();
       stop.abort();
       return retirement ??= (async () => {
         if (active) await drained.promise;
@@ -922,6 +955,7 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
         }
         webSockets.clear();
         try { await takeoverRouter?.retire(); } catch {}
+        await Promise.all(caches.map(cache => cache.settle()));
         try { await requestHistory?.close(); } catch {}
       })();
     },

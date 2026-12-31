@@ -107,6 +107,7 @@ export class RequestHistoryStore {
       db.exec("PRAGMA mmap_size = 268435456");
       db.exec("CREATE TABLE IF NOT EXISTS request_history (provider_id TEXT NOT NULL, account_id TEXT NOT NULL, bucket_start INTEGER NOT NULL, success_count INTEGER NOT NULL DEFAULT 0 CHECK (success_count >= 0), failure_count INTEGER NOT NULL DEFAULT 0 CHECK (failure_count >= 0), PRIMARY KEY (provider_id, account_id, bucket_start)) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS request_history_bucket_idx ON request_history (bucket_start);");
       db.exec("CREATE TABLE IF NOT EXISTS request_failures (id INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT, provider_id TEXT NOT NULL, account_id TEXT NOT NULL, failed_at INTEGER NOT NULL, method TEXT NOT NULL, url TEXT NOT NULL, status INTEGER, content_type TEXT, error TEXT NOT NULL, error_message TEXT, request_headers BLOB, request_body BLOB, response_headers BLOB, response_body BLOB); CREATE INDEX IF NOT EXISTS request_failures_failed_at_idx ON request_failures (failed_at);");
+      db.exec("CREATE TABLE IF NOT EXISTS provider_cache (identity TEXT PRIMARY KEY, saved_at INTEGER NOT NULL, payload TEXT NOT NULL) WITHOUT ROWID");
       const columns = statement(db, "PRAGMA table_info(request_failures)").all() as { name?: unknown }[];
       for (const [name, type] of Object.entries({ trace_id: "TEXT", inbound_headers: "BLOB", inbound_body: "BLOB",
         gateway_status: "INTEGER", gateway_headers: "BLOB", gateway_body: "BLOB", outbound_url: "TEXT", upstream_status: "INTEGER" })) {
@@ -124,6 +125,21 @@ export class RequestHistoryStore {
       return db;
     })().catch((error) => { this.#database = undefined; throw error; });
     return this.#database;
+  }
+
+  async readCache(identity: string) {
+    const db = await this.#db();
+    const [row] = statement(db, "SELECT saved_at, payload FROM provider_cache WHERE identity = ?").all(identity) as
+      { saved_at: number; payload: string }[];
+    if (!row || !Number.isSafeInteger(row.saved_at) || row.saved_at < 0 || row.saved_at > Date.now()) return;
+    return { savedAt: row.saved_at, value: JSON.parse(row.payload) as unknown };
+  }
+
+  async writeCache(identity: string, savedAt: number, value: unknown) {
+    const db = await this.#db();
+    statement(db, "INSERT INTO provider_cache (identity, saved_at, payload) VALUES (?, ?, ?) " +
+      "ON CONFLICT(identity) DO UPDATE SET saved_at = excluded.saved_at, payload = excluded.payload " +
+      "WHERE excluded.saved_at >= provider_cache.saved_at").run(identity, savedAt, JSON.stringify(value));
   }
 
   async record(providerId: string, accountId: string, ok: boolean, at = Date.now()): Promise<void> {

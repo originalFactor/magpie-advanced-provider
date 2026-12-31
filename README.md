@@ -131,6 +131,10 @@ WebSocket 和 Responses 原生压缩（`compaction_trigger`、`/responses/compac
 
 ### 💰 余额查询
 
+余额、上游模型列表和 Pi 公共目录按需查询，成功结果保存在本地 SQLite 中。重启后可直接读取。普通查询命中过期快照时先返回旧值，后台刷新成功后再替换。首次查询没有快照时等待上游响应。
+
+余额缓存默认 30 分钟（`balanceCacheMinutes`），模型列表和 Pi 目录默认 24 小时（`modelCacheHours`、`catalogCacheHours`）。连续失败从 1 分钟开始指数退避，最长 30 分钟。概览页可见时每 30 秒刷新余额，概览主动刷新和手动刷新都绕过缓存有效期与退避，等待本次查询结果。
+
 在 Magpie 侧栏按账号显示余额，签到预设与自定义脚本也可通过 `ctx.queryBalance()` 查询当前账号余额。
 
 | 预设 | 说明 |

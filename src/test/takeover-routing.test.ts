@@ -694,6 +694,8 @@ test("接管目录强制刷新期间可用旧路由，失败后保留账号，�
   t.after(() => runtime.retire());
   const registration = async () => Object.keys((await runtime.registration("advanced-provider", new AbortController().signal)).models);
   assert.deepEqual(await registration(), ["original"]);
+  assert.deepEqual(Object.keys(await runtime.models("advanced-provider", "key-1", new AbortController().signal)), ["original"]);
+  assert.equal(queries, 1);
   const refreshing = runtime.takeoverCatalog!();
   assert.deepEqual(await registration(), ["original"]);
   slow.resolve(new Response(null, { status: 503 }));

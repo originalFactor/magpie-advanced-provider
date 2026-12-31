@@ -330,7 +330,7 @@ test("invalid multi-provider configuration is rejected before credential writes"
   assert.equal((await Provider02(input, { providers: { off: { enabled: false }, on: good } })).auth.provider, "on");
 });
 
-test("omitted models are discovered at startup and refreshed when Magpie requests models", async (t) => {
+test("Magpie reuses models discovered during registration within the TTL", async (t) => {
   const original = globalThis.fetch;
   t.after(() => { globalThis.fetch = original; });
   let calls = 0;
@@ -351,7 +351,7 @@ test("omitted models are discovered at startup and refreshed when Magpie request
   assert.deepEqual(Object.keys(cfg.provider.autocompact.models), ["a", "b"]);
   const models = await hooks.provider.models({ models: {} });
   assert.equal(models.a.api.url, (await hooks.auth.loader()).baseURL);
-  assert.equal(calls, 2);
+  assert.equal(calls, 1);
 });
 
 
@@ -385,6 +385,7 @@ test("each key account discovers its own models and manual models filter by key 
 });
 
 test("model discovery retries with configured credentials and treats an unknown stored key as no account", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const original = globalThis.fetch;
   t.after(() => { globalThis.fetch = original; });
   let calls = 0;
@@ -399,6 +400,9 @@ test("model discovery retries with configured credentials and treats an unknown 
   assert.equal(calls, 1);
   assert.deepEqual(cfg.provider.autocompact.models, {});
   const args = { auth: { type: "api", key: "advanced-provider:autocompact:key-1" } };
+  await assert.rejects(hooks.provider.models({ models: {} }, args), /HTTP 503/);
+  assert.equal(calls, 1);
+  t.mock.timers.tick(60_000);
   assert.equal((await hooks.provider.models({ models: {} }, args)).available.api.id, "available");
   assert.equal(calls, 2);
   assert.deepEqual(await hooks.provider.models({ models: {} }, { auth: { type: "api", key: "stale-login-key" } }), {});
@@ -406,6 +410,7 @@ test("model discovery retries with configured credentials and treats an unknown 
 });
 
 test("failed startup discovery preserves registration, reports the failure reason, and rejects explicit empty models", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const original = globalThis.fetch;
   t.after(() => { globalThis.fetch = original; });
   let reply = async () => Response.json({ data: [] });
@@ -415,12 +420,16 @@ test("failed startup discovery preserves registration, reports the failure reaso
   const cfg: HostConfig = {};
   await assert.rejects(hooks.config(cfg), /\/models 未返回可用模型/);
   assert.ok(cfg.provider.autocompact);
+  t.mock.timers.tick(60_000);
   // A dropped connection names its network code, never the upstream's message.
   reply = async () => { throw Object.assign(new Error("fetch failed"), { cause: Object.assign(new Error("secret host detail"), { code: "ECONNRESET" }) }); };
   await assert.rejects(hooks.provider.models({ models: {} }), (error: Error) => {
     assert.equal(error.message, "autocompact: 获取 /models 失败（ECONNRESET），请检查上游连接或手动配置 models");
     return true;
   });
+  t.mock.timers.tick(119_999);
+  await assert.rejects(hooks.provider.models({ models: {} }), /ECONNRESET/);
+  t.mock.timers.tick(1);
   reply = async () => new Response("<html>upstream down</html>", { status: 200 });
   await assert.rejects(hooks.provider.models({ models: {} }), /未返回有效 JSON/);
   await assert.rejects(plugin.server({}, { providers: { autocompact: { ...config, models: [] } } }), /至少填写一个模型/);
@@ -450,7 +459,7 @@ test("image models use Images API alongside Responses models on discovery and re
     { id: "openai/gpt-image-2" }, { id: "vision", type: "image", output_modalities: ["text", "image"] }, { id: "gemini-flash-image" }];
   globalThis.fetch = async (url) => String(url) === "https://pi.dev/api/models"
     ? Response.json({ custom: { canvas: { type: "chat", input: ["text"] } } }) : Response.json({ data });
-  const config = { baseURL: inputs.baseURL, key: "image-key" };
+  const config = { baseURL: inputs.baseURL, key: "image-key", modelCacheHours: 0 };
   const hooks = await plugin.server(client, { catalogCacheHours: 0, providers: { custom: config } });
   const cfg: HostConfig = {}; await hooks.config(cfg);
   assert.equal(cfg.provider.custom.npm, "@ai-sdk/openai");
@@ -548,7 +557,7 @@ test("the registered provider loader relays native alpha search with configured 
   assert.equal(seen[0].init.headers.get("x-oai-attestation"), "gateway-attestation");
 });
 
-test("模型和目录独立定时刷新，注册使用上次成功的模型，显式刷新绕过缓存", async t => {
+test("模型列表与 Pi 目录独立按需刷新，过期先返回旧值", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
   const original = globalThis.fetch;
   const slow = Promise.withResolvers<Response>();
@@ -567,20 +576,25 @@ test("模型和目录独立定时刷新，注册使用上次成功的模型，�
   runtime.activate();
   const signal = new AbortController().signal;
   const models = async () => Object.keys((await runtime.registration("test", signal)).models);
+  const query = async () => Object.keys(await runtime.models("test", "key-1", signal));
   assert.deepEqual(await models(), ["model-1"]);
+  assert.deepEqual(await query(), ["model-1"]);
   t.mock.timers.tick(3600000);
+  assert.equal(lists, 1);
+  assert.deepEqual(await Promise.all([query(), models()]), [["model-1"], ["model-1"]]);
   assert.equal(lists, 2);
-  assert.deepEqual(await models(), ["model-1"]);
   slow.resolve(Response.json({ data: [{ id: "model-2" }] }));
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(await models(), ["model-2"]);
+  assert.deepEqual(await query(), ["model-2"]);
   assert.equal(catalogs, 1);
   t.mock.timers.tick(3600000);
   await new Promise(resolve => setImmediate(resolve));
+  assert.equal(catalogs, 1);
+  assert.equal(lists, 2);
+  assert.deepEqual(await models(), ["model-2"]);
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(catalogs, 2);
   assert.deepEqual(await models(), ["model-3"]);
-  assert.deepEqual(Object.keys(await runtime.models("test", "key-1", signal)), ["model-4"]);
-  assert.deepEqual(await models(), ["model-4"]);
 });
 
 test("池内成功 key 只请求一次，其他 key 并行发现并按配置顺序合并", async t => {

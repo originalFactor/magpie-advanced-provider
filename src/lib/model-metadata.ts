@@ -1,5 +1,6 @@
 import { RefreshCache } from "./refresh-cache.ts";
 import type { ModelMap, ProviderConfig } from "./provider-config.ts";
+import type { RequestHistoryStore } from "./request-history.ts";
 import type { FetchImpl } from "./types.ts";
 
 export const CATALOG_URL = "https://pi.dev/api/models";
@@ -23,22 +24,28 @@ type Catalog = Record<string, Record<string, CatalogModel>>;
 
 const MAX_CACHE_ENTRIES = 4;
 
+function parseCatalog(value: unknown): Catalog {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("invalid catalog");
+  return value as Catalog;
+}
+
+export function createCatalogCache(ttlMs: number, store?: RequestHistoryStore, stop?: AbortSignal,
+  fetcher: FetchImpl = (...args) => fetch(...args)) {
+  return new RefreshCache<Catalog>(ttlMs, async () => {
+    const timeout = AbortSignal.timeout(4000);
+    const response = await fetcher(CATALOG_URL, { redirect: "error", signal: stop ? AbortSignal.any([stop, timeout]) : timeout });
+    if (!response.ok) throw new Error("catalog unavailable");
+    return parseCatalog(await response.json());
+  }, { store, identity: "pi-catalog-v1", decode: parseCatalog, stop, fallback: {} });
+}
+
 // Share the public catalog across provider slots, including concurrent startup.
-// Failed lookups are briefly cached so an offline catalog cannot stall every slot.
 export function createCatalogLoader(fetcher: FetchImpl = (...args) => fetch(...args)) {
   const cache = new Map<number, RefreshCache<Catalog>>();
   function entry(ttlMs: number) {
     let item = cache.get(ttlMs);
     cache.delete(ttlMs);
-    if (!item) {
-      item = new RefreshCache<Catalog>(ttlMs, async () => {
-        const response = await fetcher(CATALOG_URL, { redirect: "error", signal: AbortSignal.timeout(4000) });
-        if (!response.ok) throw new Error("catalog unavailable");
-        const catalog: Catalog = await response.json();
-        if (!catalog || typeof catalog !== "object" || Array.isArray(catalog)) throw new Error("invalid catalog");
-        return catalog;
-      }, undefined, {});
-    }
+    item ??= createCatalogCache(ttlMs, undefined, undefined, fetcher);
     cache.set(ttlMs, item);
     if (cache.size > MAX_CACHE_ENTRIES) cache.delete(cache.keys().next().value!);
     return item;

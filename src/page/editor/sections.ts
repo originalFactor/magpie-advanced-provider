@@ -71,7 +71,7 @@ export function buildSections(provider: boolean, protocols: PageProtocol[], conf
   const cache = group("缓存与刷新", [
     { type: "int", path: ["modelCacheHours"], label: "模型列表（小时）", min: 0, max: 8760, def: 24 },
     { type: "int", path: ["balanceCacheMinutes"], label: "余额（分钟）", min: 0, max: 525600, def: 30, hint: "概览页活跃时每 30 秒查询一次。" },
-  ], "0 关闭缓存与定时刷新。");
+  ], "缓存重启后可用。查询时先返回过期快照，再后台刷新。0 关闭成功结果缓存。连续失败退避 1–30 分钟，配置页主动刷新可立即重试。");
   return [
     section("基本", "server", provider ? [
       group("供应商信息", [

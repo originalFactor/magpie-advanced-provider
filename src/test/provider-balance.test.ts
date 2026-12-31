@@ -414,16 +414,15 @@ test("NewAPI user ID rejections guide bound configuration without exposing upstr
     return Response.json({ success: false, message }, { status: 401 });
   });
   const config = { ...base, balance: "newapi", key: { key: base.key, balance_key: "system-token" } };
-  const hooks = await plugin(client, { providers: { billing: config } });
   for (message of ["无权进行此操作，未提供 New-Api-User", "无权进行此操作，New-Api-User 格式错误", "无权进行此操作，New-Api-User 与登录用户不匹配"]) {
     calls = 0;
-    const rejection = await hooks.auth.usage();
+    const rejection = await providerUsage(config);
     assert.deepEqual(rejection.windows, []);
     assert.match(rejection.results[0].error.message, /user_id/);
     assert.equal(calls, 1, "do not guess user IDs or probe other endpoints");
   }
   message = "private-token New-Api-User private-account";
-  const result = await hooks.auth.usage();
+  const result = await providerUsage(config);
   assert.deepEqual(result.windows, []);
   assert.match(result.error, /private-token/);
   assert.doesNotMatch(JSON.stringify(result), /system-token/);
@@ -943,7 +942,7 @@ test("native usage remains isolated across provider slots", async (t) => {
   assert.deepEqual((await second.auth.usage()).windows, windowFor(49).windows);
 });
 
-test("余额快照在后台刷新期间立即返回，强制刷新合并且失败保留旧值，停用后停止轮询", async t => {
+test("余额仅按需刷新，到期时合并并发查询，强制刷新失败保留旧值", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
   let calls = 0;
   const slow = Promise.withResolvers<Response>();
@@ -965,14 +964,47 @@ test("余额快照在后台刷新期间立即返回，强制刷新合并且失�
   assert.equal(calls, 1);
   t.mock.timers.tick(1);
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(calls, 2);
+  assert.equal(calls, 1);
+  assert.equal((await usage()).windows[0].balance, 1);
   const forced = usage(true);
   assert.equal((await runtime.overview())[0].usage.windows[0].balance, 1);
   slow.resolve(Response.json({ data: { quota: 1000000 } }));
   assert.equal((await forced).windows[0].balance, 2);
+  assert.equal(calls, 2);
   assert.ok((await usage(true)).error);
   assert.equal((await usage()).windows[0].balance, 2);
-  await runtime.retire();
   t.mock.timers.tick(3600000);
   assert.equal(calls, 3);
+});
+
+
+test("余额首次失败时复用错误，退避上限为 30 分钟，配置页可立即重试并重置退避", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1000 });
+  let calls = 0;
+  let available = false;
+  mockFetch(t, async () => {
+    calls++;
+    return available ? Response.json({ data: { quota: 500000 } }) : new Response(null, { status: 503 });
+  });
+  const runtime = prepareRuntime({ providers: { billing: { ...base, balance: "newapi", balanceCacheMinutes: 0,
+    key: { key: base.key, balance_key: "test-wallet" } } } });
+  t.after(() => runtime.retire());
+  const usage = (force = false) => runtime.usage("billing", "key-1", force);
+  for (const minutes of [1, 2, 4, 8, 16, 30, 30]) {
+    const before = calls;
+    const failure = await usage();
+    assert.ok(failure.error);
+    t.mock.timers.tick(minutes * 60_000 - 1);
+    assert.deepEqual(await usage(), failure);
+    assert.equal(calls, before + 1);
+    t.mock.timers.tick(1);
+  }
+  assert.ok((await usage()).error);
+  available = true;
+  assert.equal((await usage(true)).windows[0].balance, 1);
+  available = false;
+  assert.ok((await usage()).error);
+  t.mock.timers.tick(60_000);
+  available = true;
+  assert.equal((await usage()).windows[0].balance, 1);
 });

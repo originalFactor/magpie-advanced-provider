@@ -165,7 +165,7 @@ async function modelPreviewRequest(req: IncomingMessage, res: ServerResponse, st
   const provider = configurations(current.options).find((entry) => entry.id === providerId && entry.enabled !== false);
   if (!provider || providerId === current.options.takeoverRouting?.provider?.id) return fail(res, 404, "供应商不存在或未启用");
   try {
-    const models = await current.runtime.previewModels(providerId, AbortSignal.timeout(15_000), force === true, false);
+    const models = await current.runtime.previewModels(providerId, AbortSignal.timeout(15_000), force === true, force === true);
     return json(res, 200, { models });
   } catch {
     return fail(res, 502, "模型获取失败，请检查上游服务或供应商配置");

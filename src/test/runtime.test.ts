@@ -108,6 +108,68 @@ test("model previews reuse the TTL cache and force refresh bypasses it", async t
   assert.equal(modelRequests, 2);
 });
 
+test("重启后恢复余额、模型和 Pi 目录，过期先返回快照，后台更新后按凭据隔离", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const directory = await mkdtemp(join(tmpdir(), "provider-cache-"));
+  const previous = globalThis.fetch;
+  const calls = { catalog: 0, models: 0, balance: 0 };
+  let gate = Promise.withResolvers<void>();
+  gate.resolve();
+  globalThis.fetch = async input => {
+    const url = new URL(String(input));
+    await gate.promise;
+    if (url.host === "pi.dev") {
+      const name = "catalog-" + ++calls.catalog;
+      return Response.json({ a: { first: { name }, second: { name } } });
+    }
+    if (url.pathname === "/v1/models") return Response.json({ data: [{ id: ++calls.models === 1 ? "first" : "second" }] });
+    assert.equal(url.pathname, "/api/user/self");
+    return Response.json({ data: { quota: 500000 * ++calls.balance } });
+  };
+  function start(key = "test-key") {
+    return prepareRuntime({ catalogCacheHours: 1, providers: { a: { baseURL: "https://cache.example/v1",
+      key: { key, balance_key: "wallet-" + key }, balance: "newapi", modelCacheHours: 1, balanceCacheMinutes: 60 } } },
+    { requestHistoryFile: join(directory, "request-history", "requests.sqlite") });
+  }
+  let runtime = start();
+  t.after(async () => {
+    gate.resolve();
+    globalThis.fetch = previous;
+    await runtime.retire();
+    await rm(directory, { recursive: true, force: true });
+  });
+  const query = async () => {
+    const [models, usage] = await Promise.all([runtime.models("a", "key-1", signal()), runtime.usage("a", "key-1")]);
+    const [id] = Object.keys(models);
+    return [id, models[id].name, usage.windows[0].balance];
+  };
+  const initial = ["first", "catalog-1", 1];
+  assert.deepEqual(await query(), initial);
+  await runtime.retire();
+  runtime = start();
+  assert.equal((await runtime.overview())[0].usage.windows[0].balance, 1);
+  assert.deepEqual(await query(), initial);
+  assert.deepEqual(calls, { catalog: 1, models: 1, balance: 1 });
+  await runtime.retire();
+  t.mock.timers.tick(3600000);
+  runtime = start();
+  gate = Promise.withResolvers<void>();
+  assert.deepEqual(await query(), initial);
+  const models = runtime.previewModels("a", signal(), true, true);
+  const balance = runtime.usage("a", "key-1", true);
+  gate.resolve();
+  await Promise.all([models, balance]);
+  await runtime.retire();
+  runtime = start();
+  assert.deepEqual(await query(), ["second", "catalog-2", 2]);
+  assert.deepEqual(calls, { catalog: 2, models: 2, balance: 2 });
+  await runtime.retire();
+  runtime = start("changed-key");
+  assert.deepEqual((await runtime.overview())[0].usage.windows, []);
+  assert.deepEqual(await query(), ["second", "catalog-2", 3]);
+  assert.deepEqual(calls, { catalog: 2, models: 3, balance: 3 });
+});
+
 test("retirement waits for an accepted response body without admitting new work", async t => {
   const directory = await mkdtemp(join(tmpdir(), "provider-runtime-"));
   const previous = globalThis.fetch;

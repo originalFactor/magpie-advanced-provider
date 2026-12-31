@@ -8,7 +8,7 @@
   // 使用整数型 ID 或模板名时，配置页按需生成 pageEntryOrder，记录 providers 或 templates 的显示顺序。
   // 配置迁移版本。服务启动时自动迁移旧配置。
   "version": 3,
-  // "catalogCacheHours": 24, // 仅限顶层，所有供应商共享 Pi 模型目录。0–8760 小时，0 关闭缓存和定时刷新。
+  // "catalogCacheHours": 24, // 仅限顶层，所有供应商共享 Pi 模型目录。0–8760 小时，过期先返回持久化快照，再后台刷新。0 关闭成功结果缓存。
   // 仅限顶层：个人账号共用来自 my.telegram.org 的应用凭据。账号 ID 不是手机号，API Hash 会写入配置。
   // "telegramAccounts": { "apiId": 12345, "apiHash": "0123456789abcdef0123456789abcdef", "accounts": ["personal", "work"] },
   // 保存后，在侧栏 Telegram Accounts 页面点击扫码登录，用 Telegram → 设置 → 设备 → 连接桌面设备扫码。
@@ -44,7 +44,7 @@
     // "maxMessages": 80,
     // "compactionTargetRatio": 0.5,
     // "timeoutMs": 120000,
-    // 内存缓存与后台刷新周期。0 关闭对应缓存和定时刷新。
+    // 按需查询，过期先返回持久化快照，再后台刷新。0 关闭成功结果缓存，失败仍指数退避。
     // "modelCacheHours": 24, // 上游模型列表，0–8760 小时
     // "balanceCacheMinutes": 30, // 余额，0–525600 分钟。可见概览每 30 秒直接查询
   },

@@ -389,7 +389,7 @@ export class TakeoverRouter {
   }
 
   async models(signal?: AbortSignal) {
-    const catalog = this.refreshRoutes(await this.loadRoutes(signal, true));
+    const catalog = this.refreshRoutes(await this.loadRoutes(signal));
     return Object.fromEntries([...catalog.entries()].map(([alias, entry]) => [alias, entry.model])) as ModelMap;
   }
 
@@ -513,7 +513,7 @@ export class TakeoverRouter {
     if (!match) return jsonError("responses", 404, "接口不存在", "not_found");
     const suffix = match[1];
     if (request.method === "GET" && /^models(?:\/.*)?$/.test(suffix)) {
-      const catalog = await this.catalog(request.signal);
+      const catalog = this.refreshRoutes(await this.loadRoutes(request.signal));
       return Response.json({ object: "list", data: [...catalog.keys()].map((id) => ({ id, object: "model", created: 0, owned_by: this.descriptor.id })) }, { headers: { "cache-control": "no-store" } });
     }
     const routeProtocol = inferenceProtocol(suffix);

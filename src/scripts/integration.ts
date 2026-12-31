@@ -1618,9 +1618,8 @@ async function testFallback() {
   await stopGateway();
   fallbackSuccess = initialPairs[3];
   const { key: fallbackKeys, models: fallbackModels, ...discoveryConfig } = fallbackConfig;
-  await setOptions({ providers: { fallback_discovery: { ...discoveryConfig, apiKey: fallbackKeys } } });
-  // Registration in the options CLI already discovered this snapshot. Restart
-  // only the service to observe a fresh discovery queue and catalog below.
+  await setOptions({ providers: { fallback_discovery: { ...discoveryConfig, apiKey: fallbackKeys, modelCacheHours: 0 } } });
+  // Exercise live discovery and its winning pair even after a service restart.
   await restartService();
   fallbackStart = fallbackAttempts.length;
   await startGateway();
