@@ -999,7 +999,7 @@ test("从列表打开编辑器，切换标签并关闭后保留草稿", async ()
   assert.ok(page.byLabel("编辑模板 template"));
 });
 test("供应商设置展示能力标记，移除立即生效并保持配置草稿", async () => {
-  const record = { id: "a".repeat(64), capability: "websocket", supported: false, checkedAt: 1, url: "https://upstream.example/v1/responses" };
+  const record = { id: "a".repeat(64), capability: "websocket", supported: false, checkedAt: Date.now(), expiresAt: Date.now() + 60_000, url: "https://upstream.example/v1/responses" };
   const requests: { url: string; body: unknown }[] = [];
   const page = await loadPage(wrap({ ...base }), {
     capabilities(url: string, init: RequestInit) {
@@ -1008,7 +1008,7 @@ test("供应商设置展示能力标记，移除立即生效并保持配置草�
     },
   });
   await page.settle();
-  assert.match(page.roots.main.textContent, /已探测能力/);
+  assert.match(page.roots.main.textContent, /暂不支持的能力/);
   assert.match(page.roots.main.textContent, /不支持/);
   assert.match(page.roots.main.textContent, /upstream.example/);
   const original = page.json();
@@ -1016,7 +1016,7 @@ test("供应商设置展示能力标记，移除立即生效并保持配置草�
   await page.settle();
   assert.deepEqual(requests.at(-1), { url: "api/capabilities/remove", body: { providerId: "main", capabilityId: record.id } });
   assert.match(page.roots.main.textContent, /暂无能力标记/);
-  assert.match(page.roots.main.textContent, /下次请求将重新探测/);
+  assert.match(page.roots.main.textContent, /下次请求将正常尝试/);
   assert.deepEqual(page.json(), original);
 });
 

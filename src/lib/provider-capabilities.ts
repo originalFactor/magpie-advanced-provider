@@ -8,8 +8,8 @@ export type { CapabilityRecord, CapabilityScope, ProviderCapability, NativeCapab
 const identityHeaders = ["authorization", "api-key", "x-api-key", "openai-organization", "openai-project", "chatgpt-account-id", "openai-beta"];
 const capabilities = new Set<ProviderCapability>(["websocket", "compaction_trigger", "/responses/compact"]);
 
-// Only an explicit capability rejection survives a request. Authentication,
-// rate limits, timeouts and server failures keep their normal retry behavior.
+const capabilityTtlMs = 60_000;
+
 export function unsupportedCapability(capability: ProviderCapability, error: { status?: number; code?: string; message?: string }): boolean {
   if ([404, 405, 501].includes(error.status ?? 0)) return true;
   if (capability === "websocket") return error.status === 200 || error.status === 426;
@@ -40,9 +40,11 @@ export class ProviderCapabilities {
     try {
       const record = JSON.parse(await readFile(join(this.directory, id + ".json"), "utf8"));
       if (record?.id !== id || !capabilities.has(record.capability) || typeof record.url !== "string"
-        || typeof record.supported !== "boolean" || !Number.isFinite(record.checkedAt)
+        || record.supported !== false || !Number.isFinite(record.checkedAt)
         || (record.model !== undefined && typeof record.model !== "string")) return;
-      return { id, capability: record.capability, url: record.url, supported: record.supported,
+      const expiresAt = record.checkedAt + capabilityTtlMs;
+      if (expiresAt <= Date.now()) return;
+      return { id, capability: record.capability, url: record.url, supported: false, expiresAt,
         checkedAt: record.checkedAt, ...(record.model === undefined ? {} : { model: record.model }) };
     } catch (error) {
       if (error instanceof SyntaxError || (error as NodeJS.ErrnoException).code === "ENOENT") return;
@@ -50,16 +52,15 @@ export class ProviderCapabilities {
     }
   }
 
-  async supported(scope: CapabilityScope): Promise<boolean | undefined> {
-    try { return (await this.read(scope.id))?.supported; }
-    catch { this.warn(); return; }
+  async isUnsupported(scope: CapabilityScope): Promise<boolean> {
+    try { return !!(await this.read(scope.id)); }
+    catch { this.warn(); return false; }
   }
 
-  async record(scope: CapabilityScope, supported: boolean): Promise<void> {
+  async markUnsupported(scope: CapabilityScope): Promise<void> {
     try {
-      if (await this.supported(scope) === supported) return;
       await ensurePrivateDirectory(this.directory);
-      await writePrivateFile(join(this.directory, scope.id + ".json"), JSON.stringify({ ...scope, supported, checkedAt: Date.now() }));
+      await writePrivateFile(join(this.directory, scope.id + ".json"), JSON.stringify({ ...scope, supported: false, checkedAt: Date.now() }));
     } catch { this.warn(); }
   }
 

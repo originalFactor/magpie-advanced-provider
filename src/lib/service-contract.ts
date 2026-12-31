@@ -41,10 +41,11 @@ export interface CapabilityScope {
   model?: string;
 }
 export interface CapabilityRecord extends CapabilityScope {
-  supported: boolean;
+  supported: false;
+  expiresAt: number;
   checkedAt: number;
 }
-export const serviceVersion = 19;
+export const serviceVersion = 20;
 export const modelHeader = "x-advanced-provider-model";
 export const staleMessage = "供应商注册已变更，请重新加载插件";
 export const unavailableMessage = "高级供应商服务不可用，请重新加载插件";

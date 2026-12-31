@@ -1,6 +1,10 @@
 import { createHash } from "node:crypto";
 import { accountHeaders, protocolOf, providerBaseURLs, providerCredentials, retrySettings, type ProviderConfig } from "./provider-config.ts";
 
+export class CapabilityUnavailableError extends Error {
+  readonly code = "capability_unsupported";
+}
+
 export interface UpstreamInit extends RequestInit {
   protocol?: string;
   tls?: { rejectUnauthorized?: boolean };
@@ -131,6 +135,8 @@ export function createUpstreamFallback(config: ProviderConfig, id: string): Upst
               response = await fetchImpl(target, { ...outgoing, headers: accountHeaders(outgoing.headers, key, protocol) });
             } catch (error) {
               init.signal?.throwIfAborted();
+              // A cached skip goes straight to the next compaction strategy without rotating URLs or keys.
+              if (error instanceof CapabilityUnavailableError) throw error;
               moveToEnd(bases, address);
               lastError = error;
               failedResponse = undefined;

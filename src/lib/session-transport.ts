@@ -22,7 +22,7 @@ import { inboundIR } from "./gateway-ir.ts";
 import { applyHeaderOverrides, clientSessionKey, mappedRequest } from "./session-identity.ts";
 import { SessionStore, SessionLocks, hash } from "./session-store.ts";
 import { createDiagnosticLog, failureCode, failureDetails, failureMessage } from "./diagnostics.ts";
-import { createUpstreamFallback } from "./upstream-fallback.ts";
+import { CapabilityUnavailableError, createUpstreamFallback } from "./upstream-fallback.ts";
 import { HTTPError, idleTimeout, fetchProgress } from "./session-request.ts";
 import { failureTrace } from "./failure-trace.ts";
 import { FAILURE_BODY_LIMIT } from "./request-history.ts";
@@ -616,15 +616,13 @@ export async function createSessionTransport(options: PolicyOptions,
       const nativeAttempt = nativeMethod ? async (target: string | URL, outgoing: RequestInit) => {
         nativeScopes.delete(nativeMethod);
         const scope = capabilities.scope(nativeMethod, target, outgoing.headers, JSON.parse(outgoing.body as string).model);
-        if (await capabilities.supported(scope) === false) return Response.json({ error: {
-          code: "capability_unsupported", message: "上游已标记为不支持此原生压缩方式",
-        } }, { status: 400 });
+        if (await capabilities.isUnsupported(scope)) throw new CapabilityUnavailableError("上游已标记为不支持此原生压缩方式");
         const response = await send(target, outgoing);
         if (response.ok) nativeScopes.set(nativeMethod, scope);
         else {
           let detail: { code?: string; message?: string } | undefined;
           try { detail = (await response.clone().json())?.error; } catch {}
-          if (unsupportedCapability(nativeMethod, { ...detail, status: response.status })) await capabilities.record(scope, false);
+          if (unsupportedCapability(nativeMethod, { ...detail, status: response.status })) await capabilities.markUnsupported(scope);
         }
         return response;
       } : send;
@@ -641,17 +639,17 @@ export async function createSessionTransport(options: PolicyOptions,
       } : undefined;
       const options: CompactionCallbacks = {
         signal, summarySameProvider: !context.target, willRotate,
-        async onNativeResult(method, supported) {
+        async onNativeUnsupported(method) {
           const scope = nativeScopes.get(method);
-          if (scope) await capabilities.record(scope, supported);
+          if (scope) await capabilities.markUnsupported(scope);
         },
         async onFailure(method, durationMs, error) {
           if (method === "compaction_trigger" || method === "/responses/compact") {
             const scope = nativeScopes.get(method);
-            if (scope && unsupportedCapability(method, error as { code?: string; message?: string })) await capabilities.record(scope, false);
+            if (scope && unsupportedCapability(method, error as { code?: string; message?: string })) await capabilities.markUnsupported(scope);
           }
           if (method === "summary" && rotated && !context.target) rotateUpstreamSession();
-          if ((error as { code?: string })?.code === "capability_unsupported") return;
+          if (error instanceof CapabilityUnavailableError) return;
           diagnostic?.({ event: "compaction_attempt_failed", method, durationMs, ...failureDetails(error, signal) });
         },
       };

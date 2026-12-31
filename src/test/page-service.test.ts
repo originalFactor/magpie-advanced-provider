@@ -74,8 +74,8 @@ test("配置页按供应商查看和移除持久化能力标记，并校验令�
     b: { baseURL: "https://upstream.example/v1", key: "other", models: ["m"], stateDir: root } } };
   assert.equal((await config("set", { options, revision: initial.revision })).status, 200);
   const a = new ProviderCapabilities(root, "a"), b = new ProviderCapabilities(root, "b");
-  await a.record(a.scope("websocket", "https://user:password@upstream.example/v1/responses?secret=hidden", { authorization: "Bearer secret" }), false);
-  await b.record(b.scope("compaction_trigger", "https://upstream.example/v1/responses", { authorization: "Bearer other" }, "m"), true);
+  await a.markUnsupported(a.scope("websocket", "https://user:password@upstream.example/v1/responses?secret=hidden", { authorization: "Bearer secret" }));
+  await b.markUnsupported(b.scope("compaction_trigger", "https://upstream.example/v1/responses", { authorization: "Bearer other" }, "m"));
   const api = (action: string, body: unknown, token = headers["X-Page-Token"]) => fetch(base + "api/capabilities/" + action, {
     method: "POST", headers: { ...headers, "X-Page-Token": token }, body: JSON.stringify(body),
   });

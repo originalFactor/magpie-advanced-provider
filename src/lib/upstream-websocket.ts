@@ -552,17 +552,11 @@ export function createUpstreamWebSocket(deps: UpstreamWebSocketDependencies = {}
     async fetch(url, init) {
       if (closed) throw new WebSocketUnavailableError("Upstream WebSocket is closed", { silent: true });
       if (typeof init.body !== "string") throw new WebSocketUnavailableError("WebSocket transport requires a JSON body", { silent: true });
-      let body: Record<string, unknown>;
-      try {
-        const parsed: unknown = JSON.parse(init.body);
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not an object");
-        body = parsed as Record<string, unknown>;
-      } catch { throw new WebSocketUnavailableError("WebSocket transport requires a JSON body", { silent: true }); }
       const target = new URL(String(url));
       // Handshake headers carry the credential applied by upstream-fallback.
       const headers = new Headers(init.headers);
       const capability = deps.capabilities?.scope("websocket", target, headers);
-      if (capability && await deps.capabilities!.supported(capability) === false)
+      if (capability && await deps.capabilities!.isUnsupported(capability))
         throw new WebSocketUnavailableError("上游已标记为不支持 WebSocket", { silent: true });
       const lane = JSON.stringify([target.href, ...LANE_HEADERS.map((name) => headers.get(name))]);
       const laneKey = createHash("sha256").update(lane).digest("hex");
@@ -571,6 +565,12 @@ export function createUpstreamWebSocket(deps: UpstreamWebSocketDependencies = {}
         if (until > Date.now()) throw new WebSocketUnavailableError("WebSocket handshake recently failed", { silent: true });
         cooldown.delete(laneKey);
       }
+      let body: Record<string, unknown>;
+      try {
+        const parsed: unknown = JSON.parse(init.body);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not an object");
+        body = parsed as Record<string, unknown>;
+      } catch { throw new WebSocketUnavailableError("WebSocket transport requires a JSON body", { silent: true }); }
       const { stream, type: _type, ...rest } = body;
       const frame = JSON.stringify({ type: "response.create", ...rest });
       const trace = failureTrace.getStore();
@@ -588,13 +588,12 @@ export function createUpstreamWebSocket(deps: UpstreamWebSocketDependencies = {}
             connection = await openSocket(target.href, headers, { signal, rejectUnauthorized: init.tls?.rejectUnauthorized, timeoutMs });
           } catch (error) {
             if (error instanceof WebSocketUnavailableError && !signal?.aborted) {
-              if (capability && unsupportedCapability("websocket", error)) await deps.capabilities!.record(capability, false);
+              if (capability && unsupportedCapability("websocket", error)) await deps.capabilities!.markUnsupported(capability);
               else coolDown(laneKey, Date.now() + COOLDOWN_MS);
             }
             throw error;
           }
           cooldown.delete(laneKey);
-          if (capability) await deps.capabilities!.record(capability, true);
           if (closed) { connection.close(); throw new WebSocketUnavailableError("Upstream WebSocket is closed", { silent: true }); }
           live.add(connection);
         }
@@ -603,7 +602,13 @@ export function createUpstreamWebSocket(deps: UpstreamWebSocketDependencies = {}
         live.delete(connection);
         connection.close();
         // A pooled connection can close while idle; retry once on a fresh one.
-        if (!reused) throw new WebSocketUnavailableError("WebSocket closed before the first event");
+        if (!reused) {
+          if (!closed && !signal?.aborted) {
+            if (capability) await deps.capabilities!.markUnsupported(capability);
+            else coolDown(laneKey, Date.now() + COOLDOWN_MS);
+          }
+          throw new WebSocketUnavailableError("WebSocket closed before the first event");
+        }
       }
     },
     async close() {

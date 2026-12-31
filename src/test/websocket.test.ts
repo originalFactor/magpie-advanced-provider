@@ -302,7 +302,7 @@ test("WebSocket 能力跨会话和重启复用，移除后重探测并隔离凭�
   runtime = boot("good");
   await send();
   assert.equal(upstream.handshakes.length, 3);
-  assert.equal((await runtime.capabilities("a")).filter(record => record.supported).length, 1);
+  assert.deepEqual((await runtime.capabilities("a")).map(item => item.supported), [false]);
   await runtime.retire();
   runtime = boot("bad", other.port);
   await send();
@@ -371,9 +371,10 @@ async function wsRuntime(t: test.TestContext, port: number, config: Record<strin
     baseURL: `http://127.0.0.1:${port}/v1`, key: "good", models: ["m"], enableWebSocket: true, protocol: "responses", stateDir, ...config,
   } } });
   t.after(() => runtime.retire());
-  return (body: Record<string, unknown>, headers: Record<string, string> = {}, keyId = "key-1") => runtime.forward("a", keyId, new Request(
+  const post = (body: Record<string, unknown>, headers: Record<string, string> = {}, keyId = "key-1") => runtime.forward("a", keyId, new Request(
     `http://127.0.0.1/internal/providers/a/accounts/${keyId}/v1/responses`,
     { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify({ model: "m", input: "hi", ...body }) }));
+  return Object.assign(post, { capabilities: () => runtime.capabilities("a") });
 }
 
 test("子代理正文剥离保留协作内容和工具配对，根会话通知不触发换号", async (t) => {
@@ -619,6 +620,7 @@ test("首事件 error(400) 不重试，以对应 HTTP 状态返回错误", async
   const response = await post({ stream: true });
   assert.equal(response.status, 400);
   assert.match(await response.text(), /previous_response_not_found/);
+  assert.deepEqual(await post.capabilities(), []);
   assert.equal(upstream.frames.length, 1);
   assert.deepEqual(upstream.httpRequests, []);
 });
@@ -634,6 +636,29 @@ test("复用的连接在首事件前断开时换新连接重发", async (t) => {
   assert.match(await response.text(), /"id":"r3"/);
   assert.equal(upstream.handshakes.length, 2);
   assert.deepEqual(upstream.httpRequests, []);
+});
+
+test("首事件前断开后跨会话直接走 HTTP，TTL 到期由下一次请求恢复 WebSocket", async (t) => {
+  const upstream = await mockUpstream(t, { respond: (_frame, socket, index) => {
+    if (index === 1) return socket.socket.destroy();
+    socket.send(completed("ws-ok"));
+  } });
+  const post = await wsRuntime(t, upstream.port);
+  const send = async (session: string) => (await post({ stream: true }, { "session-id": session })).text();
+  assert.match(await send("a"), /http-resp/);
+  const [failure] = await post.capabilities();
+  assert.equal(failure.supported, false);
+  assert.equal(failure.expiresAt - failure.checkedAt, 60_000);
+  let now = failure.expiresAt - 1;
+  t.mock.method(Date, "now", () => now);
+  assert.match(await send("b"), /http-resp/);
+  assert.deepEqual(await post.capabilities(), [failure]);
+  now++;
+  assert.deepEqual(await post.capabilities(), []);
+  assert.equal(upstream.handshakes.length, 1);
+  assert.match(await send("c"), /ws-ok/);
+  assert.equal(upstream.handshakes.length, 2);
+  assert.deepEqual(await post.capabilities(), []);
 });
 
 test("握手失败后进入冷却期，期间直接走 HTTP 不再握手", async (t) => {

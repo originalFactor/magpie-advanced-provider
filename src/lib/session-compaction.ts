@@ -37,7 +37,7 @@ export interface SummaryPayload extends JsonObject {
 }
 
 export interface CompactionCallbacks {
-  onNativeResult?: (method: "compaction_trigger" | "/responses/compact", supported: boolean) => Promise<void>;
+  onNativeUnsupported?: (method: "compaction_trigger" | "/responses/compact") => Promise<void>;
   protectedItems?: number;
   willRotate?: (additionalCalls: number) => boolean;
   nativePost?: (payload: JsonObject) => Promise<JsonObject>;
@@ -147,7 +147,7 @@ function keepLatestCommandSessions(body: JsonObject, protectedItems: number) {
 }
 
 export async function compactHistory(body: JsonObject, protocol: Protocol, policy: Policy,
-  { protectedItems = 0, nativePost, compactPost, summaryPost, fallbackBody, signal, onFailure, willRotate, onNativeResult,
+  { protectedItems = 0, nativePost, compactPost, summaryPost, fallbackBody, signal, onFailure, willRotate, onNativeUnsupported,
     summarySameProvider = policy.summary?.useCurrentModel || policy.summary?.provider === undefined }: CompactionCallbacks = {}): Promise<CompactedBody | null> {
   const key = protocol === "responses" ? "input" : "messages";
   const rotationFormat = rotationCompactionFormat(policy);
@@ -423,12 +423,11 @@ export async function compactHistory(body: JsonObject, protocol: Protocol, polic
     const completed = method === "compaction_trigger" ? data?.status === "completed"
       : data?.object === "response.compaction" && (data.status === undefined || data.status === "completed");
     if (!completed || !comp.length || !comp.every((x) => typeof x.encrypted_content === "string" && x.encrypted_content)) {
-      if (completed) await onNativeResult?.(method, false);
+      if (completed) await onNativeUnsupported?.(method);
       throw failure("invalid_compaction", "Upstream did not return completed, nonempty encrypted compaction");
     }
     const replacement: JsonObject[] = method === "compaction_trigger" ? comp : [...output];
     if (replacement.some((x) => !x || typeof x !== "object" || Array.isArray(x))) throw failure("invalid_compaction", "Compacted output contains invalid items");
-    await onNativeResult?.(method, true);
     return replacement;
   };
   const methods: CompactionMethod[] = [];

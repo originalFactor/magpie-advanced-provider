@@ -198,8 +198,8 @@
       // 仅 Responses，默认 false。true 时 POST /responses（推理、原生压缩、摘要）走 Responses WebSocket，
       // 同一会话复用连接；首事件 error 按 HTTP 状态参与 retry 与 key 切换，握手失败改走 HTTP。
       // 握手遵循 rejectUnauthorized 与 HTTPS_PROXY/HTTP_PROXY/NO_PROXY。
-      // WebSocket 与 Responses 两种原生压缩会自动记录能力，跳过明确不支持的方式；
-      // 在供应商“基本 → 已探测能力”移除标记后，下次请求重新探测。标记独立于此配置持久化。
+      // WebSocket 与 Responses 原生压缩仅在实际请求发现不支持时记录 60 秒，期间直接回退。
+      // 在供应商“基本 → 暂不支持的能力”可提前移除标记。到期或移除后由下一次实际请求重试。
       "enableWebSocket": false,
 
       // Magpie 原生余额获取方式："openai"（默认）/ "sub2api" / "deepseek" / "newapi" / "anyrouter" / "none"（不获取，返回空余额窗口）。

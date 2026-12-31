@@ -237,7 +237,7 @@ test("原生压缩能力按模型和凭据持久化，移除后重新探测", as
   assert.equal(attempts.length, 7);
 });
 
-test("原生压缩临时失败继续探测，成功后记录支持", async (t) => {
+test("原生压缩临时失败和成功均不写入能力标记", async (t) => {
   let attempts = 0;
   const f = await fixture(t, { summary: { enabled: false } }, async (url, init) => {
     const body = init?.body ? JSON.parse(String(init.body)) : {};
@@ -250,7 +250,7 @@ test("原生压缩临时失败继续探测，成功后记录支持", async (t) =
   for (let run = 0; run < 3; run++) {
     await f.turn({ store: false, input: Array.from({ length: 8 }, (_, i) => ({ role: i % 2 ? "assistant" : "user", content: `${run}:${i}` })) });
     const trigger = (await capabilities.list()).find(record => record.capability === "compaction_trigger");
-    assert.equal(trigger?.supported, run < 2 ? undefined : true);
+    assert.equal(trigger, undefined);
   }
   assert.equal(attempts, 3);
 });
