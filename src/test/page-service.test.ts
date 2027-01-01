@@ -450,18 +450,20 @@ test("pool member overview refresh and checkin use independent saved credentials
   assert.deepEqual(seen.slice(0, 2), ["wallet-first", "wallet-second"]);
 });
 
-test("failures endpoint requires page authorization and exposes current-day upstream failure details", async t => {
+test("requests endpoint requires page authorization and exposes the configured retention window", async t => {
   const { base, headers, config } = await fixture(t);
   const initial = await (await config("get")).json();
   const saved = await (await config("set", { revision: initial.revision, options: { providers: { manual: {
     baseURL: "https://example.test/v1", models: ["m"], balance: false, key: "fixture-secret",
   } } } })).json();
-  const post = (body: unknown = {}, overrides = {}) => fetch(base + "api/failures", { method: "POST", headers: { ...headers, ...overrides }, body: JSON.stringify(body) });
+  const post = (body: unknown = {}, overrides = {}) => fetch(base + "api/requests", { method: "POST", headers: { ...headers, ...overrides }, body: JSON.stringify(body) });
   assert.equal((await post({ extra: true })).status, 400);
   assert.equal((await post({}, { "X-Page-Token": "expired" })).status, 403);
   assert.equal((await post({}, { Origin: "https://other.example" })).status, 403);
   assert.equal((await post({}, { "Content-Type": "text/plain" })).status, 415);
-  assert.deepEqual(await (await post()).json(), { failures: [] });
+  assert.deepEqual(await (await post()).json(), { requests: [], retentionHours: 1 });
+  await config("set", { revision: saved.revision, options: { ...saved.options, requestHistoryHours: 3 } });
+  assert.deepEqual(await (await post()).json(), { requests: [], retentionHours: 3 });
   const failure = await post({}, {});
   assert.equal(failure.headers.get("cache-control"), "no-store");
 });

@@ -29,7 +29,7 @@ import { CheckinScheduler, type ScheduledCheckin } from "./checkin/scheduler.ts"
 import { checkinCheckpointFile, parseCheckinStatus, writeCheckinStatus } from "./checkin/status.ts";
 import { failureCode } from "./diagnostics.ts";
 import { FailureTrace, failureTrace } from "./failure-trace.ts";
-import { RequestHistoryStore, type FailureHistoryRecord, type RequestHistoryBucket } from "./request-history.ts";
+import { RequestHistoryStore, type FailureHistoryRecord, type RequestHistoryBucket, type RequestHistoryRecord } from "./request-history.ts";
 import type { CheckinResult } from "./checkin/types.ts";
 import type { JsonObject, Protocol } from "./types.ts";
 import { applyTakeoverMappings, parseTakeoverRouting, effectiveRouteOrder, publicModelId, takeoverStateDir } from "./takeover-config.ts";
@@ -40,6 +40,7 @@ const checkinCron = globalThis.AutocompactCheckinCron;
 export interface ProviderOptions extends JsonObject {
   version?: number;
   catalogCacheHours?: number;
+  requestHistoryHours?: number;
   defaultTemplate?: JsonObject;
   telegramAccounts?: TelegramAccounts;
   takeoverRouting?: JsonObject;
@@ -135,9 +136,12 @@ function mergeProviders(options: ProviderOptions, expanded?: Map<string, Provide
   };
   const hours = options.catalogCacheHours;
   if (hours !== undefined && (!Number.isSafeInteger(hours) || hours < 0 || hours > 8760)) throw new Error("catalogCacheHours 必须是 0–8760 的整数");
+  const historyHours = options.requestHistoryHours;
+  if (historyHours !== undefined && (!Number.isSafeInteger(historyHours) || historyHours < 1 || historyHours > 8760)) throw new Error("requestHistoryHours 必须是 1–8760 的整数");
   const rejectGlobalFields = (layer: JsonObject, path: string) => {
     if (Object.hasOwn(layer, "protocols")) throw new Error(`${path}.protocols 请配置在 API key 账号或账号池内`);
     if (Object.hasOwn(layer, "catalogCacheHours")) throw new Error(path + ".catalogCacheHours 只能配置在顶层");
+    if (Object.hasOwn(layer, "requestHistoryHours")) throw new Error(path + ".requestHistoryHours 只能配置在顶层");
     if (Object.hasOwn(layer, "takeoverRouting")) throw new Error(`${path}.takeoverRouting 只能配置在顶层`);
   };
   rejectTelegram(defaults);
@@ -257,6 +261,7 @@ export interface ProviderRuntime {
   checkin(id: string, keyId: string, provider?: unknown): Promise<CheckinResult>;
   overview(): Promise<{ providerId: string; providerName: string; keyId: string; accountName: string; history: RequestHistoryBucket[]; checkin: { enabled: boolean; eligible: boolean; result?: CheckinResult } ; usage: ProviderUsage; balanceEnabled?: boolean }[]>;
   failures?(): Promise<FailureHistoryRecord[]>;
+  requests?(): Promise<RequestHistoryRecord[]>;
   capabilities(id: string): Promise<CapabilityRecord[]>;
   removeCapability(id: string, capabilityId: string): Promise<void>;
   forward(id: string, keyId: string, request: Request): Promise<Response>;
@@ -326,9 +331,9 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
   requestHistoryFile?: string;
   saveCheckinCredential?: (account: ProviderAccount, ...args: Parameters<SaveCheckinCredential>) => Promise<void>;
 } = {}): ProviderRuntime {
-  const requestHistory = runtimeOptions.requestHistoryFile ? new RequestHistoryStore(runtimeOptions.requestHistoryFile) : undefined;
   const expanded = new Map<string, ProviderAccount[]>();
   const configs = mergeProviders(options, expanded);
+  const requestHistory = runtimeOptions.requestHistoryFile ? new RequestHistoryStore(runtimeOptions.requestHistoryFile, options.requestHistoryHours) : undefined;
   const capabilityStores = new Map(configs.map(config => [config.id, new ProviderCapabilities(providerStateDir(config, config.id), config.id)]));
   const takeoverConfig = parseTakeoverRouting(options.takeoverRouting);
   if (takeoverConfig.enabled && configs.some((config) => config.id === takeoverConfig.provider.id)) {
@@ -730,6 +735,7 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
     }
 
     async function forwardTracked(keyId: string, request: Request, forcedKey?: string) {
+      const trace = failureTrace.getStore();
       const held = byKeyId.get(keyId)!;
       const account = held.account;
       const pool = Array.isArray(account.config.key);
@@ -738,11 +744,12 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
         if (recorded) return;
         recorded = true;
         const member = pool ? poolMembers(account).find(item => item.config.key === selectedKey) : account;
+        if (member) trace?.select(id, member.keyId, ok && terminalOutcome !== "failed");
         if (member) await recordSafely(historyId(member), ok && terminalOutcome !== "failed");
       };
       try {
         const response = await forwardRequest(held, keyId, request, forcedKey, (key, outcome) => {
-          selectedKey = key;
+          if (key) selectedKey = key;
           if (outcome === "failed") terminalOutcome = "failed";
         });
         if (!response.body) {
@@ -864,10 +871,10 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
       }
       const reader = result.body.getReader();
       let released = false;
-      const done = async () => {
+      const done = async (completed = true, cancelled = false) => {
         if (released) return;
         released = true;
-        await trace?.finish(result);
+        await trace?.finish(result, completed, cancelled);
         release();
       };
       const body = new ReadableStream({
@@ -876,9 +883,9 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
             const chunk = await reader.read();
             if (chunk.done) { await done(); controller.close(); }
             else { trace?.append(chunk.value); controller.enqueue(chunk.value); }
-          } catch (error) { await done(); controller.error(error); }
+          } catch (error) { await done(false); controller.error(error); }
         },
-        async cancel(reason) { try { await reader.cancel(reason); } finally { await done(); } },
+        async cancel(reason) { try { await reader.cancel(reason); } finally { await done(false, true); } },
       });
       streaming = true;
       return new Response(body, result) as T;
@@ -938,6 +945,7 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
     activate() {
       if (retirement || activated) return;
       activated = true;
+      void requestHistory?.prune().catch(() => {});
       if (!jobs.length) return;
       scheduler = new CheckinScheduler(jobs);
       scheduler.start();
@@ -980,6 +988,7 @@ export function prepareRuntime(options: ProviderOptions, runtimeOptions: {
     overview: async () => (await Promise.all([...providers.entries()].filter(([id]) => id !== takeoverRouter?.descriptor.id).map(async ([providerId, runtime]) =>
       (await runtime.overview()).map((account) => ({ providerId, providerName: runtime.descriptor.name, ...account }))))).flat(),
     failures: async () => requestHistory ? requestHistory.readFailures() : [],
+    requests: async () => requestHistory ? requestHistory.readRequests() : [],
     capabilities: async (id) => capabilityStores.get(id)?.list() ?? [],
     removeCapability: async (id, capabilityId) => { await capabilityStores.get(id)?.remove(capabilityId); },
     forward: (id, keyId, request) => {

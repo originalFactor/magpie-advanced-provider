@@ -28,9 +28,21 @@ t.after(async () => { globalThis.fetch = previous; await rm(directory, { recursi
   assert.equal(history.length, 1);
   assert.equal(history[0].successCount, 1);
   assert.equal(history[0].failureCount, 1);
+  const details = await first.requests!();
+  assert.deepEqual(details.map(row => row.success), [false, true]);
+  const successful = details[1];
+  assert.equal(successful.providerId, "a");
+  assert.equal(successful.accountId, "key-1");
+  assert.equal(successful.requestHeaders?.authorization, "[REDACTED]");
+  assert.equal(JSON.parse(successful.inboundBody!).model, "m");
+  assert.equal(successful.upstreamStatus, 200);
+  assert.equal(successful.gatewayStatus, 200);
+  assert.equal(JSON.parse(successful.responseBody!).id, "response-one");
+  assert.equal(successful.gatewayBody, successful.responseBody);
   await first.retire();
   const reopened = start();
   assert.deepEqual((await reopened.overview())[0].history, history);
+  assert.deepEqual(await reopened.requests!(), details);
   await reopened.retire();
 });
 
@@ -53,6 +65,7 @@ test("Responses SSE response.failed is counted as a failed request despite HTTP 
   const history = (await runtime.overview())[0].history;
   assert.equal(history.at(-1)?.successCount, 0);
   assert.equal(history.at(-1)?.failureCount, 1);
+  assert.ok((await runtime.requests!()).every(row => !row.success));
 });
 
 test("failure records retain upstream request and response details for current-day errors", async t => {
@@ -231,6 +244,9 @@ test("pool fallback records one final attribution under the selected virtual key
   assert.equal(second.history[0].successCount, 1);
   assert.equal(second.history[0].failureCount, 0);
   assert.deepEqual(seen, ["secret-a", "secret-b"]);
+  const [successRecord] = (await runtime.requests!()).filter(row => row.success);
+  assert.equal(successRecord.accountId, virtualPoolKeyId(parentId, 1));
+  assert.equal(successRecord.upstreamStatus, 200);
   assert.doesNotMatch(JSON.stringify(overview), /secret-a|secret-b|cred-a|cred-b/);
   await runtime.retire();
   const reordered = prepareRuntime({ providers: { pool: { ...provider, key: { ...provider.key, keys: [...provider.key.keys].reverse() } } } }, { requestHistoryFile: historyFile });
@@ -244,4 +260,77 @@ test("pool fallback records one final attribution under the selected virtual key
   assert.deepEqual(after[0].history, second.history);
   assert.deepEqual(after[1].history, []);
   await reordered.retire();
+});
+
+test("successful JSON and SSE requests retain details for all three protocols", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "provider-success-protocols-"));
+  const previous = globalThis.fetch;
+  const fixtures = [
+    { protocol: "responses", path: "responses", request: { input: "hello" },
+      json: { id: "r", status: "completed", output: [] },
+      events: [{ type: "response.created", response: { id: "r", status: "in_progress" } },
+        { type: "response.completed", response: { id: "r", status: "completed", output: [] } }] },
+    { protocol: "chat", path: "chat/completions", request: { messages: [{ role: "user", content: "hello" }] },
+      json: { id: "c", choices: [{ message: { role: "assistant", content: "hello" }, finish_reason: "stop" }] },
+      events: [{ id: "c", choices: [{ delta: { role: "assistant", content: "hello" }, finish_reason: "stop" }] }] },
+    { protocol: "anthropic", path: "messages", request: { max_tokens: 32, messages: [{ role: "user", content: "hello" }] },
+      json: { id: "a", type: "message", role: "assistant", model: "m", content: [{ type: "text", text: "hello" }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } },
+      events: [{ type: "message_start", message: { id: "a", type: "message", role: "assistant", model: "m", content: [], usage: { input_tokens: 1, output_tokens: 0 } } },
+        { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } }, { type: "message_stop" }] },
+  ];
+  const runtime = prepareRuntime({ providers: Object.fromEntries(fixtures.map(({ protocol }) => [protocol,
+    { protocol, baseURL: "https://" + protocol + ".test/v1", key: "protocol-secret", models: ["m"], balance: false, stateDir: join(directory, protocol) }])) },
+  { requestHistoryFile: join(directory, "history", "requests.sqlite") });
+  t.after(async () => { globalThis.fetch = previous; await runtime.retire(); await rm(directory, { recursive: true, force: true }); });
+  let wire = "";
+  globalThis.fetch = async (url, init) => {
+    const fixture = fixtures.find(item => String(url).includes(item.protocol + ".test"))!;
+    const stream = JSON.parse(String(init?.body)).stream;
+    wire = stream ? fixture.events.map(event => "data: " + JSON.stringify(event) + "\n\n").join("") : JSON.stringify(fixture.json);
+    return new Response(wire, { headers: { "content-type": stream ? "text/event-stream" : "application/json" } });
+  };
+  for (const fixture of fixtures) for (const stream of [false, true]) {
+    const response = await runtime.forward(fixture.protocol, "key-1", new Request("http://127.0.0.1/internal/providers/" + fixture.protocol + "/accounts/key-1/v1/" + fixture.path, {
+      method: "POST", headers: { "content-type": "application/json", authorization: "Bearer protocol-secret" },
+      body: JSON.stringify({ model: "m", ...fixture.request, stream }),
+    }));
+    assert.equal(response.status, 200);
+    await response.text();
+    const [record] = await runtime.requests!();
+    assert.equal(record.success, true, fixture.protocol + ":" + stream);
+    assert.equal(record.providerId, fixture.protocol);
+    assert.equal(record.responseBody, wire);
+    assert.equal(record.upstreamStatus, 200);
+    assert.equal(record.gatewayStatus, 200);
+    assert.equal(record.inboundHeaders?.authorization, "[REDACTED]");
+    assert.ok(record.gatewayBody);
+  }
+  assert.equal((await runtime.requests!()).length, 6);
+});
+
+test("takeover success retains the selected account and distinct upstream and gateway protocols", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "provider-takeover-success-"));
+  const previous = globalThis.fetch;
+  const upstream = { id: "chat-upstream", choices: [{ message: { role: "assistant", content: "hello" }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1 } };
+  globalThis.fetch = async () => Response.json(upstream);
+  const runtime = prepareRuntime({ takeoverRouting: { enabled: true, provider: { id: "public-route" } }, providers: {
+    a: { protocol: "chat", baseURL: "https://example.test/v1", key: "takeover-secret", models: ["m"], balance: false, stateDir: join(directory, "sessions") },
+  } }, { requestHistoryFile: join(directory, "history", "requests.sqlite") });
+  t.after(async () => { globalThis.fetch = previous; await runtime.retire(); await rm(directory, { recursive: true, force: true }); });
+  const response = await runtime.forward("public-route", "takeover", new Request("http://127.0.0.1/internal/providers/public-route/accounts/takeover/v1/responses", {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: "m", input: "hi", stream: true }),
+  }));
+  const gateway = await response.text();
+  const records = await runtime.requests!();
+  assert.equal(records.length, 1);
+  const [record] = records;
+  assert.equal(record.success, true);
+  assert.equal(record.providerId, "public-route");
+  assert.ok(record.accountId.startsWith("a/key-1:"));
+  assert.deepEqual(JSON.parse(record.responseBody!), upstream);
+  assert.equal(record.gatewayBody, gateway);
+  assert.match(gateway, /response.completed/);
+  assert.equal(JSON.parse(record.inboundBody!).input, "hi");
+  assert.ok(Array.isArray(JSON.parse(record.requestBody!).messages));
+  assert.doesNotMatch(JSON.stringify(records), /takeover-secret/);
 });

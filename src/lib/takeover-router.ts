@@ -605,6 +605,8 @@ export class TakeoverRouter {
     const maxCandidates = switchKeyRetries !== undefined ? Math.min(candidates.length, switchKeyRetries + 1) : candidates.length;
 
     const finish = async (candidate: Candidate, canonicalResponse: CanonicalResponse, frames?: SseEvent[]) => {
+      if (this.failureSink) failureTrace.getStore()?.select(this.descriptor.id,
+        candidate.providerId + "/" + candidate.accountKeyId + ":" + candidate.keyHash, true);
       const json = encodeInferenceResponse(routeProtocol, canonicalResponse, entry.alias, publicId, created);
       const output = stream ? new Response(frames ? nativeStream(routeProtocol, frames, entry.alias, publicId)
         : encodeStream(routeProtocol, synthesizeStream(canonicalResponse, routeProtocol), entry.alias, publicId, created),

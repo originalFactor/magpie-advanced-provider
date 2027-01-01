@@ -579,8 +579,8 @@ export async function createSessionTransport(options: PolicyOptions,
         try {
           const trace = failureTrace.getStore();
           trace?.attempt(String(target), outgoing);
-          const response = await fetchProgress(send, target, outgoing, requestTimeout, timeoutMs, onProgress);
-          if (trace) trace.upstream = { headers: response.headers, status: response.status };
+          const received = await fetchProgress(send, target, outgoing, requestTimeout, timeoutMs, onProgress);
+          const response = trace ? trace.observe(received) : received;
           if (!response.ok) {
             const contentType = response.headers.get("content-type") ?? "";
             const body = contentType.includes("text/event-stream") ? "" : await readBodyPrefix(response.clone().body, FAILURE_BODY_LIMIT);

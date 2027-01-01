@@ -3001,6 +3001,10 @@ fieldset.chips legend {
   font-weight: 600;
   white-space: nowrap;
 }
+.failure-code.request-success {
+  color: var(--success);
+  background: var(--success-soft);
+}
 .failure-message {
   margin: 10px 0 4px;
   font-size: 13px;

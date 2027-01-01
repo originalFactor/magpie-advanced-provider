@@ -888,6 +888,19 @@ test("Pi 模型目录缓存只在全局设置显示并保存到顶层", async ()
   assert.equal(page.saved().catalogCacheHours, 0);
 });
 
+test("请求记录保留时长在全局设置校验并保存到顶层", async () => {
+  const page = await loadPage(wrap(base));
+  page.nav("全局设置").fire("click");
+  const label = "请求记录保留时长（小时）";
+  const input = page.field(label).children.find(el => el.tag === "input");
+  assert.equal(input.attrs.placeholder, "默认：1");
+  input.fire("input", "0");
+  assert.match(page.field(label).textContent, /1–8760/);
+  input.fire("input", "3");
+  await page.roots.save.fire("click");
+  assert.equal(page.saved().requestHistoryHours, 3);
+});
+
 test("全局和模板显示公共配置并正确呈现继承值，供应商保留专属字段", async () => {
   const page = await loadPage(wrap({ ...base, templates: ["t"] }, {
     defaultTemplate: { baseURL: "https://global.example/v1", maxMessages: 80, diagnostics: true, compactionTargetRatio: 0.7,
@@ -2730,25 +2743,41 @@ test("页面令牌因服务重启轮换后自动读取新令牌并重试配置�
   assert.equal(runtime.token, "new-token");
 });
 
-test("失败记录页按当天记录展示请求响应详情并支持筛选", async () => {
+test("请求记录页展示成功与失败详情，支持结果、供应商、账号和关键字组合筛选", async () => {
   const page = await loadPage(wrap({ ...base, key: "secret-key" }), { overviewPage: true, fetch(url: string, init: RequestInit = {}) {
-    if (url === "api/failures") return Response.json({ failures: [
-      { id: 1, eventId: "e1", providerId: "main", accountId: "key-1", at: Date.now(), method: "POST", url: "https://a.test/v1/responses", status: 200, contentType: "text/event-stream", error: "sse_error", errorMessage: "midstream failed",
+    if (url === "api/requests") return Response.json({ retentionHours: 1, requests: [
+      { id: 1, success: false, eventId: "e1", providerId: "main", accountId: "key-1", at: Date.now(), method: "POST", url: "https://a.test/v1/responses", status: 200, contentType: "text/event-stream", error: "sse_error", errorMessage: "midstream failed",
         inboundHeaders: { "x-trace": "incoming" }, inboundBody: "before translation", gatewayStatus: 502,
         gatewayHeaders: { "x-result": "translated" }, gatewayBody: "gateway failure", requestHeaders: { authorization: "[REDACTED]" }, requestBody: "{\"input\":\"hello\"}", responseHeaders: { "content-type": "text/event-stream" }, responseBody: "data: boom" },
-      { id: 2, eventId: "e2", providerId: "other", accountId: "key-2", at: Date.now(), method: "POST", url: "https://b.test/v1/responses", status: 502, contentType: "text/plain", error: "http_error", errorMessage: "bad gateway", requestHeaders: null, requestBody: null, responseHeaders: null, responseBody: "raw" },
+      { id: 2, success: false, eventId: "e2", providerId: "other", accountId: "key-2", at: Date.now(), method: "POST", url: "https://b.test/v1/responses", status: 502, contentType: "text/plain", error: "http_error", errorMessage: "bad gateway", requestHeaders: null, requestBody: null, responseHeaders: null, responseBody: "raw" },
+      { id: 3, success: true, providerId: "main", accountId: "key-1", at: Date.now(), method: "POST", url: "https://a.test/v1/responses", status: 200, contentType: "application/json", error: "", errorMessage: null, requestBody: "hello", responseBody: "successful reply" },
+      { id: 4, success: true, providerId: "expired", at: Date.now() - 3_600_001 },
     ] });
     return undefined;
   } });
-  page.nav("失败记录").fire("click");
+  page.nav("请求记录").fire("click");
   await new Promise((resolve) => setTimeout(resolve, 20));
   const text = page.roots.main.textContent;
   assert.match(text, /midstream failed/);
   assert.match(text, /bad gateway/);
-  assert.match(text, /当日失败 2 \/ 2 条/);
+  assert.ok(text.includes("请求记录 3 / 3 条"));
+  assert.ok(text.includes("最近 1 小时"));
+  assert.ok(text.includes("successful reply"));
+  assert.ok(!text.includes("expired"));
   assert.doesNotMatch(text, /secret-key/);
   for (const part of ["入站请求", "出站请求", "上游响应", "网关响应", "incoming", "before translation", "hello", "data: boom", "translated", "gateway failure", "未记录此阶段的数据"])
     assert.ok(text.includes(part), part);
+  page.byLabel("按结果筛选请求记录").fire("change", "success");
+  assert.ok(page.roots.main.textContent.includes("请求记录 1 / 3 条"));
+  assert.ok(!page.roots.main.textContent.includes("midstream failed"));
+  page.byLabel("按结果筛选请求记录").fire("change", "failure");
+  assert.ok(page.roots.main.textContent.includes("请求记录 2 / 3 条"));
+  page.byLabel("按供应商筛选请求记录").fire("change", "main");
+  page.byLabel("按账号筛选请求记录").fire("change", "key-1");
+  page.byLabel("搜索请求记录").fire("input", "midstream");
+  assert.ok(page.roots.main.textContent.includes("请求记录 1 / 3 条"));
+  page.byLabel("搜索请求记录").fire("input", "missing");
+  assert.ok(page.roots.main.textContent.includes("没有符合筛选的请求记录"));
 });
 
 test("概览先展示缓存，慢账号不阻塞其他余额，活跃轮询直接刷新且切换范围不请求余额", async () => {

@@ -296,10 +296,10 @@ export function createPageServer(logins: TelegramLogins, state: ServiceState, se
       const isModelPreview = path === "/api/provider/models";
       const isTakeoverCatalog = path === "/api/takeover/catalog";
       const isOverview = path === "/api/overview";
-      const isFailures = path === "/api/failures";
+      const isRequests = path === "/api/requests";
       const isCapabilities = path === "/api/capabilities/get" || path === "/api/capabilities/remove";
       const isRestart = path === "/api/service/restart";
-      if (endpoint || isConfig || isCheckin || isUserAgent || isUsage || isModelPreview || isTakeoverCatalog || isOverview || isFailures || isCapabilities || isRestart) {
+      if (endpoint || isConfig || isCheckin || isUserAgent || isUsage || isModelPreview || isTakeoverCatalog || isOverview || isRequests || isCapabilities || isRestart) {
         const sandbox = req.headers.origin === "null";
         if (!sandbox && req.headers.origin !== origin) return fail(res, 403, "来源无效");
         if (sandbox) res.setHeader("Access-Control-Allow-Origin", "null");
@@ -339,11 +339,12 @@ export function createPageServer(logins: TelegramLogins, state: ServiceState, se
           if (Object.keys(body).length) return fail(res, 400);
           return json(res, 200, { accounts: await state.current.runtime.overview() });
         }
-        if (isFailures) {
+        if (isRequests) {
           const body = await readJson(req, res, maxLoginBody);
           if (!body) return;
           if (Object.keys(body).length) return fail(res, 400);
-          return json(res, 200, { failures: await state.current.runtime.failures?.() ?? [] });
+          const { options, runtime } = state.current;
+          return json(res, 200, { requests: await runtime.requests?.() ?? [], retentionHours: options.requestHistoryHours ?? 1 });
         }
         if (isTakeoverCatalog) {
           const body = await readJson(req, res, maxLoginBody);

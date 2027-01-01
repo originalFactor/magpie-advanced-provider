@@ -753,8 +753,11 @@ declare var AutocompactLogic: PageLogic;
     };
     const hours = options.catalogCacheHours;
     if (hours !== undefined && (!Number.isSafeInteger(hours) || hours < 0 || hours > 8760)) add("settings", "catalogCacheHours", "必须是 0–8760 的整数");
+    const historyHours = options.requestHistoryHours;
+    if (historyHours !== undefined && (!Number.isSafeInteger(historyHours) || historyHours < 1 || historyHours > 8760)) add("settings", "requestHistoryHours", "必须是 1–8760 的整数");
     const rejectGlobalFields = (scope: PageScope, layer: PageObject, path: string) => {
       if (Object.hasOwn(layer, "catalogCacheHours")) add(scope, "catalogCacheHours", path + "catalogCacheHours 只能配置在顶层");
+      if (Object.hasOwn(layer, "requestHistoryHours")) add(scope, "requestHistoryHours", path + "requestHistoryHours 只能配置在顶层");
       if (Object.hasOwn(layer, "takeoverRouting")) add(scope, "takeoverRouting", `${path}takeoverRouting 只能配置在顶层`);
     };
     for (const e of takeoverProblems(options.takeoverRouting, options.providers)) add("routes", e.field, e.message);

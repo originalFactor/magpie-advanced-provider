@@ -840,7 +840,7 @@ fieldset.chips legend { padding: 0 4px; color: var(--muted-foreground); font-siz
 .overview-error-dialog-head h3 { min-width: 0; font-size: 16px; font-weight: 620; overflow-wrap: anywhere; }
 .overview-error-content { max-height: calc(80vh - 104px); margin: 0; padding: 12px; overflow: auto; border: 1px solid var(--border); border-radius: 9px; background: var(--code-bg); white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.6 var(--font-mono); }
 
-/* ---------- 失败记录 ---------- */
+/* ---------- 请求记录 ---------- */
 .failures-content { min-width: 0; }
 .failure-filters {
   display: flex;
@@ -862,6 +862,7 @@ fieldset.chips legend { padding: 0 4px; color: var(--muted-foreground); font-siz
 .failure-card-head h3 { margin: 0; font-size: 14px; font-weight: 620; overflow-wrap: anywhere; }
 .failure-card-head .hint { margin-top: 3px; overflow-wrap: anywhere; }
 .failure-code { flex: none; padding: 3px 8px; border-radius: 999px; color: var(--destructive); background: var(--destructive-soft); font-size: 11px; font-weight: 600; white-space: nowrap; }
+.failure-code.request-success { color: var(--success); background: var(--success-soft); }
 .failure-message { margin: 10px 0 4px; font-size: 13px; font-weight: 550; overflow-wrap: anywhere; }
 .failure-card details { margin-top: 10px; border-top: 1px solid var(--border); padding-top: 9px; }
 .failure-details { display: flex; flex-direction: column; gap: 10px; margin-top: 9px; }

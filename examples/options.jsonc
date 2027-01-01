@@ -9,6 +9,7 @@
   // 配置迁移版本。服务启动时自动迁移旧配置。
   "version": 3,
   // "catalogCacheHours": 24, // 仅限顶层，所有供应商共享 Pi 模型目录。0–8760 小时，过期先返回持久化快照，再后台刷新。0 关闭成功结果缓存。
+  // "requestHistoryHours": 1, // 仅限顶层，请求详情的滚动保留时长。1–8760 小时，默认 1 小时；成功与失败均记录，超时自动清理。
   // 仅限顶层：个人账号共用来自 my.telegram.org 的应用凭据。账号 ID 不是手机号，API Hash 会写入配置。
   // "telegramAccounts": { "apiId": 12345, "apiHash": "0123456789abcdef0123456789abcdef", "accounts": ["personal", "work"] },
   // 保存后，在侧栏 Telegram Accounts 页面点击扫码登录，用 Telegram → 设置 → 设备 → 连接桌面设备扫码。

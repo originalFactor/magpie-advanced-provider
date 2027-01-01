@@ -1,5 +1,5 @@
 // 配置页外壳：顶栏、侧边栏与主视图切换。页面状态与保存/校验/重启等在 runtime.ts；
-// 各视图（概览、失败记录、表单等）是独立组件，按选中项渲染。
+// 各视图（概览、请求记录、表单等）是独立组件，按选中项渲染。
 import { computed, defineComponent, onBeforeUnmount, onMounted, ref, type VNode } from "vue";
 import { h } from "./vnode.ts";
 import {
@@ -8,7 +8,7 @@ import {
   type Selection,
 } from "./runtime.ts";
 import Overview from "./overview.ts";
-import Failures from "./failures.ts";
+import Requests from "./requests.ts";
 import Routes from "./routes.ts";
 import Telegram from "./telegram.ts";
 import Transfer from "./json.ts";
@@ -27,6 +27,7 @@ function GlobalSettings() {
   const path = ["catalogCacheHours"];
   const set = (keys: string[], value: unknown) => globalThis.AutocompactLogic.setPath(state.options, keys, value);
   const hours = state.options.catalogCacheHours;
+  const historyHours = state.options.requestHistoryHours;
   return h("div", null,
     h(PageHead, { title: "全局设置", intro: "所有供应商共用。" }),
     h("section", { class: "card" },
@@ -34,11 +35,22 @@ function GlobalSettings() {
         FieldFrame({
           label: "Pi 模型目录（小时）", own: hours !== undefined, reset: () => resetField(set, path),
           hint: "目录缓存有效期默认 24 小时。查询时先返回过期快照，再后台刷新。0 关闭缓存。",
-          error: errorsFor("settings")[0]?.message,
+          error: errorsFor("settings").find(error => error.field === "catalogCacheHours")?.message,
         }, [h(Input, { type: "number", min: 0, max: 8760, step: 1, placeholder: "默认：24", value: hours ?? "",
           onInput: (event: Event) => {
             const raw = (event.target as HTMLInputElement).value;
             set(path, raw === "" ? undefined : Number(raw));
+            touch();
+          } })]),
+        FieldFrame({
+          label: "请求记录保留时长（小时）", own: historyHours !== undefined,
+          reset: () => resetField(set, ["requestHistoryHours"]),
+          hint: "默认保留最近 1 小时的成功与失败请求详情，超出的记录自动清理。范围为 1–8760 小时。",
+          error: errorsFor("settings").find(error => error.field === "requestHistoryHours")?.message,
+        }, [h(Input, { type: "number", min: 1, max: 8760, step: 1, placeholder: "默认：1", value: historyHours ?? "",
+          onInput: (event: Event) => {
+            const raw = (event.target as HTMLInputElement).value;
+            set(["requestHistoryHours"], raw === "" ? undefined : Number(raw));
             touch();
           } })]))));
 }
@@ -157,7 +169,7 @@ export default defineComponent({
       };
       const sidebar = h("nav", { class: cn("sidebar", navOpen.value && "open"), "aria-label": "配置导航" },
         navItem({ kind: "overview" }, "概览", { icon: "dashboard" }),
-        navItem({ kind: "failures" }, "失败记录", { icon: "activity" }),
+        navItem({ kind: "requests" }, "请求记录", { icon: "activity" }),
         navItem({ kind: "providers" }, "供应商", { icon: "server" }),
         navItem({ kind: "templates" }, "模板", { icon: "copy" }),
         navItem({ kind: "settings" }, "全局设置", { icon: "settings" }),
@@ -175,8 +187,8 @@ export default defineComponent({
             h(Button, { variant: "outline", size: "sm", onClick: () => location.reload() }, "刷新页面")));
       } else if (state.sel.kind === "overview") {
         main = h(Overview);
-      } else if (state.sel.kind === "failures") {
-        main = h(Failures);
+      } else if (state.sel.kind === "requests") {
+        main = h(Requests);
       } else if (state.sel.kind === "settings") {
         main = h(GlobalSettings);
       } else if (state.sel.kind === "routes") {

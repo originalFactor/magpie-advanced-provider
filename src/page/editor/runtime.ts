@@ -113,7 +113,7 @@ export type Selection =
   | { kind: "providers" }
   | { kind: "templates" }
   | { kind: "overview" }
-  | { kind: "failures" }
+  | { kind: "requests" }
   | { kind: "defaultTemplate" }
   | { kind: "settings" }
   | { kind: "routes" }

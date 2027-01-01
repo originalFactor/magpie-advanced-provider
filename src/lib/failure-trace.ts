@@ -15,14 +15,16 @@ export class FailureTrace {
   inbound: Headers;
   input: string | null = null;
   outbound?: { headers: Headers; body: string | null; url: string };
-  upstream?: { headers: Headers; status: number };
+  upstream?: { headers: Headers; status: number; body: string | null };
   failed = false;
+  outcome?: boolean;
+  private signal: AbortSignal;
   private secrets: Set<string>;
   private decoder = new TextDecoder();
   private output = "";
   private readonly store: RequestHistoryStore;
-  private readonly provider: string;
-  private readonly account: string;
+  private provider: string;
+  private account: string;
   private readonly method: string;
   private readonly url: string;
 
@@ -33,6 +35,7 @@ export class FailureTrace {
     this.method = request.method;
     this.url = request.url;
     this.inbound = request.headers;
+    this.signal = request.signal;
     this.secrets = secrets;
   }
 
@@ -69,12 +72,47 @@ export class FailureTrace {
       this.output += this.decoder.decode(bytes.subarray(0, FAILURE_BODY_LIMIT - this.output.length), { stream: true });
   }
 
-  async finish(response: Response) {
-    if (!this.failed && (response.ok || response.status === 499)) return;
+  select(provider: string, account: string, ok: boolean) {
+    this.provider = provider;
+    this.account = account;
+    this.outcome = ok;
+  }
+
+  observe(response: Response) {
+    const upstream = { headers: response.headers, status: response.status, body: response.body ? "" : null };
+    this.upstream = upstream;
+    if (!response.body) return response;
+    const reader = response.body.getReader(), decoder = new TextDecoder();
+    let remaining = FAILURE_BODY_LIMIT;
+    return new Response(new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        try {
+          const chunk = await reader.read();
+          if (chunk.done) { upstream.body += decoder.decode(); controller.close(); }
+          else {
+            if (remaining > 0) {
+              const bytes = chunk.value.subarray(0, remaining);
+              upstream.body += decoder.decode(bytes, { stream: true });
+              remaining -= bytes.byteLength;
+            }
+            controller.enqueue(chunk.value);
+          }
+        } catch (error) { controller.error(error); }
+      },
+      cancel: reason => reader.cancel(reason),
+    }), response);
+  }
+
+  async finish(response: Response, completed = true, cancelled = false) {
+    if (cancelled || response.status === 499 || this.signal.aborted) return;
     try {
-      if (!this.failed) await failureTrace.run(this, () => this.store.recordFailure(this.provider, this.account, {
-        method: this.method, url: this.url, error: "gateway_error", errorMessage: response.statusText || `HTTP ${response.status}`,
-        status: null, contentType: null, requestHeaders: null, requestBody: null, responseHeaders: null, responseBody: null,
+      const success = response.ok && completed && this.outcome !== false;
+      if (success || !this.failed) await failureTrace.run(this, () => this.store.recordRequest(this.provider, this.account, {
+        success, method: this.method, url: this.outbound?.url ?? this.url,
+        error: success ? "" : response.ok ? "incomplete" : "gateway_error",
+        errorMessage: success ? null : response.statusText || "HTTP " + response.status,
+        status: this.upstream?.status ?? null, contentType: this.upstream?.headers.get("content-type") ?? null,
+        requestHeaders: null, requestBody: null, responseHeaders: null, responseBody: this.upstream?.body ?? null,
       }));
       await this.store.completeGateway(this.id, response.status, this.headers(response.headers)!,
         response.body ? this.text(this.output + this.decoder.decode()) : null);
